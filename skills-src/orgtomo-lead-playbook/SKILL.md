@@ -49,11 +49,24 @@ After a stage passes its gates and `orgtomo next` asks you to verify:
 
 A mismatch is not a failure on your part; it is the system working.
 
+## After each stage: show the human
+
+When a stage has passed its gates, the engine builds a page for the human next to the contract (`vault/tickets/<KEY>/<output>.html`) and writes the ticket story again (`vault/tickets/<KEY>/story.html`: the whole journey on one page). `orgtomo story <KEY>` builds all pages again and prints their paths.
+
+After every stage, also when no approval is needed, tell the human in their language:
+
+- the path of the stage page, so they can open it, and the path of the story page the first time
+- three lines: what the stage did, what it found, what happens next
+
+Take the three lines from the `explain` block of the contract (`one_line`, `plain`, `next`). Add nothing the contract does not say. If `explain` is missing, say what the contract's own fields say and ask the agent for it on the next round.
+
+Then go on with `orgtomo next <KEY>`.
+
 ## Human gates
 
 When `orgtomo next` shows `who: human`, write to the human, in their language:
 
-- what stage finished and what it found (three to six lines, plain words)
+- what stage finished and what it found (three to six lines, plain words), with the path of its page and of the story page
 - what you verified yourself and how
 - anything the human should look at before deciding (deviations, risks, open minor findings, and every documentation link the engine could not confirm)
 - the exact command to type
