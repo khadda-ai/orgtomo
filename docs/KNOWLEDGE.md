@@ -4,7 +4,7 @@ Five kinds of knowledge live in the vault. All of them are plain Markdown. You c
 
 ## Org Brain
 
-A generated map of an org.
+A generated map of an org. Since 0.3.0 the same build also writes a typed graph with file and line for every link; it has its own page: [ORG-MAP.md](ORG-MAP.md).
 
 ```bash
 orgtomo brain sync uat         # metadata into source/uat/, then notes, index, maps

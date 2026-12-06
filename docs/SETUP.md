@@ -6,7 +6,7 @@ About twenty minutes for a first workspace, most of it waiting for the metadata 
 
 | Need | Check |
 |---|---|
-| Node.js 20+ | `node --version` |
+| Node.js 22.16+ | `node --version` |
 | Salesforce CLI | `sf --version` |
 | Each org logged in under an alias | `sf org list` |
 | Claude Code | `claude --version` |
@@ -86,9 +86,11 @@ orgtomo brain sync uat
 orgtomo brain sync dev
 ```
 
-`sync` retrieves the metadata and rebuilds the notes in one step. The metadata types retrieved are listed in `pipeline.yaml` under `brain`. Standard objects are not covered by a wildcard; list the ones you customised under `brain.standard_objects`.
+`sync` retrieves the metadata one type at a time, asks the org which flow versions are active and for its own dependency data (read-only), and then builds the notes and the typed org map. It ends with the map's self-checks: read them. They say what was not retrieved, which links two sources agree on, and where the map is blind. Open `vault/orgs/<org>/Org-Xray.html` for a one-page report on the org.
 
-Browse the result in the control panel (`orgtomo ui`, **Org Brain**): search for a name, click a component to see what it uses and what uses it, click an object to see everything on it. Or open the vault in Obsidian (step 8).
+ The metadata types retrieved are listed in `pipeline.yaml` under `brain`. Standard objects are not covered by a wildcard; list the ones you customised under `brain.standard_objects`.
+
+Browse the result in the control panel (`orgtomo ui`): **Org map** shows a component with what points at it and what it points at, every link with its file and line, and what runs when a record of an object is saved. **Org Brain** shows the notes: search for a name, click a component, click an object to see everything on it. From a terminal, ask the map with `orgtomo brain find`, `card`, `links`, `impact` and `runs-on` ([ORG-MAP.md](ORG-MAP.md)). Or open the vault in Obsidian (step 8).
 
 ## 7. Business discovery (optional)
 

@@ -24,7 +24,7 @@ Some actions are **human only**: approve, reject, hold, resume, answer, deployed
 | `/orgtomo:models [<agent> <model> [effort]]` | Model and effort per agent |
 | `/orgtomo:features <name> on\|off` | Feature and support-agent switches (human) |
 | `/orgtomo:autonomy low\|medium\|high` | How often the team stops for approval (human) |
-| `/orgtomo:brain [status\|sync\|build\|drift\|search\|object]` | Org Brain |
+| `/orgtomo:brain [status\|sync\|build\|map\|find\|card\|impact\|runs-on\|unknowns\|health\|drift\|search\|object]` | Org Brain and the typed org map |
 | `/orgtomo:discover [<org>\|status\|answer <org> <Q id> <text>]` | Study how the business uses an org; answering a question is a human action |
 | `/orgtomo:meetings [sync\|confirm <M-id>\|reject <M-id>]` | Meeting notes and ticket links |
 | `/orgtomo:people [set ...\|confirm <P-id>\|remove <Name>]` | Reader profiles |
@@ -87,11 +87,46 @@ Some actions are **human only**: approve, reject, hold, resume, answer, deployed
 
 ### Org Brain
 
-`orgtomo brain sync <org>` (retrieve, then build), `retrieve <org>`, `build <org>`, `status [org]`, `search <org> <words>`, `fact <org> <Type:Name>`, `object <org> <Object>`, `tests <org> <Type:Name> ...`, `drift <base> <other>`, `pack <KEY> [words]`.
+`orgtomo brain sync <org>` (retrieve type by type, ask the org for the second witness, then build; `--all` does every org except production), `retrieve <org>`, `build <org>`, `status [org]`, `search <org> <words>`, `fact <org> <Type:Name>`, `object <org> <Object>`, `tests <org> <Type:Name> ...`, `drift <base> <other>`, `pack <KEY> [words]`.
+
+### Org map (the typed graph)
+
+Built by `brain build` and `brain sync`. The org can be left out (the build org's map is used). Every answer starts with counts. See [ORG-MAP.md](ORG-MAP.md).
+
+| Command | Purpose |
+|---|---|
+| `orgtomo brain find [org] <words>` | Find a component by name or label |
+| `orgtomo brain card [org] <Type:Name>` | What it is, link counts in and out, what the map could not see |
+| `orgtomo brain links [org] <Type:Name> [--dir in\|out] [--kind <kind>] [--limit n]` | Its links, each with confidence, file and line |
+| `orgtomo brain impact [org] <Type:Name> [--depth n] [--kind <kinds>] [--detail]` | What a change touches, level by level, and the tests that cover it |
+| `orgtomo brain runs-on [org] <Object> [insert\|update\|delete]` | What runs when a record is saved, in the order Salesforce publishes |
+| `orgtomo brain graph-tests [org] <Type:Name> ...` | Test classes that exercise the components |
+| `orgtomo brain unknowns [org] [Type:Name]` | Where the map is blind |
+| `orgtomo brain map [org]` | Size, confidence, coverage and health of the map |
+| `orgtomo brain health [org]` | Run the map's self-checks again |
+| `orgtomo brain witness [org]` | Ask the org (read-only) for active flow versions and its own dependency data |
+| `orgtomo brain xray [org]` | Write the Org X-ray page again |
+
+Add `--ticket <KEY>` to `card`, `links`, `impact` or `runs-on` to store the answer as evidence.
 
 ### Business discovery
 
 `orgtomo discover run <org> [--retrieve] [--no-counts]` builds the areas, their pages and the questions. `discover status [org]`, `discover next <org>` (the next area to write a process note for), `discover check <org> <area>` (every statement linked or marked).
+
+### Pages
+
+`orgtomo story <KEY>` builds every stage page and the story page of a ticket again and prints their paths. The engine also does this whenever the ticket changes. See [PAGES.md](PAGES.md).
+
+### Hosts
+
+| Command | Purpose |
+|---|---|
+| `orgtomo hosts` | Every known host: enabled or not, CLI found or not, files present or missing |
+| `orgtomo hosts add <id>` / `hosts remove <id>` | Human only. Turn a host on or off (`codex`, `cursor`, `copilot`, `antigravity`) and sync |
+| `orgtomo mcp` | Start the engine as an MCP server on standard input and output (hosts start it; you do not) |
+| `orgtomo hook --host <id>` | The before-tool hook of a non-Claude host (hosts call it; you do not) |
+
+See [HOSTS.md](HOSTS.md).
 
 ### Handoff
 

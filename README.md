@@ -1,6 +1,6 @@
 # Orgtomo
 
-A team of Claude Code agents that takes a Salesforce ticket from "what is being asked" to a verified deploy pack, with proof at every step.
+A team of AI coding agents that takes a Salesforce ticket from "what is being asked" to a verified deploy pack, with proof at every step. It reads the whole org first, so the agents work from a map and not from guesses.
 
 [![CI](https://github.com/khadda-ai/orgtomo/actions/workflows/ci.yml/badge.svg)](https://github.com/khadda-ai/orgtomo/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -9,11 +9,15 @@ A team of Claude Code agents that takes a Salesforce ticket from "what is being 
 
 ## What it is
 
-Orgtomo runs inside [Claude Code](https://code.claude.com/docs). You give it a ticket key. A lead agent hands the work to specialists, one stage at a time, and an engine decides after each stage whether the result is good enough to continue.
+Orgtomo runs inside your coding agent. It was built and tested on [Claude Code](https://code.claude.com/docs). Since 0.3.0 it also writes the files for OpenAI Codex, Cursor, GitHub Copilot and Google Antigravity; those four are built from the vendors' documentation and are not yet run on the real host ([docs/HOSTS.md](docs/HOSTS.md)). You give it a ticket key. A lead agent hands the work to specialists, one stage at a time, and an engine decides after each stage whether the result is good enough to continue.
 
 It is built for Salesforce developers, admins and consultants who already do this work with an AI assistant by hand: paste the ticket, ask for an explanation, ask for a reproduction, ask for a plan, build, test, write the update. Orgtomo makes that sequence a system, and adds the parts that are easy to skip when doing it by hand.
 
 **Nothing is guessed.** Every claim an agent makes must cite evidence that the engine itself recorded: a query result, a test run, a deploy, a fresh fact from the org map, or a sentence from official Salesforce documentation. Wording such as "probably" fails a gate.
+
+**It knows the org before it touches a ticket.** At setup the engine reads the retrieved metadata into a graph: who reads and writes each field, what calls what, what runs when a record is saved and in what order. Every link carries the file and line it was seen on and how sure it is. Where the map cannot see, it says so; it never calls something unused. Agents ask the map instead of opening files one by one ([docs/ORG-MAP.md](docs/ORG-MAP.md)).
+
+**You see what was done.** Every stage result becomes a page built by the engine from the stage's own record: plain words, one worked example, pictures, and a table of every claim next to its evidence. One story page per ticket shows the whole journey ([docs/PAGES.md](docs/PAGES.md)).
 
 **The Lead does not trust reports.** After a stage passes its gates, the Lead re-runs the proof of one claim and compares.
 
@@ -54,8 +58,8 @@ Stages, gates and contracts are data (`spec/stages.yaml`, `spec/gates.yaml`, `sp
 
 ## Requirements
 
-- Claude Code
-- Node.js 20 or newer
+- Claude Code, or one of the other hosts in [docs/HOSTS.md](docs/HOSTS.md)
+- Node.js 22.16 or newer (the org map uses the SQLite that ships inside Node)
 - Salesforce CLI (`sf`), logged in to each org under an alias
 - Optional: [Obsidian](https://obsidian.md) to browse the vault (the control panel shows the org map too); a tracker connector (Atlassian by default); the Playwright MCP server for browser steps
 
@@ -70,7 +74,7 @@ mkdir my-company && cd my-company
 orgtomo setup            # asks for your orgs, deploy tools and allowed test data
 orgtomo doctor --orgs    # checks the CLI, each org, and whether it is really a sandbox
 
-orgtomo brain sync uat   # build the org map
+orgtomo brain sync uat   # read the whole org: the map, its self-checks and the Org X-ray page
 orgtomo discover run uat --retrieve   # optional: study how the business uses the org
 orgtomo ui               # review agents, safety and features, browse the org map
 ```
@@ -96,6 +100,22 @@ orgtomo start
 ```
 
 Full walkthrough: [docs/SETUP.md](docs/SETUP.md).
+
+Another host: run `orgtomo hosts add codex` (or `cursor`, `copilot`, `antigravity`) in your own terminal. It writes that host's instruction, skill, MCP, role and hook files and prints the next steps and the known limits.
+
+## The org map
+
+```bash
+orgtomo brain find uat escalation               # the exact API name
+orgtomo brain card uat CustomField:Case.Priority # what it is, link counts in and out
+orgtomo brain links uat CustomField:Case.Priority --dir in --kind writes   # who writes it, with file and line
+orgtomo brain impact uat ApexClass:CaseService   # what a change touches, level by level, and the tests that cover it
+orgtomo brain runs-on uat Case update            # what runs when a Case is saved, in the order Salesforce publishes
+orgtomo brain unknowns uat                       # where the map is blind
+orgtomo brain health uat                         # the map's own checks
+```
+
+Every answer starts with counts. A link is `confirmed` (the source and the org's own dependency data agree), `proven` (one reader, exact file and line) or `inferred` (a weaker signal). The same answers are pictures in the control panel under **Org map**, and `Org-Xray.html` in the vault is a one-page report on the org.
 
 ## What you type
 
@@ -133,9 +153,9 @@ Change them in the files, in the control panel (`orgtomo ui`), or with the slash
 
 Knowledge is kept as Markdown in `vault/`, which opens as an Obsidian vault:
 
-- `orgs/<org>/`: the org map. One generated note per component with what it uses and what uses it, a hub page per object, a "what runs on this object" note in save order, and a canvas map.
+- `orgs/<org>/`: the org map. One generated note per component with what it uses and what uses it, a hub page per object, a "what runs on this object" note in save order, a canvas map, the Org X-ray page and the `Org-map` note. The typed graph itself is a file under `.orgtomo/graph/`.
 - `orgs/<org>/business/`: how the business uses the org (optional). Areas and their objects, one process note per area with a fact behind every statement, and the questions only a person can answer.
-- `tickets/<KEY>/`: every stage output, gate report, evidence and deploy pack.
+- `tickets/<KEY>/`: every stage output with its page, the ticket story page, gate reports, evidence and the deploy pack.
 - `learning/`: observations and lessons.
 - `meetings/`, `people/`: optional features.
 
@@ -147,7 +167,7 @@ Knowledge is kept as Markdown in `vault/`, which opens as an Obsidian vault:
 
 ## Status
 
-Version 0.2.0. Every released version keeps its own branch (`release/v0.1.0`, `release/v0.2.0`), so any of them can be installed by name. The engine, guards and gates are covered by an offline test suite that includes a complete ticket and adversarial cases. What has and has not yet been exercised against live orgs and a live Claude Code session is listed plainly in [docs/VERIFICATION.md](docs/VERIFICATION.md). Read it before relying on Orgtomo for real work.
+Version 0.3.0. Every released version keeps its own branch (`release/v0.1.0`, `release/v0.2.0`, `release/v0.3.0`), so any of them can be installed by name. The engine, guards and gates are covered by an offline test suite that includes a complete ticket and adversarial cases. What has and has not yet been exercised against live orgs and a live Claude Code session is listed plainly in [docs/VERIFICATION.md](docs/VERIFICATION.md). Read it before relying on Orgtomo for real work.
 
 ## Documentation
 
@@ -155,7 +175,10 @@ Version 0.2.0. Every released version keeps its own branch (`release/v0.1.0`, `r
 - [Architecture](docs/ARCHITECTURE.md)
 - [Safety model and its limits](docs/SAFETY.md)
 - [Agents](docs/AGENTS.md)
-- [Knowledge: org map, learning, meetings, people](docs/KNOWLEDGE.md)
+- [The org map](docs/ORG-MAP.md)
+- [Hosts: Claude Code, Codex, Cursor, Copilot, Antigravity](docs/HOSTS.md)
+- [Pages: what the human sees](docs/PAGES.md)
+- [Knowledge: learning, meetings, people](docs/KNOWLEDGE.md)
 - [Configuration](docs/CONFIGURATION.md)
 - [Commands](docs/COMMANDS.md)
 - [Verification status](docs/VERIFICATION.md)
