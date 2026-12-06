@@ -52,9 +52,10 @@ const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 /**
  * Handle one hook event.
  * @param {object} input parsed hook JSON
+ * @param {{rewrite?: boolean}} opts rewrite false: judge only, for hosts whose tool input is never changed (hosts/hook-adapter.js)
  * @returns {object|null} JSON to print, or null for "no opinion"
  */
-export function handle(input) {
+export function handle(input, { rewrite = true } = {}) {
   const root = findWorkspace(input.cwd || process.cwd());
   if (!root) return null; // not an Orgtomo workspace: stay out of the way
   const event = input.hook_event_name;
@@ -69,7 +70,7 @@ export function handle(input) {
         const m = /^\s*\/orgtomo:([a-z-]+)\s*([\s\S]*)$/.exec(String(input.prompt || ''));
         return m ? humanVerb(root, cfg, input, m[1], m[2], event) : null;
       }
-      case 'PreToolUse': return preToolUse(root, cfg, input, { problems, guardsOff });
+      case 'PreToolUse': return preToolUse(root, cfg, input, { problems, guardsOff, rewrite });
       case 'SubagentStart': return subagentStart(root, cfg, input);
       case 'SubagentStop': return subagentStop(root, cfg, input);
       case 'Stop': return stop(root, cfg, input);
@@ -228,7 +229,7 @@ const needArg = (what) => { throw new OrgtomoError(`Missing ${what}.`); };
 
 // ------------------------------------------------------------------ PreToolUse
 
-function preToolUse(root, cfg, input, { problems, guardsOff }) {
+function preToolUse(root, cfg, input, { problems, guardsOff, rewrite = true }) {
   const tool = input.tool_name;
   const ti = input.tool_input || {};
   const agent = actorOf(input, cfg);
@@ -268,7 +269,7 @@ function preToolUse(root, cfg, input, { problems, guardsOff }) {
   if (tool.startsWith('mcp__')) {
     const r = checkMcp(tool, ti, ctx);
     if (r.decision === 'deny') return pre('deny', `Orgtomo MCP guard: ${r.reason}`);
-    const login = guardsOff ? null : browserSignIn(root, cfg, tool, ti);
+    const login = guardsOff || !rewrite ? null : browserSignIn(root, cfg, tool, ti);
     return login ? pre('allow', 'Orgtomo opened the page through a one-time sign-in link for this sandbox.', { updatedInput: { ...ti, url: login } }) : null;
   }
   if (tool === 'WebFetch' && !guardsOff) {

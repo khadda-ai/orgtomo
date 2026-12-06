@@ -22,3 +22,9 @@ sf_skills:
 
 tracker:
   provider: atlassian              # atlassian | none; Orgtomo only reads tickets and never posts
+
+# Coding tools Orgtomo writes files for: claude-code | codex | cursor | copilot | antigravity.
+# Change it with: orgtomo hosts add <id> / orgtomo hosts remove <id>. See docs/HOSTS.md.
+# Only Claude Code has been run on the real host. The others are built from the vendors' documentation.
+hosts:
+  - claude-code

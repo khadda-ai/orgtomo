@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { matchAny } from '../util.js';
 import { rel } from '../paths.js';
+import { HOST_CONTROL_PATHS } from '../hosts/index.js';
 
 const deny = (reason) => ({ decision: 'deny', reason });
 const ALLOW = { decision: 'allow' };
@@ -21,7 +22,11 @@ export function checkWrite(filePath, ctx) {
     if (tmp.some((t) => abs === t || abs.startsWith(t + path.sep))) return ALLOW;
     return deny('Agents write only inside the Orgtomo workspace (or a temp folder).');
   }
-  if (matchAny(cfg.safety.protected_paths, r) || ['orgtomo.config', '.orgtomo', '.claude'].some((d) => r === d || r.startsWith(d + '/')) || r === '.mcp.json') {
+  // The files that steer any host (hooks, MCP servers, role files, skills) are protected like .claude: an agent must not rewire its own guard.
+  // Compared without letter case (a Mac or Windows disk treats .Claude as .claude). A folder that holds a
+  // protected file is protected as a whole target too, so it cannot be moved away or deleted in one piece.
+  const low = r.toLowerCase();
+  if (matchAny(cfg.safety.protected_paths, r) || ['orgtomo.config', '.orgtomo', '.claude', ...HOST_CONTROL_PATHS].some((d) => low === d.toLowerCase() || low.startsWith(`${d.toLowerCase()}/`) || (low && d.toLowerCase().startsWith(`${low}/`))) || low === '.mcp.json') {
     return deny(`"${r}" is protected. Configuration, engine state, evidence, backups and generated agent files are written only by the engine or the human.`);
   }
   if (ctx.guardsOff) return ALLOW;
@@ -55,7 +60,7 @@ export function checkWrite(filePath, ctx) {
       }
       const support = { '00-baseline': 'baseline', '09-retro': 'coach' };
       for (const [prefix, owner] of Object.entries(support)) if (rest.startsWith(prefix)) return owner === agent ? ALLOW : deny(`"${rest}" belongs to the ${owner}.`);
-      if (/^(status|verify-|escalation|updates|context-pack)/.test(rest) || rest.startsWith('07-deploy-pack/') || /^0\d-[a-z-]+\.html$/.test(rest)) return deny(`"${rest}" is written by the engine.`);
+      if (/^(status|verify-|escalation|updates|context-pack)/.test(rest) || rest.startsWith('07-deploy-pack/') || /^(0\d-[A-Za-z0-9_-]+|story)\.html$/.test(rest)) return deny(`"${rest}" is written by the engine.`);
       return ALLOW; // work files: scripts, notes, screenshots
     }
     return deny('Agents write in the vault only inside a ticket folder or (Cartographer) understanding notes.');

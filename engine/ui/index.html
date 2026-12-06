@@ -7,13 +7,14 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<a class="skip" href="#main">Skip to the content</a>
 <aside class="side">
   <div class="brand"><span class="mark" aria-hidden="true"></span><div><strong>Orgtomo</strong><small id="company"></small></div></div>
   <nav id="nav" aria-label="Sections"></nav>
   <div class="side-foot" id="foot"></div>
 </aside>
-<main id="main" tabindex="-1"><p class="muted pad">Loading…</p></main>
+<main id="main" tabindex="-1"><div class="state" role="status"><span class="spinner" aria-hidden="true"></span><p>Loading the panel…</p></div></main>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="/app.js"></script>
+<script type="module" src="/app.js"></script>
 </body>
 </html>

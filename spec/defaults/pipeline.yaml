@@ -31,8 +31,16 @@ lite:
   allowed_field_changes: [picklist-value, help-text, label]
 
 brain:
-  # Metadata types retrieved for the Org Brain. A type name alone means "all of them".
-  types: [ApexClass, ApexTrigger, Flow, CustomObject, LightningComponentBundle, PermissionSet, CustomLabels]
+  # Metadata types retrieved for the Org Brain and its graph. A type name alone means "all of them".
+  # Each type is retrieved in its own call, so one large or failing type does not lose the others.
+  # Profile is left out on purpose: a profile file only holds access to what was retrieved with it. Add it if you need it.
+  types: [ApexClass, ApexTrigger, Flow, CustomObject, LightningComponentBundle, AuraDefinitionBundle, ApexPage, ApexComponent,
+          PermissionSet, PermissionSetGroup, CustomLabels, Layout, FlexiPage, QuickAction, CustomTab, CustomApplication,
+          Workflow, AssignmentRules, AutoResponseRules, EscalationRules, DuplicateRule, ApprovalProcess, EntitlementProcess,
+          PathAssistant, SharingRules, CustomMetadata, Queue, ReportType, GlobalValueSet, InstalledPackage]
+  # After a retrieve, ask the org which flow version is active and for its own dependency data (read-only).
+  # Links that both the source and the org agree on are marked "confirmed".
+  witness: true
   # Standard objects are not included by a wildcard; name the ones you customised.
   standard_objects: [Account, Contact, Case, Lead, Opportunity]
 

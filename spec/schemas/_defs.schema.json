@@ -92,6 +92,50 @@
           }
         }
       }
+    },
+    "explain": {
+      "type": "object",
+      "required": [
+        "one_line",
+        "plain"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "one_line": {
+          "type": "string",
+          "minLength": 10
+        },
+        "plain": {
+          "type": "string",
+          "minLength": 40
+        },
+        "example": {
+          "type": "object",
+          "required": [
+            "title",
+            "before",
+            "after"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 3
+            },
+            "before": {
+              "type": "string",
+              "minLength": 3
+            },
+            "after": {
+              "type": "string",
+              "minLength": 3
+            }
+          }
+        },
+        "next": {
+          "type": "string"
+        }
+      }
     }
   }
 }

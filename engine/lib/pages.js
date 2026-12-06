@@ -1,81 +1,204 @@
-// Stage pages: a stage contract shown as a page a person can read quickly.
-// The engine builds the page from the contract, so the page can never say
-// something the contract does not. Pages are plain HTML with inline styles and
-// no script, so they open anywhere, including straight from the vault folder.
+// Pages for the human: one page per stage contract and one "ticket story"
+// that shows the whole journey. The engine builds every page and every
+// picture from the stage contract (JSON), the ticket state and the evidence
+// ledger, so a page can never say something the contract does not say.
+// Pages are plain HTML with inline CSS and inline SVG and no script, so they
+// open anywhere, including straight from the vault folder.
+//
+// The parts live in engine/lib/pages/: html.js (frame and style), svg.js
+// (pictures), stages.js (one body per contract) and story.js (the story).
+import fs from 'node:fs';
 import path from 'node:path';
 import { layout } from './paths.js';
-import { redactInside } from './mask.js';
-import { exists, readJson, writeText, nowIso } from './util.js';
+import { loadConfig, loadSpec } from './config.js';
+import { redactInside, redactDeep } from './mask.js';
+import { listEvidence, readEvidencePayload } from './evidence.js';
+import { packOrg } from './brain.js';
+import * as GraphQuery from './graph/query.js';
+import * as GraphSvg from './graph/svg.js';
+import { exists, readJson, readText, readJsonl, writeText, nowIso, fail } from './util.js';
+import { esc, first } from './pages/html.js';
+import { plainSvg } from './pages/svg.js';
+import { stageHtml, summarize, context, citations, STAGE_LABEL, PAGE_KINDS } from './pages/stages.js';
+import { storyHtml, timeline, standing, nowLine, decision } from './pages/story.js';
 
-const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-const p = (v) => String(v ?? '').split(/\n{2,}/).map((x) => `<p>${esc(x).replace(/\n/g, '<br>')}</p>`).join('');
-const table = (heads, rows) => (rows.length ? `<div class="scroll"><table><thead><tr>${heads.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<p class="muted">None.</p>');
-const pill = (text, kind = '') => `<span class="pill ${kind}">${esc(text)}</span>`;
+const RETEST = /^05-qa-(.+)\.json$/;
 
-const STYLE = `:root{--bg:#f7f8fb;--card:#fff;--ink:#23262f;--head:#10254f;--muted:#667089;--line:#dde2ee;--accent:#3b6fe0;--good:#17734a;--good-bg:#e2f5eb;--bad:#b4231a;--bad-bg:#fdecea;--warn:#8f5600;--warn-bg:#fff2d9}
-@media (prefers-color-scheme:dark){:root{--bg:#0d1424;--card:#141d33;--ink:#d5dae6;--head:#e4ebff;--muted:#98a3be;--line:#27345a;--accent:#82a6ff;--good:#70dba4;--good-bg:#11342a;--bad:#ff9c92;--bad-bg:#3a1a1a;--warn:#ffc670;--warn-bg:#382a11}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-main{max-width:920px;margin:0 auto;padding:28px 16px 64px;display:flex;flex-direction:column;gap:18px}
-h1,h2,h3{color:var(--head);margin:0;line-height:1.25}h1{font-size:26px}h2{font-size:18px}h3{font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
-p{margin:0 0 8px}section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:10px;min-width:0}
-.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}.two>div{border-left:3px solid var(--line);padding-left:12px}
-.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top}
-th{font-size:11.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}code,pre{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
-code{background:var(--bg);padding:1px 5px;border-radius:4px}pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto;margin:0}
-.pill{font-size:11.5px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--bg);color:var(--muted);white-space:nowrap}
-.pill.good{background:var(--good-bg);color:var(--good)}.pill.bad{background:var(--bad-bg);color:var(--bad)}.pill.warn{background:var(--warn-bg);color:var(--warn)}
-.muted{color:var(--muted)}.lede{font-size:17px}.q{border-left:3px solid var(--warn);padding-left:12px}`;
+/** The org map as the pages use it. Anything that goes wrong means "not available". */
+function graphFor(root, cfg, inject) {
+  const query = inject || GraphQuery;
+  const draw = inject || GraphSvg;
+  let org = '';
+  let available = false;
+  try { org = packOrg(root, cfg); available = Boolean(org) && query.graphExists(root, org) === true; } catch { available = false; }
+  return {
+    available, org,
+    impact: (ref) => query.impact(root, org, ref, { depth: 2 }),
+    svg: (res) => plainSvg(draw.impactSvg(res, { width: 640 })),
+  };
+}
 
-/** HTML of the understanding page. `u` is the contract, `t` the imported ticket. */
-export function understandingHtml(key, u, t = {}) {
-  const ex = (u.examples || []).map((e) => [
-    `<strong>${esc(e.title)}</strong>${e.covers?.length ? `<br>${e.covers.map((c) => pill(c)).join(' ')}` : ''}`,
-    e.input ? `<code>${esc(e.input)}</code>` : `${esc(e.given)}<br><span class="muted">when</span> ${esc(e.when)}`,
-    e.today ? esc(e.today) : '<span class="muted">not stated</span>',
-    esc(e.expected || e.then),
-  ]);
-  const ac = (u.acceptance_criteria || []).map((a) => [`<strong>${esc(a.id)}</strong>`, esc(a.text), pill(a.source, a.source === 'ticket' ? 'good' : '')]);
-  const affected = (u.affected || []).map((a) => [`<code>${esc(a.component)}</code>`, esc(a.why), (a.proof || []).map((x) => `<code>${esc(x)}</code>`).join(' ')]);
-  const qs = (u.open_questions || []).map((q) => `<div class="q"><strong>${esc(q.id)}</strong> ${q.blocking ? pill('blocking', 'warn') : pill('not blocking')}<p>${esc(q.text)}</p>${q.answer ? `<p><span class="muted">Answer:</span> ${esc(q.answer)}</p>` : `<p class="muted">Answer with: /orgtomo:answer ${esc(key)} ${esc(q.id)} &lt;your answer&gt;</p>`}</div>`).join('');
-  const i = u.intake;
-  const state = (v) => pill(String(v), v === 'exists' ? 'good' : v === 'missing' || v === 'differs' ? 'bad' : '');
-  const intake = i ? `<section><h2>Checked against the system</h2>
-<div class="two"><div><h3>Seen today</h3>${p(i.restated.observed)}</div><div><h3>Expected</h3>${p(i.restated.expected)}</div></div>
-<p><span class="muted">What has to change:</span> <code>${esc(i.restated.change_target)}</code></p>
-<h3>Names the ticket uses</h3>${table(['Name', 'Kind', 'Where it was checked', 'Proof'], i.identifiers.map((d) => [`<code>${esc(d.name)}</code>${d.note ? `<br><span class="muted">${esc(d.note)}</span>` : ''}`, esc(d.kind), Object.entries(d.orgs || {}).map(([o, v]) => `${esc(o)} ${state(v)}`).join(' '), (d.proof || []).map((x) => `<code>${esc(x)}</code>`).join(' ')]))}
-${i.size ? `<p><span class="muted">How many records this is about:</span> <strong>${esc(i.size.count)}</strong> (${esc(i.size.population)}${i.size.org ? `, counted in ${esc(i.size.org)}` : ''})</p>` : ''}
-<p><span class="muted">The assumption everything rests on:</span> ${esc(i.key_assumption.text)} ${pill(i.key_assumption.held === true ? 'holds' : i.key_assumption.held === false ? 'does not hold' : 'not tested', i.key_assumption.held === true ? 'good' : i.key_assumption.held === false ? 'bad' : 'warn')}</p>
-${i.recommendation ? `<p><span class="muted">Recommendation:</span> ${esc(i.recommendation)}</p>` : ''}</section>` : '';
-  return `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(key)}: understanding</title><style>${STYLE}</style></head>
-<body><main>
-<header><h3>${esc(key)} ${pill(t.type || 'ticket')} ${pill(`risk: ${u.risk}`, u.risk === 'high' ? 'bad' : u.risk === 'medium' ? 'warn' : 'good')}</h3><h1>${esc(t.title || key)}</h1>
-<p class="lede">${esc(u.one_line || u.summary_plain.split(/(?<=[.!?])\s/)[0])}</p></header>
-<section><h2>In plain words</h2>${p(u.summary_plain)}
-${u.today || u.wanted ? `<div class="two"><div><h3>Today</h3>${p(u.today || '')}</div><div><h3>Wanted</h3>${p(u.wanted || '')}</div></div>` : ''}</section>
-<section><h2>Examples</h2>${table(['Example', 'Input or situation', 'Today', 'Expected'], ex)}</section>
-<section><h2>Acceptance criteria</h2>${table(['Id', 'Criterion', 'From'], ac)}</section>
-${qs ? `<section><h2>Questions for you</h2>${qs}</section>` : ''}
-${intake}
-<section><h2>For a developer</h2>${p(u.summary_technical)}${table(['Component', 'Why it matters', 'Proof'], affected)}</section>
-${u.diagram ? `<section><h2>Diagram</h2><p class="muted">Mermaid source. It draws itself in Obsidian and on GitHub.</p><pre>${esc(u.diagram)}</pre></section>` : ''}
-<p class="muted">Built by the engine from 01-understanding.json on ${esc(nowIso().slice(0, 16).replace('T', ' '))} UTC. The contract is the record; this page only shows it.</p>
-</main></body></html>
-`;
+/** Everything the pages of one ticket are built from. Every text is redacted on the way in. */
+function load(root, cfg, key, opts = {}) {
+  const L = layout(root);
+  const dir = L.ticketDir(key);
+  const clean = (v) => { try { return JSON.parse(redactInside(JSON.stringify(v), cfg.safety)); } catch { return redactDeep(v, cfg.safety); } };
+  const cache = new Map();
+  const read = (name) => {
+    if (cache.has(name)) return cache.get(name);
+    const file = path.join(dir, `${name}.json`);
+    let value = null;
+    if (exists(file)) {
+      try { const raw = JSON.parse(readText(file)); value = raw && typeof raw === 'object' && !Array.isArray(raw) ? clean(raw) : null; } catch { value = null; }
+    }
+    cache.set(name, value);
+    return value;
+  };
+  const rawState = opts.state || readJson(L.ticketState(key), null);
+  let evidence = [];
+  try { evidence = clean(listEvidence(root, key)); } catch { evidence = []; }
+  let rubric = [];
+  try { rubric = loadSpec(root, 'review-rubric').items || []; } catch { rubric = []; }
+  let graph = null;
+  return {
+    root, cfg, key, dir, read, clean, state: rawState ? clean(rawState) : null, stages: loadSpec(root, 'stages').stages,
+    evidence: Array.isArray(evidence) ? evidence : [], rubric, builtAt: nowIso(),
+    payload: (id) => { try { return clean(readEvidencePayload(root, key, id)); } catch { return null; } },
+    get graph() { graph ||= graphFor(root, cfg, opts.graph); return graph; },
+  };
+}
+
+/** Every page a ticket can have, in stage order. A retest after a human deploy has its own page per org. */
+function units(ctx) {
+  const out = [];
+  for (const s of ctx.stages) {
+    if (s.id === 'handoff') {
+      const found = exists(ctx.dir) ? fs.readdirSync(ctx.dir).map((f) => RETEST.exec(f)?.[1]).filter(Boolean) : [];
+      const order = (ctx.state?.handoff?.targets || []).map((x) => x.org);
+      for (const org of found.sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99) || a.localeCompare(b))) out.push({ stageId: 'handoff', kind: 'qa', name: `05-qa-${org}`, org, label: `Retest in ${org}` });
+    } else if (s.output && PAGE_KINDS.includes(s.contract)) out.push({ stageId: s.id, kind: s.contract, name: s.output, org: null, label: STAGE_LABEL[s.id] || s.id });
+  }
+  return out;
+}
+
+function renderUnit(ctx, u) {
+  const c = ctx.read(u.name);
+  if (!c) return null;
+  const st = ctx.state?.stages?.[u.stageId] || {};
+  writeText(path.join(ctx.dir, `${u.name}.html`), stageHtml(u.kind, c, {
+    key: ctx.key, ticket: ctx.read('00-ticket') || {}, evidence: ctx.evidence, read: ctx.read, payload: ctx.payload, graph: ctx.graph, rubric: ctx.rubric,
+    stage: { id: u.stageId, label: u.label, standing: standing(ctx.state, u.stageId, u.org), lead_check: u.org ? null : st.lead_check || null },
+    crumbs: [['story.html', 'Ticket story'], ['', u.label]], builtAt: ctx.builtAt, file: `${u.name}.json`,
+  }));
+  return `vault/tickets/${ctx.key}/${u.name}.html`;
+}
+
+/** The standing a page on disk was built with (kept in a meta tag). */
+function shownStanding(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(700);
+    const n = fs.readSync(fd, buf, 0, 700, 0);
+    return /<meta name="orgtomo-standing" content="([^"]*)">/.exec(buf.toString('utf8', 0, n))?.[1] ?? '';
+  } finally { fs.closeSync(fd); }
 }
 
 /**
- * Write the page of a stage next to its contract. Only "understand" has one today.
- * @returns {string|null} workspace-relative path of the page
+ * The ticket story as data: stage timeline, one card per stage that has a
+ * page, the human's decisions and every claim with its evidence. The control
+ * panel shows the same data.
  */
-export function renderStagePage(root, cfg, key, stageId) {
-  if (stageId !== 'understand') return null;
-  const dir = layout(root).ticketDir(key);
-  const file = path.join(dir, '01-understanding.json');
-  if (!exists(file)) return null;
-  const clean = (v) => JSON.parse(redactInside(JSON.stringify(v), cfg.safety));
-  const u = clean(readJson(file));
-  const t = clean(readJson(path.join(dir, '00-ticket.json'), {}));
-  writeText(path.join(dir, '01-understanding.html'), understandingHtml(key, u, t));
-  return `vault/tickets/${key}/01-understanding.html`;
+export function storyData(root, cfg, key, opts = {}) {
+  const ctx = opts.ctx || load(root, cfg, key, opts);
+  const t = ctx.state;
+  const ticket = ctx.read('00-ticket') || {};
+  const und = ctx.read('01-understanding');
+  const sum = context({ key, ticket, evidence: ctx.evidence, read: ctx.read, payload: ctx.payload });
+  const cards = [];
+  const pages = [];
+  const rows = [];
+  const cited = new Set();
+  let leadChecks = 0;
+  for (const u of units(ctx)) {
+    const c = ctx.read(u.name);
+    if (!c || !exists(path.join(ctx.dir, `${u.name}.html`))) continue;
+    pages.push({ label: u.kind === 'ticket' ? 'Ticket as imported' : u.label, name: u.name, file: `${u.name}.html`, path: `vault/tickets/${key}/${u.name}.html` });
+    const lead = u.org ? null : t?.stages?.[u.stageId]?.lead_check || null;
+    if (lead) leadChecks += 1;
+    for (const claim of c.claims || []) rows.push({ stage: u.stageId, label: u.label, claim, lead });
+    for (const id of citations(c).keys()) cited.add(id);
+    if (u.kind === 'ticket') continue;
+    const s = summarize(u.kind, c, sum);
+    cards.push({ stage: u.stageId, org: u.org, label: u.label, kind: u.kind, name: u.name, one_line: s.one_line, example: s.example, verdict: s.verdict, standing: standing(t, u.stageId, u.org), file: `${u.name}.html`, path: `vault/tickets/${key}/${u.name}.html` });
+  }
+  let decisions = [];
+  try { decisions = readJsonl(path.join(layout(root).state, 'approvals.jsonl')).filter((d) => d.key === key).map((d) => decision(ctx.clean(d))); } catch { decisions = []; }
+  const known = new Map(ctx.evidence.map((e) => [e.id, e]));
+  return {
+    key, title: t?.title || ticket.title || '', type: t?.type || ticket.type || null, status: t?.status || null, stage: t?.stage || null, path: t?.path || null, loops: t?.loops ?? 0,
+    one_line: und ? und.one_line || first(und.summary_plain) : '', now: nowLine(t), timeline: timeline(ctx.stages, t), cards, pages, decisions,
+    evidence: ctx.evidence.map(({ id, kind, org, actor, at, ok, summary }) => ({ id, kind, org, actor, at, ok, summary })),
+    proof: { rows, totals: { claims: rows.length, cited: cited.size, ledger: ctx.evidence.length, lead_checks: leadChecks, missing: [...cited].filter((id) => !known.has(id)).length, failed: [...cited].filter((id) => known.get(id)?.ok === false).length } },
+    story: `vault/tickets/${key}/story.html`, built_at: ctx.builtAt,
+  };
+}
+
+function writeStory(ctx) {
+  writeText(path.join(ctx.dir, 'story.html'), storyHtml(storyData(ctx.root, ctx.cfg, ctx.key, { ctx })));
+  return `vault/tickets/${ctx.key}/story.html`;
+}
+
+/** HTML of the understanding page. `u` is the contract, `t` the imported ticket. */
+export function understandingHtml(key, u, t = {}, more = {}) {
+  return stageHtml('understanding', u, { key, ticket: t, stage: { id: 'understand', label: STAGE_LABEL.understand }, file: '01-understanding.json', ...more });
+}
+
+/**
+ * Write the page of a stage next to its contract, then the ticket story.
+ * @returns {string|null} workspace-relative path of the page; null when the stage has no contract file yet
+ */
+export function renderStagePage(root, cfg, key, stageId, opts = {}) {
+  const ctx = load(root, cfg, key, opts);
+  const built = units(ctx).filter((u) => u.stageId === stageId).map((u) => renderUnit(ctx, u)).filter(Boolean);
+  if (!built.length) return null;
+  writeStory(ctx);
+  return built.at(-1);
+}
+
+/** Write the ticket story page. @returns {string} workspace-relative path */
+export const renderStory = (root, cfg, key, opts = {}) => writeStory(load(root, cfg, key, opts));
+
+/**
+ * Build every page of a ticket again: one per contract file that exists, then the story.
+ * A stage that has not passed its checks gets a page marked as a draft.
+ */
+export function renderAllPages(root, cfg, key, opts = {}) {
+  if (!exists(layout(root).ticketState(key))) fail(`No ticket ${key}. Open it with: orgtomo ticket open ${key}`, 'NO_TICKET');
+  const ctx = load(root, cfg, key, opts);
+  const pages = units(ctx).map((u) => renderUnit(ctx, u)).filter(Boolean);
+  return { ticket: key, pages, story: writeStory(ctx) };
+}
+
+/**
+ * Keep the pages in step with the ticket. Called by the runner each time the
+ * ticket state is saved: a stage that just passed its checks gets its page, a
+ * page whose stage now stands differently is built again, and the story is
+ * always written.
+ */
+export function refreshPages(root, t, opts = {}) {
+  const ctx = load(root, opts.cfg || loadConfig(root), t.key, { ...opts, state: t });
+  for (const u of units(ctx)) {
+    if (!exists(path.join(ctx.dir, `${u.name}.json`))) continue;
+    const file = path.join(ctx.dir, `${u.name}.html`);
+    const now = standing(ctx.state, u.stageId, u.org);
+    if (exists(file) ? shownStanding(file) !== esc(now?.text || '') : now?.passed === true) renderUnit(ctx, u);
+  }
+  return writeStory(ctx);
+}
+
+/** A built page of a ticket as text, for the control panel. Null when it is not built. */
+export function readPage(root, key, name) {
+  if (!/^[A-Z][A-Z0-9_]*-[0-9]+$/.test(String(key)) || !/^(story|0\d-[A-Za-z0-9_-]+)$/.test(String(name))) return null;
+  const file = path.join(layout(root).ticketDir(key), `${name}.html`);
+  return exists(file) ? readText(file) : null;
 }

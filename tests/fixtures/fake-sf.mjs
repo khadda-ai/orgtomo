@@ -14,7 +14,11 @@ const flag = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : u
 const flags = (n) => args.flatMap((a, i) => (a === n ? [args[i + 1]] : []));
 const alias = flag('--target-org');
 const orgDir = state.orgs[alias];
-const out = (result, status = 0, message, name) => { console.log(JSON.stringify({ status, result, message, ...(name ? { name } : {}) })); process.exit(status ? 1 : 0); };
+// Answer and stop. The answer can be large (thousands of rows), and process.exit() right after a write to a pipe can cut it
+// short, so the script stops by unwinding and lets Node end by itself once the output is flushed.
+class Done extends Error {}
+process.on('uncaughtException', (e) => { if (!(e instanceof Done)) { console.error(e); process.exitCode = 1; } });
+const out = (result, status = 0, message, name) => { process.stdout.write(`${JSON.stringify({ status, result, message, ...(name ? { name } : {}) })}\n`); process.exitCode = status ? 1 : 0; throw new Done(); };
 /** Nearest folder at or above `dir` that holds sfdx-project.json, like the real CLI resolves its project. */
 const projectOf = (dir) => { for (let d = path.resolve(dir); ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, 'sfdx-project.json'))) return d; if (path.dirname(d) === d) return null; } };
 const walk = (d, rel = '') => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name), `${rel}${e.name}/`) : [`${rel}${e.name}`])) : []);

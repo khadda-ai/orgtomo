@@ -11,7 +11,11 @@ import * as T from './ticket.js';
 import * as L from './learning.js';
 import * as P from './people.js';
 import * as M from './meetings.js';
-import { brainStatus, search as brainSearch, brainFact, objectView } from './brain.js';
+import { brainStatus, search as brainSearch, brainFact, objectView, packOrg } from './brain.js';
+import * as GraphQuery from './graph/query.js';
+import * as GraphSvg from './graph/svg.js';
+import { storyData, readPage, renderAllPages } from './pages.js';
+import { plainSvg } from './pages/svg.js';
 import { discoverStatus, answerQuestion } from './discover.js';
 import { loadCatalogue, modelOptions, refreshModels } from './models.js';
 import { obsidianStatus } from './obsidian.js';
@@ -24,8 +28,11 @@ import { exists, readText, readJson, listFiles, OrgtomoError } from './util.js';
 const UI_DIR = path.join(PLUGIN_ROOT, 'engine', 'ui');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 
+const GRAPH = { ...GraphQuery, ...GraphSvg };
+const quiet = (fn, fallback) => { try { return fn(); } catch { return fallback; } };
+
 /** Everything the UI shows on load. */
-export function uiState(root) {
+export function uiState(root, graph = GRAPH) {
   const cfg = loadConfig(root);
   const { errors, warnings } = validateConfig(cfg);
   const cat = loadCatalogue(root);
@@ -40,6 +47,8 @@ export function uiState(root) {
     tickets: T.listTickets(root).map(T.summary).sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))),
     stages: T.stagesOf(root).map((s) => ({ id: s.id, owner: s.owner || 'human' })),
     brain: errors.length ? [] : Object.keys(cfg.orgs.orgs || {}).map((o) => brainStatus(root, cfg, o)),
+    // The org map: which orgs have one, and the org a ticket works from.
+    graph: { org: errors.length ? null : quiet(() => packOrg(root, cfg), null), orgs: Object.keys(cfg.orgs.orgs || {}).map((o) => ({ org: o, built: quiet(() => graph.graphExists(root, o) === true, false) })) },
     lessons: L.listLessons(root), patterns: L.patterns(root).slice(0, 30), observations: L.listObservations(root).slice(-60).reverse(),
     people: { enabled: P.enabled(cfg), list: P.listPeople(root), proposals: P.listProposals(root) },
     meetings: { enabled: M.enabled(cfg), list: M.listMeetings(root).slice(0, 30), pending: M.pendingLinks(root) },
@@ -53,7 +62,9 @@ function ticketDetail(root, key) {
   const files = exists(dir) ? listFiles(dir).filter((f) => !f.startsWith('evidence/') && !f.startsWith('backup/') && !f.startsWith('07-deploy-pack/')) : [];
   const reports = files.filter((f) => /^(verify-.*|escalation|updates)\.md$/.test(f)).map((f) => ({ name: f, text: readText(path.join(dir, f)).replace(/^---\n[\s\S]*?\n---\n/, '') }));
   const understanding = readJson(path.join(dir, '01-understanding.json'), null);
-  return { ticket: t, next: T.next(root, cfg, key), reports, files, understanding, understanding_page: exists(path.join(dir, '01-understanding.html')) ? `vault/tickets/${key}/01-understanding.html` : null, evidence: listEvidence(root, key).map(({ id, kind, org, actor, at, ok, summary }) => ({ id, kind, org, actor, at, ok, summary })) };
+  // The ticket story as data: stage timeline, one card per stage page, the human's decisions and the proof totals.
+  const story = quiet(() => storyData(root, cfg, key), null);
+  return { ticket: t, next: T.next(root, cfg, key), reports, files, understanding, story, understanding_page: exists(path.join(dir, '01-understanding.html')) ? `vault/tickets/${key}/01-understanding.html` : null, evidence: listEvidence(root, key).map(({ id, kind, org, actor, at, ok, summary }) => ({ id, kind, org, actor, at, ok, summary })) };
 }
 
 function act(root, body) {
@@ -76,12 +87,49 @@ function act(root, body) {
     case 'canary': { const o = getOrg(cfg, body.org); if (isProduction(o)) throw new OrgtomoError('Production has no canary.'); return recordCanary(root, o.name, body.status, 'human', 'set in the UI'); }
     case 'discover-answer': return answerQuestion(root, cfg, getOrg(cfg, body.org).name, body.id, body.note || '');
     case 'sync': return sync(root, cfg);
+    case 'story': return renderAllPages(root, cfg, body.key);
     default: throw new OrgtomoError(`Unknown action "${body.verb}".`);
   }
 }
 
-/** Create the HTTP handler (exported for tests). */
-export function createHandler(root, token, port) {
+/**
+ * Questions to the org map. Each answer is what the query function returns;
+ * where a picture exists it comes along as text in "svg". An org without a
+ * map answers "not built" with the command that builds it.
+ */
+function graphAnswer(root, url, graph) {
+  const cfg = loadConfig(root);
+  const q = (k) => url.searchParams.get(k) || '';
+  const num = (k, fallback, max) => Math.max(0, Math.min(Number(q(k)) || fallback, max));
+  const orgName = getOrg(cfg, q('org') || packOrg(root, cfg)).name;
+  const what = url.pathname.slice('/api/graph/'.length);
+  const notBuilt = { org: orgName, built: false, code: 'NO_GRAPH', error: `The org map of "${orgName}" is not built yet.`, build: `orgtomo brain build ${orgName}` };
+  const picture = (draw) => quiet(() => plainSvg(draw()), '');
+  const width = num('width', 980, 1600);
+  try {
+    if (graph.graphExists(root, orgName) !== true) return [what === 'summary' ? 200 : 404, notBuilt];
+    switch (what) {
+      case 'summary': return [200, { built: true, ...graph.graphSummary(root, orgName) }];
+      case 'find': return [200, graph.find(root, orgName, q('q'), { limit: num('limit', 25, 100) })];
+      case 'card': return [200, graph.card(root, orgName, q('ref'))];
+      case 'links': return [200, graph.links(root, orgName, q('ref'), { dir: ['in', 'out'].includes(q('dir')) ? q('dir') : 'both', kind: q('kind') || undefined, limit: num('limit', 60, 500), offset: num('offset', 0, 1_000_000) })];
+      case 'neighborhood': { const r = graph.neighborhood(root, orgName, q('ref'), { limit: num('limit', 36, 120) }); return [200, { ...r, svg: picture(() => graph.neighborhoodSvg(r, { width })) }]; }
+      case 'runs-on': { const r = graph.runsOn(root, orgName, q('object'), q('event') || 'update'); return [200, { ...r, svg: picture(() => graph.lanesSvg(r, { width })) }]; }
+      case 'impact': { const r = graph.impact(root, orgName, q('ref'), { depth: num('depth', 2, 4), kinds: q('kinds') ? q('kinds').split(',') : undefined }); return [200, { ...r, svg: picture(() => graph.impactSvg(r, { width })) }]; }
+      default: return [404, { error: 'Not found.' }];
+    }
+  } catch (e) {
+    if (e instanceof OrgtomoError && e.code === 'NO_GRAPH') return [what === 'summary' ? 200 : 404, notBuilt];
+    throw e;
+  }
+}
+
+/**
+ * Create the HTTP handler (exported for tests).
+ * @param {{graph?: object}} [opts] `graph` replaces the org map functions (tests use it)
+ */
+export function createHandler(root, token, port, opts = {}) {
+  const graph = opts.graph || GRAPH;
   return async (req, res) => {
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
     const send = (code, body, type = 'application/json; charset=utf-8') => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" }); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
@@ -97,9 +145,16 @@ export function createHandler(root, token, port) {
     if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) return send(401, { error: 'Open the link printed in your terminal; it carries the access token.' });
     if (req.method === 'POST' && req.headers.origin && !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(req.headers.origin)) return send(403, { error: 'Bad origin.' });
     try {
-      if (req.method === 'GET' && url.pathname === '/api/state') return send(200, uiState(root));
+      if (req.method === 'GET' && url.pathname === '/api/state') return send(200, uiState(root, graph));
       if (req.method === 'GET' && url.pathname === '/api/doctor') return send(200, doctor(root, { orgs: url.searchParams.get('orgs') === '1' }));
       if (req.method === 'GET' && url.pathname.startsWith('/api/ticket/')) return send(200, ticketDetail(root, decodeURIComponent(url.pathname.slice('/api/ticket/'.length))));
+      if (req.method === 'GET' && url.pathname.startsWith('/api/graph/')) return send(...graphAnswer(root, url, graph));
+      if (req.method === 'GET' && url.pathname.startsWith('/api/page/')) {
+        // A page the engine built for a ticket (a stage page or the story), as text. The panel shows it in a closed frame.
+        const [key = '', name = 'story'] = url.pathname.slice('/api/page/'.length).split('/').map(decodeURIComponent);
+        const html = readPage(root, key, name);
+        return html === null ? send(404, { error: `This page is not built yet. Build it with: orgtomo story ${key}`, code: 'NO_PAGE' }) : send(200, { key, name, path: `vault/tickets/${key}/${name}.html`, html });
+      }
       if (req.method === 'GET' && url.pathname.startsWith('/api/brain/')) {
         const cfg = loadConfig(root);
         const orgName = getOrg(cfg, url.searchParams.get('org') || '').name;
@@ -119,7 +174,7 @@ export function createHandler(root, token, port) {
       }
       return send(404, { error: 'Not found.' });
     } catch (e) {
-      return send(e instanceof OrgtomoError ? 400 : 500, { error: e.message });
+      return send(e instanceof OrgtomoError ? 400 : 500, e instanceof OrgtomoError ? { error: e.message, code: e.code } : { error: e.message });
     }
   };
 }

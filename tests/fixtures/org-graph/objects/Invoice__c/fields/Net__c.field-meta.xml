@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Net__c</fullName>
+    <label>Net</label>
+    <formula>Amount__c * IF(ISPICKVAL(Account__r.Tier__c, "Gold"), 0.9, 1)</formula>
+    <type>Currency</type>
+</CustomField>

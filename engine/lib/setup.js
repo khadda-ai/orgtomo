@@ -44,7 +44,7 @@ export function setup(root, { answers } = {}) {
   const study = cfg.pipeline.discover?.org;
   const next = [
     'orgtomo doctor --orgs                 checks every org, including one real retrieve',
-    `orgtomo brain sync ${base}                 builds the map of the org`,
+    `orgtomo brain sync --all                  reads every sandbox into the org map: components, typed links, self-checks, the Org X-ray page (a few minutes per org; "brain sync ${base}" does one org)`,
     study ? `orgtomo discover run ${study} --retrieve   studies how the business uses the org and writes the questions only you can answer` : 'orgtomo discover run <org> --retrieve   optional: study how the business uses one org',
     'claude plugin install orgtomo@orgtomo --scope project   (in this folder, so the plugins load here and nowhere else; see docs/SETUP.md)',
     'orgtomo obsidian status               optional: a nicer way to browse the vault',
