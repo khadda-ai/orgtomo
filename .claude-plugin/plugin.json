@@ -1,10 +1,20 @@
 {
   "name": "orgtomo",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A team of agents that takes a Salesforce ticket from understanding to a verified deploy pack. Every claim needs proof; production is read-only; humans deploy.",
-  "author": { "name": "Khadda AI Labs" },
+  "author": {
+    "name": "Khadda AI Labs"
+  },
   "homepage": "https://github.com/khadda-ai/orgtomo",
   "repository": "https://github.com/khadda-ai/orgtomo",
   "license": "MIT",
-  "keywords": ["salesforce", "apex", "flow", "agents", "devops", "obsidian"]
+  "keywords": [
+    "salesforce",
+    "apex",
+    "flow",
+    "agents",
+    "metadata-graph",
+    "devops",
+    "obsidian"
+  ]
 }
