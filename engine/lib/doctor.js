@@ -15,6 +15,7 @@ import { allowedBrowserHosts, sfDefaultOrg } from './guards/mcp.js';
 import { discoverState } from './discover.js';
 import { loadCatalogue } from './models.js';
 import { obsidianStatus } from './obsidian.js';
+import { hostChecks } from './hosts/index.js';
 import { exists, readText, readJson } from './util.js';
 
 const claudeHome = () => process.env.ORGTOMO_CLAUDE_HOME || path.join(os.homedir(), '.claude');
@@ -40,8 +41,10 @@ export function pluginScopes() {
 export function doctor(root, { orgs = false } = {}) {
   const checks = [];
   const add = (id, level, message, fix) => checks.push({ id, level, message, ...(fix ? { fix } : {}) });
-  const major = Number(process.versions.node.split('.')[0]);
-  add('node', major >= 20 ? 'ok' : 'fail', `Node.js ${process.versions.node}`, major >= 20 ? undefined : 'Install Node.js 20 or newer.');
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  // The org map uses the SQLite that ships inside Node, which needs 22.16.
+  const nodeOk = major > 22 || (major === 22 && minor >= 16);
+  add('node', nodeOk ? 'ok' : 'fail', `Node.js ${process.versions.node}`, nodeOk ? undefined : 'Install Node.js 22.16 or newer. On an older Node the org map (the typed graph) is not built.');
 
   const cfg = loadConfig(root);
   const { errors, warnings } = validateConfig(cfg);
@@ -102,6 +105,9 @@ export function doctor(root, { orgs = false } = {}) {
   }
   const st = readJson(path.join(layout(root).state, 'hook-selftest.json'), null);
   add('hooks', st ? 'ok' : 'warn', st ? `Hooks deliver human commands (last self-test ${st.at.slice(0, 16)} via ${st.event}).` : 'Hooks not confirmed yet in this workspace.', st ? undefined : 'In Claude Code type /orgtomo:ping once. If nothing is recorded, the plugin is not enabled in this folder.');
+
+  // Hosts: which coding tools this workspace is set up for, and how far each one has really been tested.
+  for (const c of hostChecks(root, cfg)) add(c.id, c.level, c.message, c.fix);
 
   const scopes = pluginScopes();
   const everywhere = Object.entries(scopes).filter(([, s]) => s.includes('user')).map(([n]) => n);

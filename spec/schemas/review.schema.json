@@ -89,6 +89,9 @@
     },
     "self_review": {
       "$ref": "_defs#/$defs/selfReview"
+    },
+    "explain": {
+      "$ref": "_defs#/$defs/explain"
     }
   }
 }

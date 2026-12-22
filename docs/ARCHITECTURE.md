@@ -51,12 +51,14 @@ flowchart TB
 | Guards | `engine/lib/guards/` | Shell policy, write guard, data guard, MCP guard |
 | Hook entry | `engine/lib/hook.js` | One handler for all hook events |
 | Org Brain | `engine/lib/brain.js` | Parse source, write fact notes, hub pages, index, canvas, drift, context packs |
+| Org map | `engine/lib/graph/` | The typed graph: readers per metadata type, links with file and line, confidence, coverage, the second witness from the org, save order, self-checks, questions, pictures, the Org X-ray page ([ORG-MAP.md](ORG-MAP.md)) |
 | Discovery | `engine/lib/discover.js` | Areas, area pages and questions from the Brain; checks the Cartographer's process notes |
-| Pages | `engine/lib/pages.js` | Builds the human-readable page of a stage from its contract |
+| Pages | `engine/lib/pages.js`, `engine/lib/pages/` | Builds a page for every stage and one story page per ticket from the contracts and the evidence ledger ([PAGES.md](PAGES.md)) |
+| Hosts | `engine/lib/hosts/`, `engine/lib/mcp-server.js` | Files for each supported host, the hook adapter, and the engine as an MCP server ([HOSTS.md](HOSTS.md)) |
 | Models | `engine/lib/models.js` | Model catalogue: aliases, versions, effort levels per model |
 | Knowledge | `learning.js`, `people.js`, `meetings.js` | Observations and lessons, reader profiles, meeting notes |
 | Deploy packs | `engine/lib/deploypack.js` | Package, instructions per tool, checklist |
-| Sync | `engine/lib/sync.js` | Generates `.claude/agents`, `.claude/skills`, `.claude/settings.json`, `.mcp.json` |
+| Sync | `engine/lib/sync.js` | Generates `.claude/agents`, `.claude/skills`, `.claude/settings.json`, `.mcp.json`, `AGENTS.md`, and the files of every other enabled host |
 | Control panel | `engine/lib/ui-server.js`, `engine/ui/` | Local web UI for the human |
 
 The engine is plain Node.js (ES modules, JSDoc types) with no build step and no runtime dependencies beyond one vendored YAML library.

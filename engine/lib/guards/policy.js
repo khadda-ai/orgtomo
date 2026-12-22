@@ -13,12 +13,14 @@ import { matchGlob, exists, readText } from '../util.js';
 const READ_ONLY = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'rg', 'ls', 'find', 'wc', 'stat', 'diff', 'jq', 'sha256sum', 'shasum',
   'md5sum', 'file', 'tree', 'pwd', 'echo', 'printf', 'date', 'which', 'cd', 'sort', 'uniq', 'cut', 'awk', 'tr', 'test', '[', 'true', 'false', 'basename', 'dirname', 'realpath', 'column', 'nl']);
 const INTERPRETERS = new Set(['node', 'python', 'python3', 'ruby', 'perl', 'deno', 'bun', 'php']);
-const PROTECTED_FRAGMENTS = ['orgtomo.config', '.orgtomo', '.claude/', '.claude ', '.mcp.json', '/evidence/', '/backup/', 'evidence/index.json'];
+const PROTECTED_FRAGMENTS = ['orgtomo.config', '.orgtomo', '.claude/', '.claude ', '.mcp.json', '/evidence/', '/backup/', 'evidence/index.json',
+  // hook and MCP files of the other hosts (hosts/index.js): the same rule as for .claude
+  '.codex/', '.codex ', '.cursor/hooks.json', '.cursor/mcp.json', '.cursor ', '.agents/hooks.json', '.agents/mcp_config.json', '.agents ', '.github/hooks/', '.github '];
 const SF_API_HOSTS = /https?:\/\/[^\s'"]*\.(salesforce\.com|force\.com|salesforce-setup\.com|site\.com|cloudforce\.com|database\.com)\b/i;
 const HUMAN_VERBS = [
   ['human'], ['ui'], ['setup'], ['start'], ['config', 'set'], ['models', 'set'], ['features', 'set'], ['lessons', 'approve'], ['lessons', 'retire'],
   ['people', 'set'], ['people', 'confirm'], ['people', 'remove'], ['meetings', 'confirm'], ['meetings', 'reject'], ['org', 'restore'], ['style', 'set'],
-  ['models', 'refresh'], ['obsidian'], ['discover', 'answer'],
+  ['models', 'refresh'], ['obsidian'], ['discover', 'answer'], ['hosts', 'add'], ['hosts', 'remove'],
 ];
 
 const deny = (reason) => ({ decision: 'deny', reason });

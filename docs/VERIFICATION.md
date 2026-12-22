@@ -2,11 +2,11 @@
 
 Orgtomo's own rule is that nothing is claimed without proof. This page applies that rule to Orgtomo itself. It is updated with every release.
 
-Version 0.2.0, 2026-11-21.
+Version 0.3.0, 2026-12-06.
 
 ## Verified by the automated test suite (offline)
 
-Run with `npm test`: 54 tests. The suite uses a stand-in Salesforce CLI that keeps each "org" as a folder of metadata and answers with the same JSON shape as the real CLI. Since 0.2.0 the stand-in also applies the real CLI's rules for where a retrieve may write and where a default org may be set, with the real error names, because version 0.1.0 passed its tests while breaking both rules.
+Run with `npm test`: 82 tests. The suite uses a stand-in Salesforce CLI that keeps each "org" as a folder of metadata and answers with the same JSON shape as the real CLI. Since 0.2.0 the stand-in also applies the real CLI's rules for where a retrieve may write and where a default org may be set, with the real error names, because version 0.1.0 passed its tests while breaking both rules.
 
 | Area | What the tests prove |
 |---|---|
@@ -26,8 +26,16 @@ Run with `npm test`: 54 tests. The suite uses a stand-in Salesforce CLI that kee
 | Org identity | An alias answering with another org id stops writes until a human confirms; the answer expires. |
 | Discovery | Each object in exactly one area, stable question ids, an unlinked statement in a process note refused. |
 | Models, browser | Alias resolution, effort levels per model, catalogue refresh against a stand-in endpoint; navigation rewritten to a sign-in link for a sandbox and never for production. |
+| Org map | Typed links with the exact line for Apex, flows, fields, rules, layouts, pages, list views, permission sets, workflow and components; a comment inside a query does not shift line numbers; confidence; unknowns for dynamic code; coverage rows for types that were not retrieved; the build is repeatable. |
+| Org map questions | `find`, `card`, `impact` (levels, tests, what the map cannot see), `runs-on` (documented order between flows, no order claimed for two triggers on one event, next saves, queued work), close names for a wrong name, pictures without script. |
+| Map self-checks | Each check reports numbers; "not run" is said, also when the org did not answer; a file of an unknown type and a link whose cited line no longer holds the name are both caught. |
+| Readers do not over-claim | Found by an independent review before release and now tested: a local variable hides a class field of the same name, a query alias and a child relationship list are not fields, a flow variable in a formula is not a field, a custom field with no file is never "proven", values in pictures are escaped, a mistyped object in `runs-on` is an error. |
+| Second witness | Against the stand-in CLI: flows matched by version Id, fields and objects mapped from Ids, links confirmed, org-only dependencies added, a flow mapped from a version that is not active flagged, an answer cut at 2,000 rows noticed. |
+| Pages | Every stage of a ticket gets a page and the story page follows the ticket; values are escaped; no script; pages build without optional fields and without the org map. |
+| Hosts | Configuration check; the files of each host with markers; a user's own file is never overwritten; the hook adapter allows and denies in each host's format and never rewrites input; removing a host takes its files back. |
+| MCP server | Handshake, four tools, refused commands, an unknown method, a very long answer cut with a note. |
 
-The control panel was exercised in a browser: all eleven sections render without script errors on a workspace built from a real sandbox (982 components); the Org Brain search, a component view and an object view work; a business question answered in the panel and a model changed in the panel reach the engine. A request without the token is refused; the test suite also covers a request from a foreign origin.
+The pages and the control panel were opened in a real browser on a test workspace: the story page, the plan page with the blast radius picture, the ticket list, and the Org map view (search, a component with its picture, links with file and line). No script errors. The panel was not tried in Firefox or Safari, or with a screen reader.
 
 ## Verified against the real Salesforce CLI and a real sandbox (read-only)
 
@@ -41,6 +49,14 @@ Run by hand on 2026-11-20 and 2026-11-21 with a scratch workspace wired to one s
 | `orgtomo discover run --retrieve` | All twenty discovery metadata types retrieved, record totals read, areas and questions written. |
 | Tooling API query for the newest version of a flow | Field names confirmed. |
 | CLI rules the engine depends on | A retrieve output folder outside the project, or inside a package directory, is refused; setting a default org outside a project is refused; `sf org open --url-only` returns a link. |
+
+### Added for 0.3.0 (2026-12-06, read-only)
+
+| Item | Result |
+|---|---|
+| Org map built from the retrieved source of one sandbox (about 4,000 components) | About 35,000 typed links in about 6 seconds: about 26,000 proven, 7,000 inferred. A sample of 2,838 links was opened again at the cited place and all held: 2,011 name the target on the exact line, 818 a few lines below inside the same element or query, 9 show the operation on the line. No file was unreadable. |
+| `orgtomo brain witness` against that sandbox | The queries for flow versions, dependency rows, object and field names and counts all answered (about 80 seconds). About 2,300 links were confirmed by both sources. 210 dependencies were listed by the org only. Five active flows had a latest version that was not the active one. The org held more unmanaged Apex classes, flows and validation rules than the retrieved source: the check that compares counts caught it. |
+| Shape of the org's dependency data (MetadataComponentDependency, Beta) | Measured: an answer is cut at exactly 2,000 rows with no notice; a flow is named by its label and identified by a version Id; a custom field or object is named without `__c` and without its object; a range filter on the component name is refused; `StandardEntity` cannot be used as a filter value. The engine is built on these facts. |
 
 ## Verified against documentation, not yet against a live session
 
@@ -75,6 +91,12 @@ These rest on vendor documentation read on 2026-11-19, and need one confirming r
 | Model behaviour: do agents follow the playbooks well, how many attempts stages take, token cost per ticket | Quality and cost | Needs real tickets; the learning ledger will show it |
 | Red-team run on a real sandbox | Guards are tested against commands we thought of | Planned before 1.0 |
 | Zoom and Google Meet connectors | No verified tool names | Use the `file` provider or add your connector's tools to `capabilities.yaml` |
+| Codex, Cursor, GitHub Copilot and Antigravity on the real host | Whether the generated files load and the hook stops a call there | Built from the vendors' documentation and fixture tests only. Only Claude Code was installed on the test machine. See [HOSTS.md](HOSTS.md) |
+| The MCP server with a real host as its client | The way to the org on sandboxed hosts | Tested with the suite's own client only |
+| `brain sync` retrieving one type per call against a real org | Speed and limits on a large org | Ran against the stand-in CLI only; the map itself was built from an existing retrieve |
+| The save order against a debug log of a real save | Whether the steps match what the org does | Not automated. The steps follow the published order |
+| Agents using the org map and the `explain` block in a live ticket | Whether answers get better and cheaper | No live ticket was run on 0.3.0. Token cost is not measured |
+| Node 24 | The org map uses the SQLite built into Node | The suite ran on Node 22 on the test machine; CI runs 22 and 24 |
 | Windows | Paths and shell analysis were written and tested on Linux and macOS | Untested |
 
 ## Known limits by design

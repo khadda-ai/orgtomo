@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ValidationRule xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Amount_Positive</fullName>
+    <active>true</active>
+    <errorConditionFormula>AND(Amount__c &lt; 0, NOT(ISPICKVAL(Status__c, "Draft")))</errorConditionFormula>
+    <errorDisplayField>Amount__c</errorDisplayField>
+    <errorMessage>The amount cannot be negative.</errorMessage>
+</ValidationRule>

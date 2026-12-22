@@ -5,7 +5,8 @@ const ENT = { '&lt;': '<', '&gt;': '>', '&amp;': '&', '&quot;': '"', '&apos;': "
 const decode = (s) => s.replace(/&(lt|gt|amp|quot|apos);/g, (m) => ENT[m]).replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)));
 
 /**
- * Parse XML into nested nodes: { name, text, children: [] }.
+ * Parse XML into nested nodes: { name, text, children: [], line }.
+ * `line` is the line of the opening tag (1-based), so a fact can point at its source.
  * @param {string} xml
  */
 export function parseXml(xml) {
@@ -13,12 +14,17 @@ export function parseXml(xml) {
   const stack = [root];
   const re = /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<\/([^\s>]+)\s*>|<([^\s>/]+)([^>]*?)(\/?)>|([^<]+)/g;
   let m;
+  let line = 1;
+  let seen = 0;
   while ((m = re.exec(xml))) {
     const top = stack.at(-1);
+    // Line of this piece of the file: count the line breaks since the last one.
+    for (let i = xml.indexOf('\n', seen); i !== -1 && i < m.index; i = xml.indexOf('\n', i + 1)) line++;
+    seen = m.index;
     if (m[1] !== undefined) top.text += m[1];
     else if (m[2]) { if (stack.length > 1) stack.pop(); }
     else if (m[3]) {
-      const node = { name: m[3], text: '', children: [] };
+      const node = { name: m[3], text: '', children: [], line };
       top.children.push(node);
       if (!m[5]) stack.push(node);
     } else if (m[6] && m[6].trim()) top.text += decode(m[6].trim());

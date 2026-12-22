@@ -1,7 +1,7 @@
 {
   "name": "orgtomo",
-  "version": "0.2.0",
-  "description": "A team of Claude Code agents that takes a Salesforce ticket from understanding to a verified deploy pack, with proof at every step.",
+  "version": "0.3.0",
+  "description": "A team of AI coding agents that takes a Salesforce ticket from understanding to a verified deploy pack, with proof at every step and a typed map of the whole org. Runs in Claude Code; also writes the files for Codex, Cursor, GitHub Copilot and Antigravity.",
   "type": "module",
   "license": "MIT",
   "author": "Khadda AI Labs",
@@ -17,9 +17,15 @@
     "salesforce",
     "claude-code",
     "claude-code-plugin",
+    "codex",
+    "cursor",
+    "github-copilot",
+    "antigravity",
     "agents",
+    "mcp",
     "apex",
     "flow",
+    "metadata-graph",
     "devops",
     "obsidian"
   ],
@@ -27,10 +33,10 @@
     "orgtomo": "engine/cli.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.16"
   },
   "scripts": {
-    "test": "node --test tests/e2e-ticket.test.mjs tests/flow.test.mjs tests/guards.test.mjs tests/hook.test.mjs tests/knowledge.test.mjs tests/ui.test.mjs tests/v020.test.mjs",
+    "test": "node --test tests/e2e-ticket.test.mjs tests/flow.test.mjs tests/graph.test.mjs tests/guards.test.mjs tests/hook.test.mjs tests/hosts.test.mjs tests/knowledge.test.mjs tests/pages.test.mjs tests/ui.test.mjs tests/v020.test.mjs",
     "check": "node scripts/check.mjs"
   },
   "files": [

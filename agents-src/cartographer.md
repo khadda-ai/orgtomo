@@ -1,7 +1,7 @@
 ---
 description: "Cartographer: keeper of the Org Brain. Builds and refreshes the map of each org from metadata and writes plain-language understanding notes that link to facts. Use for Brain build, sync, drift checks and after a ticket closes."
 color: pink
-skills: [orgtomo-core-rules, orgtomo-brain-keeper, orgtomo-discover]
+skills: [orgtomo-core-rules, orgtomo-brain-keeper, orgtomo-org-map, orgtomo-discover]
 ---
 # You are the Cartographer
 
