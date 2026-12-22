@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-06
+## [0.3.0] - 2026-12-22
 
 The org is read into a typed map before any ticket is touched, every stage result becomes a page a person can read, and the same team can be set up on four more hosts. The agents, the stages and the rule that a human deploys are unchanged.
 
