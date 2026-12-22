@@ -200,7 +200,18 @@ npm install -g github:khadda-ai/orgtomo
 orgtomo sync
 ```
 
-and `claude plugin marketplace update orgtomo` in the workspace. Your workspace configuration is never overwritten. New settings take their default until you change them.
+Then update the plugin. Run both commands in the workspace folder:
+
+```bash
+claude plugin marketplace update orgtomo
+claude plugin update orgtomo@orgtomo --scope project
+```
+
+The first command only refreshes the list of what can be installed. The second one moves the installed plugin to the new version. Use the scope you installed with. Then restart Claude Code in the workspace: the update is applied at the next start.
+
+The two Salesforce plugins are pinned to one commit, so they change only when a release moves that pin. The same command with their name updates them.
+
+Your workspace configuration is never overwritten. New settings take their default until you change them.
 
 ## Troubleshooting
 

@@ -58,6 +58,14 @@ Run by hand on 2026-11-20 and 2026-11-21 with a scratch workspace wired to one s
 | `orgtomo brain witness` against that sandbox | The queries for flow versions, dependency rows, object and field names and counts all answered (about 80 seconds). About 2,300 links were confirmed by both sources. 210 dependencies were listed by the org only. Five active flows had a latest version that was not the active one. The org held more unmanaged Apex classes, flows and validation rules than the retrieved source: the check that compares counts caught it. |
 | Shape of the org's dependency data (MetadataComponentDependency, Beta) | Measured: an answer is cut at exactly 2,000 rows with no notice; a flow is named by its label and identified by a version Id; a custom field or object is named without `__c` and without its object; a range filter on the component name is refused; `StandardEntity` cannot be used as a filter value. The engine is built on these facts. |
 
+## Verified against the real Claude Code command line
+
+Run by hand on 2026-12-22 with Claude Code 2.1.331 in one workspace that had the plugins at project scope.
+
+| Item | Result |
+|---|---|
+| Updating the installed plugin from 0.2.0 to 0.3.0 | `claude plugin marketplace update orgtomo` refreshed the marketplace; the installed plugin was still 0.2.0. `claude plugin update orgtomo@orgtomo --scope project` moved it to 0.3.0 and said a restart is needed. The installed files matched the repository. The two Salesforce plugins were reported as already current. Not checked: a Claude Code session started after the update. |
+
 ## Verified against documentation, not yet against a live session
 
 These rest on vendor documentation read on 2026-11-19, and need one confirming run on a real machine.
