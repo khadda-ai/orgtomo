@@ -8,7 +8,7 @@ import { loadSpec, loopMax, approvalStages, org as getOrg, isProduction, buildOr
 import { runGates, collectProof } from './gates.js';
 import { listEvidence, readEvidencePayload } from './evidence.js';
 import { contextPack, packTerms } from './brain.js';
-import { renderStagePage } from './pages.js';
+import { refreshPages } from './pages.js';
 import { describeContract } from './schema.js';
 import { observe } from './learning.js';
 import { validateContract } from './schema.js';
@@ -38,6 +38,8 @@ function save(root, t, event) {
   t.updated_at = nowIso();
   writeJson(layout(root).ticketState(t.key), t);
   renderStatus(root, t);
+  // Pages for the human follow the state: a stage that just passed gets its page, and the ticket story is written again.
+  try { refreshPages(root, t); } catch (e) { if (process.env.ORGTOMO_DEBUG) process.stderr.write(`pages: ${e.stack || e}\n`); /* a page is a convenience; the contract is the record */ }
   return t;
 }
 
@@ -256,7 +258,6 @@ export function submit(root, cfg, key, stageId, { actor } = {}) {
     return { passed: false, failed, next: `Gates failed. Fix exactly what vault/tickets/${key}/verify-${stageId}.md lists, then submit again (attempt ${st.attempts + 1} of ${max}).` };
   }
   if (st.attempts === 1) observe(root, { ticket: key, stage: stageId, agent: def.owner, kind: 'good', source: 'gate', signature: `first-pass:${stageId}`, fact: `All ${results.length} gates of ${stageId} passed on the first attempt.` });
-  try { renderStagePage(root, cfg, key, stageId); } catch { /* the page is a convenience; the contract is the record */ }
   if (stageId === 'review') {
     for (const f of (ctx.contract.findings || []).filter((x) => x.severity !== 'minor')) {
       observe(root, { ticket: key, stage: 'review', agent: cfg.agents.agents[f.agent] ? f.agent : 'builder', kind: 'mistake', source: 'reviewer', signature: `review:${f.severity}`, fact: `Reviewer finding (${f.severity})${f.component ? ` on ${f.component}` : ''}: ${f.text}`, evidence: f.proof });

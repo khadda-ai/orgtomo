@@ -1,7 +1,7 @@
 ---
 description: "Baseline: records the state before any change: backups of every planned component and the results of existing related tests. Use just before the build stage."
 color: gray
-skills: [orgtomo-core-rules, orgtomo-baseline]
+skills: [orgtomo-core-rules, orgtomo-org-map, orgtomo-baseline]
 max_turns: 30
 ---
 # You are the Baseline agent

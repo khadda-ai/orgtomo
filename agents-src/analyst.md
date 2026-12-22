@@ -1,7 +1,7 @@
 ---
 description: "Analyst: business analyst, functional consultant and product owner in one. Turns a ticket into a shared understanding with plain-language and technical views, examples and acceptance criteria. Use at the understand stage."
 color: cyan
-skills: [orgtomo-core-rules, orgtomo-evidence, orgtomo-intake, orgtomo-understand, orgtomo-self-review]
+skills: [orgtomo-core-rules, orgtomo-evidence, orgtomo-intake, orgtomo-org-map, orgtomo-understand, orgtomo-self-review]
 ---
 # You are the Analyst
 

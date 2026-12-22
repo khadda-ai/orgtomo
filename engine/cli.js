@@ -9,12 +9,17 @@ import { requireConfig, loadConfig, setConfigValue, org as getOrg, EFFORTS } fro
 import * as T from './lib/ticket.js';
 import * as O from './lib/org.js';
 import * as B from './lib/brain.js';
+import * as G from './lib/graph/query.js';
+import { verifyGraph } from './lib/graph/verify.js';
+import { collectWitness } from './lib/graph/witness.js';
+import { writeOrgReports } from './lib/graph/xray.js';
 import * as D from './lib/discover.js';
 import * as L from './lib/learning.js';
 import * as P from './lib/people.js';
 import * as M from './lib/meetings.js';
 import { addEvidence, listEvidence, readEvidencePayload } from './lib/evidence.js';
 import { buildPack } from './lib/deploypack.js';
+import { renderAllPages } from './lib/pages.js';
 import { sync } from './lib/sync.js';
 import { doctor } from './lib/doctor.js';
 import { setup, wizard } from './lib/setup.js';
@@ -25,6 +30,9 @@ import { scanText, describeFindings } from './lib/guards/data.js';
 import { requestBrowserSignIn, browserSessions } from './lib/hook.js';
 import { loadCatalogue, refreshModels, modelOptions } from './lib/models.js';
 import { obsidianStatus, obsidianInstall } from './lib/obsidian.js';
+import { hostsStatus, changeHosts, hostAbove, host as hostInfo, HOST_IDS, DOCS_ONLY, REAL_HOST } from './lib/hosts/index.js';
+import { main as hostHook } from './lib/hosts/hook-adapter.js';
+import { serve as serveMcp } from './lib/mcp-server.js';
 import { exists, readJson, readText, sha256File, fail, OrgtomoError } from './lib/util.js';
 
 const argv = process.argv.slice(2);
@@ -48,9 +56,12 @@ const list = (v) => (v === undefined || v === true ? [] : [].concat(v));
 const print = (v) => process.stdout.write(`${typeof v === 'string' ? v : JSON.stringify(v, null, 2)}\n`);
 
 function requireHuman(what) {
-  if (actor || process.env.CLAUDECODE || !process.stdin.isTTY) {
+  if (actor || process.env.CLAUDECODE || process.env.ORGTOMO_VIA || !process.stdin.isTTY) {
     fail(`"${what}" is a human action. Type the matching /orgtomo: command in Claude Code, use the UI, or run it yourself in a terminal.`, 'HUMAN_ONLY');
   }
+  // Some hosts give the agent a real terminal. A shell that a host's CLI started is not the human's own.
+  const under = hostAbove();
+  if (under) fail(`"${what}" is a human action, and this shell was started by "${under}". Run it in a terminal of your own, or use the UI.`, 'HUMAN_ONLY');
 }
 const need = (v, what) => (v === undefined || v === true || v === '' ? fail(`Missing ${what}.`) : v);
 const ticketOf = (root, key) => (key ? T.loadTicket(root, key) : null);
@@ -88,12 +99,29 @@ function forTicket(root, cfg, key, label, fn) {
   }
 }
 
+/**
+ * Retrieve the metadata the Org Brain is built from. One call per type: the Metadata API returns at most
+ * 10,000 files or 39 MB per call, and this way a type that fails does not lose the others.
+ */
 function brainRetrieve(root, cfg, orgName, types) {
   const o = getOrg(cfg, orgName);
   const dir = path.join(root, cfg.pipeline.source_dir || 'source', o.name);
-  const r = O.runSf(['project', 'retrieve', 'start', '--target-org', o.alias, ...types.flatMap((t) => ['--metadata', t]), '--wait', '60'], { cwd: dir });
-  if (!r.ok) fail(`Retrieve from "${o.name}" failed: ${r.message}`, 'SF_ERROR');
-  return { org: o.name, files: (r.result?.files || []).length, dir: path.relative(root, dir) };
+  const named = types.filter((t) => t.includes(':'));
+  const groups = [...types.filter((t) => !t.includes(':')).map((t) => [t]), ...(named.length ? [named] : [])];
+  let files = 0;
+  const not_retrieved = [];
+  for (const g of groups) {
+    const r = O.runSf(['project', 'retrieve', 'start', '--target-org', o.alias, ...g.flatMap((t) => ['--metadata', t]), '--wait', '60'], { cwd: dir });
+    if (r.ok) files += (r.result?.files || []).length;
+    else not_retrieved.push({ types: g.length > 3 ? `${g.slice(0, 3).join(', ')} and ${g.length - 3} more` : g.join(', '), why: String(r.message).slice(0, 240) });
+  }
+  if (groups.length && not_retrieved.length === groups.length) fail(`Retrieve from "${o.name}" failed: ${not_retrieved[0].why}`, 'SF_ERROR');
+  return { org: o.name, files, dir: path.relative(root, dir), ...(not_retrieved.length ? { not_retrieved, note: 'Some types were not retrieved. The map marks them as not seen; it does not treat them as empty.' } : {}) };
+}
+/** Ask the org for the second witness when the configuration says so. A failure is a note, never a stop. */
+function brainWitness(root, cfg, orgName) {
+  if (cfg.pipeline.brain?.witness === false) return { skipped: 'switched off in pipeline.yaml (brain.witness)' };
+  try { const w = collectWitness(root, cfg, orgName); return { flows: w.flows, flows_where_latest_is_not_active: w.flows_where_latest_is_not_active, dependencies: w.dependencies, cut_at_2000: w.cut_at_2000, notes: w.notes }; } catch (e) { return { skipped: `the org did not answer: ${e.message}` }; }
 }
 const brainTypes = (cfg) => [...(cfg.pipeline.brain?.types || []), ...(cfg.pipeline.brain?.standard_objects || []).map((x) => `CustomObject:${x}`)];
 
@@ -117,6 +145,9 @@ async function run() {
     if (sub === 'show') return print(describeContract(need(pos[0], 'contract name (ticket, understanding, repro, plan, build, qa, review, baseline, comms, retro)')));
     fail('Use: orgtomo contract show <name>');
   }
+  // Called by other hosts, not by people. Both must answer outside a workspace and with a broken configuration.
+  if (cmd === 'hook') return hostHook(parseArgs(argv.slice(1)).opt.host);
+  if (cmd === 'mcp') return serveMcp();
   const root = requireWorkspace();
   if (cmd === 'doctor') return print(doctor(root, { orgs: argv.includes('--orgs') }));
   const cfg = cmd === 'config' || cmd === 'sync' ? loadConfig(root) : requireConfig(root);
@@ -221,6 +252,32 @@ async function run() {
     }
     case 'brain': {
       if (sub === 'build') return print(B.buildBrain(root, cfg, pos[0] || cfg.pipeline.brain_base));
+      // ---- the org graph: every answer starts with counts; add --ticket <KEY> to record an answer as evidence
+      if (['find', 'card', 'links', 'neighbors', 'runs-on', 'impact', 'unknowns', 'health', 'map', 'witness', 'xray', 'graph-tests'].includes(sub)) {
+        const orgName = pos[0] && cfg.orgs.orgs?.[pos[0]] ? pos.shift() : B.packOrg(root, cfg);
+        const cap = Math.max(1, Math.min(Number(opt.limit) || (sub === 'links' ? 30 : 25), 500));
+        const asEvidence = (answer, summary) => {
+          if (!opt.ticket || opt.ticket === true) return answer;
+          T.loadTicket(root, opt.ticket);
+          return { evidence: addEvidence(root, opt.ticket, { kind: 'brain', org: orgName, actor, command: `brain ${sub} ${pos.join(' ')}`.trim(), summary, payload: answer }).id, ...answer };
+        };
+        if (sub === 'find') return print(G.findAll(root, orgName, pos.join(' '), { limit: cap }));
+        if (sub === 'card') { const a = G.card(root, orgName, need(pos[0], 'component (Type:Name)')); return print(asEvidence(a, `${a.ref} in the org graph of ${orgName} (built ${String(a.built_at).slice(0, 10)})`)); }
+        if (sub === 'links') { const a = G.links(root, orgName, need(pos[0], 'component (Type:Name)'), { dir: opt.dir === 'in' || opt.dir === 'out' ? opt.dir : 'both', kind: opt.kind === true ? undefined : opt.kind, limit: cap, offset: Number(opt.offset) || 0 }); return print(asEvidence(a, `${a.shown} of ${a.total} link(s) of ${a.ref} from the org graph of ${orgName}`)); }
+        if (sub === 'neighbors') return print(G.neighborhood(root, orgName, need(pos[0], 'component (Type:Name)'), { limit: cap }));
+        if (sub === 'runs-on') { const a = G.runsOn(root, orgName, need(pos[0], 'object'), pos[1] || 'update'); return print(asEvidence(a, `What runs on ${a.object} (${a.event}) per the org graph of ${orgName}: ${a.steps.reduce((n, s) => n + s.items.length, 0)} component(s) in ${a.steps.length} step(s)`)); }
+        if (sub === 'impact') {
+          const a = G.impact(root, orgName, need(pos[0], 'component (Type:Name)'), { depth: opt.depth === true ? undefined : opt.depth, kinds: opt.kind === true ? undefined : opt.kind });
+          const shown = opt.detail ? a : { ...a, levels: a.levels.map((l) => (l.length > cap ? [...l.slice(0, cap), { more: l.length - cap, hint: 'add --detail or --limit <n> to see all' }] : l)), tests: a.tests.length > cap ? [...a.tests.slice(0, cap), { more: a.tests.length - cap }] : a.tests };
+          return print(asEvidence(shown, `Impact of ${a.ref} per the org graph of ${orgName}: ${a.total} component(s) in ${a.depth} level(s), ${a.tests.length} test class(es)`));
+        }
+        if (sub === 'graph-tests') return print(G.testsOf(root, orgName, pos.length ? pos : fail('Name at least one component (Type:Name).')));
+        if (sub === 'unknowns') return print(G.unknownsOf(root, orgName, pos[0], { limit: cap }));
+        if (sub === 'health') return print(verifyGraph(root, orgName));
+        if (sub === 'map') return print(G.graphSummary(root, orgName));
+        if (sub === 'xray') return print(writeOrgReports(root, orgName));
+        if (sub === 'witness') return print(collectWitness(root, cfg, orgName));
+      }
       if (sub === 'status') return print((pos[0] ? [pos[0]] : Object.keys(cfg.orgs.orgs)).map((o) => B.brainStatus(root, cfg, o)));
       if (sub === 'search') return print(B.search(root, cfg, need(pos[0], 'org'), pos.slice(1)));
       if (sub === 'fact') return print(B.brainFact(root, cfg, need(pos[0], 'org'), need(pos[1], 'component')));
@@ -235,10 +292,15 @@ async function run() {
         return print(B.contextPack(root, cfg, key, { terms: B.packTerms(tk, pos.slice(1)), refs: (u.affected || []).map((a) => a.component) }));
       }
       if (sub === 'retrieve') { const name = pos[0] || cfg.pipeline.brain_base; return print({ ...brainRetrieve(root, cfg, name, brainTypes(cfg)), next: `orgtomo brain build ${name}` }); }
-      if (sub === 'sync') { // retrieve, then build: one command for "bring the Brain up to date"
-        const name = pos[0] || cfg.pipeline.brain_base;
-        const got = brainRetrieve(root, cfg, name, brainTypes(cfg));
-        return print({ retrieved: got.files, ...B.buildBrain(root, cfg, name) });
+      if (sub === 'sync') { // retrieve, ask the org, then build: one command for "bring the Brain up to date"
+        const one = (name) => {
+          const got = brainRetrieve(root, cfg, name, brainTypes(cfg));
+          const witness = brainWitness(root, cfg, name);
+          return { retrieved: got.files, not_retrieved: got.not_retrieved, witness, ...B.buildBrain(root, cfg, name) };
+        };
+        // --all: every org except production. Production is read only when you name it yourself.
+        if (opt.all) return print(Object.entries(cfg.orgs.orgs).filter(([, o]) => o.role !== 'production').map(([name]) => { try { return one(name); } catch (e) { return { org: name, error: e.message }; } }));
+        return print(one(pos[0] || cfg.pipeline.brain_base));
       }
       break;
     }
@@ -276,6 +338,8 @@ async function run() {
       if (sub === 'install') { requireHuman('orgtomo obsidian install'); return print(obsidianInstall(root)); }
       break;
     }
+    // Build every page of a ticket again (one per stage contract, then the ticket story) and print where they are.
+    case 'story': return print(renderAllPages(root, cfg, need(sub, 'ticket key')));
     case 'handoff': {
       const key = need(pos[0], 'ticket key');
       if (sub === 'pack') return print(buildPack(root, cfg, key));
@@ -323,6 +387,17 @@ async function run() {
       if (sub === 'list') return print(M.listMeetings(root));
       if (sub === 'pending') return print(M.pendingLinks(root));
       if (sub === 'ingest') return print(M.ingest(root, cfg, readInputJson(root, opt), { actor }));
+      break;
+    }
+    case 'hosts': {
+      if (!sub || sub === 'list') return print(hostsStatus(root, cfg));
+      if (sub === 'add' || sub === 'remove') {
+        requireHuman(`orgtomo hosts ${sub}`);
+        const id = need(pos[0], `host id (${HOST_IDS.join(', ')})`);
+        const hosts = changeHosts(cfg, sub, id);
+        const out = sync(root, setConfigValue(root, 'features', 'hosts', hosts));
+        return print({ hosts, ...out, ...(sub === 'add' ? { tested: hostInfo(id).tested ? REAL_HOST : DOCS_ONLY, limits: hostInfo(id).limits, next: hostInfo(id).steps } : {}) });
+      }
       break;
     }
     case 'config': if (sub === 'show') return print(cfg); break;

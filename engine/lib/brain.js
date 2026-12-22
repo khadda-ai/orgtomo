@@ -16,6 +16,10 @@ import { refFromPath, parseRef } from './metadata.js';
 import { parseXml, kids, val, findAll } from './xml.js';
 import { lessonsFor } from './learning.js';
 import { redactInside } from './mask.js';
+import { buildGraph } from './graph/build.js';
+import { verifyGraph } from './graph/verify.js';
+import { writeOrgReports } from './graph/xray.js';
+import { graphExists, card as graphCard, testsOf as graphTests } from './graph/query.js';
 import { exists, readText, writeText, readJson, writeJson, listFiles, sha256, sha256File, nowIso, today, appendLine, formatFrontmatter, parseFrontmatter, uniq, fail, SOURCE_IGNORE } from './util.js';
 
 const noteRel = (orgName, ref) => { const { type, name } = parseRef(ref); return `orgs/${orgName}/facts/${type}/${name.replace(/\//g, '_')}`; };
@@ -275,13 +279,19 @@ export function buildBrain(root, cfg, orgName, { sourceDir } = {}) {
 
   const counts = {};
   for (const c of comps.values()) counts[c.type] = (counts[c.type] || 0) + 1;
-  writeText(path.join(orgDir, 'Overview.md'), `${formatFrontmatter({ type: 'org-overview', org: orgName, role: getOrg(cfg, orgName).role, built: index.built_at, components: comps.size })}# ${orgName}: overview\n\nGenerated ${index.built_at.slice(0, 16).replace('T', ' ')} from \`${index.source}\`.\n\n| Type | Count |\n|---|---|\n${Object.entries(counts).sort().map(([t, n]) => `| ${t} | ${n} |`).join('\n')}\n\n## Objects\n\nOne hub page per object links its fields, automation, tests, tickets and notes. ${objects.length} object(s): ${objects.slice(0, 80).map((o) => `[[orgs/${orgName}/objects/${o}|${o}]]`).join(', ')}${objects.length > 80 ? ', ...' : ''}\n\n## Objects with automation\n\n${withAutomation.map((o) => `- [[orgs/${orgName}/facts/_automation/${o}|${o}]] ([[orgs/${orgName}/maps/${o}.canvas|map]])`).join('\n') || '_None found._'}\n\n## Understanding\n\nNotes written by the Cartographer live in [[orgs/${orgName}/understanding/README|understanding]]. They explain; the fact notes prove.\n`);
+  writeText(path.join(orgDir, 'Overview.md'), `${formatFrontmatter({ type: 'org-overview', org: orgName, role: getOrg(cfg, orgName).role, built: index.built_at, components: comps.size })}# ${orgName}: overview\n\nGenerated ${index.built_at.slice(0, 16).replace('T', ' ')} from \`${index.source}\`.\n\n| Type | Count |\n|---|---|\n${Object.entries(counts).sort().map(([t, n]) => `| ${t} | ${n} |`).join('\n')}\n\n## Objects\n\nOne hub page per object links its fields, automation, tests, tickets and notes. ${objects.length} object(s): ${objects.slice(0, 80).map((o) => `[[orgs/${orgName}/objects/${o}|${o}]]`).join(', ')}${objects.length > 80 ? ', ...' : ''}\n\n## Objects with automation\n\n${withAutomation.map((o) => `- [[orgs/${orgName}/facts/_automation/${o}|${o}]] ([[orgs/${orgName}/maps/${o}.canvas|map]])`).join('\n') || '_None found._'}\n\n## Org map\n\nThe typed graph of this org (who reads, writes, calls and shows what, with file and line): [[orgs/${orgName}/Org-map|Org map]]. The page for people is \`Org-Xray.html\` in this folder.\n\n## Understanding\n\nNotes written by the Cartographer live in [[orgs/${orgName}/understanding/README|understanding]]. They explain; the fact notes prove.\n`);
   writeText(path.join(orgDir, 'Components.base'), `filters:\n  and:\n    - file.inFolder("orgs/${orgName}/facts")\nviews:\n  - type: table\n    name: "All components"\n    groupBy:\n      property: note.type\n      direction: ASC\n    order:\n      - file.name\n      - note.type\n      - note.object\n      - note.source\n`);
   const u = path.join(orgDir, 'understanding', 'README.md');
   if (!exists(u)) writeText(u, `# Understanding of ${orgName}\n\nThe Cartographer writes here: how business processes work in this org, in plain language, with links to the fact notes that prove each statement. A statement without a link to a fact is not allowed.\n`);
   const total = changes.added.length + changes.changed.length + changes.removed.length;
   if (total) appendLine(path.join(L.vault, 'log.md'), `- ${today()} Brain of **${orgName}**: ${changes.added.length} added, ${changes.changed.length} changed, ${changes.removed.length} removed${total <= 12 ? ` (${[...changes.added, ...changes.changed, ...changes.removed].map((r) => parseRef(r).name).join(', ')})` : ''}`);
-  return { org: orgName, components: comps.size, by_type: counts, ...changes, objects_with_automation: withAutomation.length };
+  // The typed graph is built from the same parsed components. A failure there is reported, not hidden, and does not lose the notes.
+  let graph;
+  try {
+    graph = buildGraph(root, cfg, orgName, { sourceDir: dir, comps });
+    if (!graph.skipped) { graph.health = verifyGraph(root, orgName).summary; Object.assign(graph, writeOrgReports(root, orgName)); }
+  } catch (e) { graph = { error: `The org graph was not built: ${e.message}` }; if (process.env.ORGTOMO_DEBUG) throw e; }
+  return { org: orgName, components: comps.size, by_type: counts, ...changes, objects_with_automation: withAutomation.length, graph };
 }
 
 /** Is the Brain present and does it still match the source files? */
@@ -380,6 +390,12 @@ export function testsFor(root, cfg, orgName, refs) {
     }
     by[ref] = [...names].sort();
   }
+  // The graph knows which tests call a class and which save records of an object that automation runs on.
+  if (graphExists(root, orgName)) {
+    for (const ref of refs) {
+      try { by[ref] = uniq([...by[ref], ...graphTests(root, orgName, [ref]).tests]).sort(); } catch { /* the component is not in the graph: the name-based answer stands */ }
+    }
+  }
   return { org: orgName, tests: uniq(Object.values(by).flat()).sort(), by_component: by };
 }
 
@@ -399,13 +415,19 @@ export function contextPack(root, cfg, key, { terms = [], refs = [] } = {}) {
   const ring = uniq(seeds.flatMap((r) => [...index.components[r].deps, ...index.components[r].used_by])).filter((r) => !seeds.includes(r)).slice(0, 40);
   const objects = uniq([...seeds, ...ring].map((r) => index.components[r]?.object).filter(Boolean));
   const line = (r, reason) => { const c = index.components[r]; const f = c.facts; const bits = [f.trigger_type, f.field_type, f.sharing, f.status, f.active && `active ${f.active}`, f.events?.join('/')].filter(Boolean); return `- ${link(orgName, r)} \`${r}\`${bits.length ? ` (${bits.join(', ')})` : ''}${reason ? `  \n  matched: ${reason}` : ''}  \n  source: \`${c.path}\``; };
+  // What the typed graph knows about the matched components: counts only, so the pack stays small.
+  let graphLines = [];
+  if (graphExists(root, orgName)) {
+    const counts = (o) => Object.entries(o).map(([k, n]) => `${k} ${n}`).join(', ') || 'none';
+    graphLines = seeds.slice(0, 14).map((r) => { try { const c = graphCard(root, orgName, r); return `- \`${r}\`  \n  points at it: ${counts(c.in)}  \n  it points at: ${counts(c.out)}${c.unknowns.length ? `  \n  the map could not see into ${c.unknowns.length} place(s) of this file` : ''}`; } catch { return null; } }).filter(Boolean);
+  }
   const dir = layout(root).ticketDir(key);
   const agents = Object.keys(cfg.agents.agents);
   const lessonCount = agents.reduce((n, a) => n + lessonsFor(root, a).length, 0);
   const orgDir = layout(root).orgVault(orgName);
   const hubs = objects.filter((o) => exists(path.join(orgDir, 'objects', `${o}.md`))).map((o) => `- [[orgs/${orgName}/objects/${o}|${o}: everything about this object]]`);
   const processes = exists(path.join(orgDir, 'business', 'processes')) ? listFiles(path.join(orgDir, 'business', 'processes')).filter((f) => f.endsWith('.md')).map((f) => `- [[orgs/${orgName}/business/processes/${f.replace(/\.md$/, '')}]]`) : [];
-  writeText(path.join(dir, 'context-pack.md'), `${formatFrontmatter({ type: 'context-pack', ticket: key, org: orgName, brain_built: index.built_at, at: nowIso() })}# Context pack for ${key}\n\nFrom the Org Brain of **${orgName}** (built ${index.built_at.slice(0, 10)}). This is a starting map, not proof: cite a fact only after \`orgtomo evidence brain ${key} <Type:Name>\` confirms it is fresh, or after checking the org.\n\n## Components that match the ticket\n\n${seeds.map((r) => line(r, why.get(r))).join('\n') || '_No match by name. Search with: orgtomo brain search <words>_'}\n\n## One step away (used by, or using, the above)\n\n${ring.map((r) => line(r)).join('\n') || '_None._'}\n\n## Everything that runs on the objects involved\n\n${objects.filter((o) => (index.objects_with_automation || []).includes(o)).map((o) => `- [[orgs/${orgName}/facts/_automation/${o}|What runs on ${o}]]`).join('\n') || '_No automation recorded on these objects._'}\n\n## The objects involved\n\n${hubs.join('\n') || '_No hub pages yet. They appear after the next Brain build._'}\n${processes.length ? `\n## How the business uses this org\n\n${processes.join('\n')}\n` : ''}\n## Also read\n\n${exists(path.join(dir, 'updates.md')) ? `- [[tickets/${key}/updates]] (meeting decisions, human answers, loop reasons)\n` : ''}- Your lessons skill (${lessonCount} approved lesson(s) across the team)\n`);
+  writeText(path.join(dir, 'context-pack.md'), `${formatFrontmatter({ type: 'context-pack', ticket: key, org: orgName, brain_built: index.built_at, at: nowIso() })}# Context pack for ${key}\n\nFrom the Org Brain of **${orgName}** (built ${index.built_at.slice(0, 10)}). This is a starting map, not proof: cite a fact only after \`orgtomo evidence brain ${key} <Type:Name>\` confirms it is fresh, or after checking the org.\n\n## Components that match the ticket\n\n${seeds.map((r) => line(r, why.get(r))).join('\n') || '_No match by name. Search with: orgtomo brain search <words>_'}\n\n## From the org map (typed links)\n\n${graphLines.length ? `${graphLines.join('\n')}\n\nAsk for more with the commands below; each answer starts with counts and carries file and line.\n\n- \`orgtomo brain links ${orgName} <Type:Name> --dir in --kind writes\` who writes a field\n- \`orgtomo brain impact ${orgName} <Type:Name>\` what a change touches\n${objects.slice(0, 4).map((o) => `- \`orgtomo brain runs-on ${orgName} ${o} update\` what runs when a ${o} record is saved`).join('\n')}` : '_The org graph is not built for this org yet. Build it: orgtomo brain build ' + orgName + '_'}\n\n## One step away (used by, or using, the above)\n\n${ring.map((r) => line(r)).join('\n') || '_None._'}\n\n## Everything that runs on the objects involved\n\n${objects.filter((o) => (index.objects_with_automation || []).includes(o)).map((o) => `- [[orgs/${orgName}/facts/_automation/${o}|What runs on ${o}]]`).join('\n') || '_No automation recorded on these objects._'}\n\n## The objects involved\n\n${hubs.join('\n') || '_No hub pages yet. They appear after the next Brain build._'}\n${processes.length ? `\n## How the business uses this org\n\n${processes.join('\n')}\n` : ''}\n## Also read\n\n${exists(path.join(dir, 'updates.md')) ? `- [[tickets/${key}/updates]] (meeting decisions, human answers, loop reasons)\n` : ''}- Your lessons skill (${lessonCount} approved lesson(s) across the team)\n`);
   return { ticket: key, org: orgName, matched: seeds.length, nearby: ring.length, file: `vault/tickets/${key}/context-pack.md` };
 }
 

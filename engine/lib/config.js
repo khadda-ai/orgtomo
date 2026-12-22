@@ -6,6 +6,7 @@ import { parse, parseDocument } from './yaml.js';
 import { exists, readText, writeText, merge, fail } from './util.js';
 import { SPEC_DIR, layout } from './paths.js';
 import { shippedCatalogue, resolveModel, effortsFor } from './models.js';
+import { hostListProblems } from './hosts/index.js';
 
 export const CONFIG_FILES = ['orgs', 'pipeline', 'safety', 'agents', 'features', 'conventions', 'capabilities'];
 export const MODELS = ['sonnet', 'opus', 'haiku', 'fable', 'inherit'];
@@ -126,6 +127,8 @@ export function validateConfig(cfg) {
   }
   const m = cfg.features.meetings || {};
   if (m.enabled && !['granola', 'zoom', 'google-meet', 'file'].includes(m.provider)) errors.push('features.yaml: meetings.provider must be granola, zoom, google-meet or file.');
+  // Hosts: the coding tools whose files sync writes. A workspace without the key gets the default (Claude Code only).
+  for (const p of hostListProblems(cfg.features.hosts)) errors.push(`features.yaml: ${p}`);
   return { errors, warnings };
 }
 

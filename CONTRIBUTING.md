@@ -16,7 +16,7 @@ npm test          # offline suite, no org and no network needed
 npm run check     # cross-references between specs, agents, skills and commands
 ```
 
-Node.js 20 or newer. There are no dependencies to install.
+Node.js 22.16 or newer. There are no dependencies to install.
 
 ## Branches and pull requests
 
