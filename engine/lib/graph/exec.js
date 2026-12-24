@@ -5,6 +5,7 @@
 // one event, Process Builder), the step is marked as unordered and no order is
 // claimed.
 import { parseRef } from '../metadata.js';
+import { S, firstLabel } from './semantics.js';
 
 const FLOW_ORDER_NOTE = 'Order between flows: trigger order 1 to 1,000 first (lowest first, ties by API name), then flows with no value, then 1,001 to 2,000.';
 const TRIGGER_NOTE = 'Salesforce does not guarantee the order between two triggers on the same event.';
@@ -40,6 +41,17 @@ function orderFlows(flows) {
   const running = none.filter((f) => !f.facts.status || f.facts.status === 'Active').length;
   const high = flows.filter((f) => num(f) !== null && num(f) > 1000).sort((a, b) => num(a) - num(b) || a.name.localeCompare(b.name));
   return [...low.map((f) => ({ ...f, order_known: true })), ...none.map((f) => ({ ...f, order_known: running <= 1 || (f.facts.status && f.facts.status !== 'Active') })), ...high.map((f) => ({ ...f, order_known: true }))];
+}
+
+/**
+ * Flows that share one trigger order value. Salesforce runs those in the order of their API names, so the
+ * answer names which one is first instead of leaving the reader to work it out.
+ * @returns {{order: number, flows: string[], first: string, rule: string, semantic: string, label: string}[]}
+ */
+function tiesOf(flows) {
+  const by = new Map();
+  for (const f of flows) { const n = Number(f.facts.trigger_order); if (Number.isFinite(n) && n > 0 && (!f.facts.status || f.facts.status === 'Active')) by.set(n, [...(by.get(n) || []), f.name]); }
+  return [...by].filter(([, names]) => names.length > 1).sort((a, b) => a[0] - b[0]).map(([order, names]) => { const sorted = [...names].sort((a, b) => a.localeCompare(b)); return { order, flows: sorted, first: sorted[0], rule: 'the same trigger order value: by API name', semantic: S.NAME_ORDER, label: firstLabel(sorted[0]) }; });
 }
 
 /**
@@ -130,7 +142,8 @@ export function runsOnData(g, object, event = 'update') {
       if ((d.flags || []).includes('async_path')) queued.set(n.ref, n.name);
       return d;
     });
-    if (items.length) steps.push({ step: s.step, title: s.title, order_matters: s.order_matters !== false, ordered: s.ordered && items.every((i) => i.order_known !== false), note: s.ordered && items.some((i) => i.order_known === false) ? `${s.note} Two or more flows here have no trigger order value; they run by activation date, which is not in the source.` : s.note, items });
+    const ties = s.ordered ? tiesOf(groups[s.key] || []) : [];
+    if (items.length) steps.push({ step: s.step, title: s.title, order_matters: s.order_matters !== false, ordered: s.ordered && items.every((i) => i.order_known !== false), note: s.ordered && items.some((i) => i.order_known === false) ? `${s.note} Two or more flows here have no trigger order value; they run by activation date, which is not in the source.` : s.note, ...(ties.length ? { ties } : {}), items });
   }
   if (queued.size) {
     const last = STEPS.at(-1);
@@ -140,7 +153,10 @@ export function runsOnData(g, object, event = 'update') {
   if (ev === 'delete') notCovered.unshift('This is a delete: Salesforce does not publish an order for it, so the steps below only group what exists.');
   const other = onObject.filter((n) => ['ApprovalProcess', 'PathAssistant'].includes(n.type)).map((n) => `${n.type} ${n.name}`);
   if (other.length) notCovered.push(`Also on this object, without a place in the steps: ${other.slice(0, 8).join(', ')}.`);
-  return { object: obj, event: ev, known_object: Boolean(node), steps, not_covered: notCovered, source: 'Apex Developer Guide, "Triggers and Order of Execution"' };
+  // an active flow whose body the org did not hand out can run on any object: say so instead of leaving it out silently
+  const unknownFlows = g.all(`SELECT name FROM nodes WHERE type = 'Flow' AND flags LIKE '%"active_body_unknown"%' ORDER BY name`).map((r) => r.name);
+  if (unknownFlows.length) notCovered.unshift(`${unknownFlows.length} active flow(s) run a version whose body is not known (${unknownFlows.slice(0, 6).join(', ')}). They may run on this object; the steps below cannot place them.`);
+  return { object: obj, event: ev, known_object: Boolean(node), steps, not_covered: notCovered, ...(unknownFlows.length ? { unknown_flows: unknownFlows } : {}), source: 'Apex Developer Guide, "Triggers and Order of Execution"' };
 }
 
 /** Objects that have automation, with a count per kind, busiest first. */

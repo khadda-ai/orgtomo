@@ -125,11 +125,11 @@ function parseComponent(sourceDir, c, known, { safety, standardObjects = [] } = 
     for (const m of read(sourceDir, c, (f) => f.endsWith('.flow-meta.xml')).matchAll(/\$Record(?:__Prior)?\.(\w+)/g)) addField(facts.object, m[1]);
   } else if (c.type === 'CustomObject') {
     const x = parseXml(read(sourceDir, c, (f) => f.endsWith('.object-meta.xml')));
-    Object.assign(facts, { label: val(x, 'label'), sharing_model: val(x, 'sharingModel'), external_sharing_model: val(x, 'externalSharingModel'), deployment_status: val(x, 'deploymentStatus') });
+    Object.assign(facts, { label: val(x, 'label'), sharing_model: val(x, 'sharingModel'), external_sharing_model: val(x, 'externalSharingModel'), deployment_status: val(x, 'deploymentStatus'), custom_settings_type: val(x, 'customSettingsType') });
   } else if (c.type === 'CustomField') {
     const x = parseXml(read(sourceDir, c, () => true));
     const [o] = c.name.split('.');
-    Object.assign(facts, { object: o, label: val(x, 'label'), field_type: val(x, 'type'), required: val(x, 'required'), reference_to: val(x, 'referenceTo'), formula: (val(x, 'formula') || '').slice(0, 500) || undefined, unique: val(x, 'unique'), external_id: val(x, 'externalId'), picklist_values: findAll(x, 'fullName').map((n) => n.text).filter((n) => n !== val(x, 'fullName')).slice(0, 60) });
+    Object.assign(facts, { object: o, label: val(x, 'label'), field_type: val(x, 'type'), required: val(x, 'required'), reference_to: val(x, 'referenceTo'), relationship_name: val(x, 'relationshipName'), formula: (val(x, 'formula') || '').slice(0, 500) || undefined, unique: val(x, 'unique'), external_id: val(x, 'externalId'), picklist_values: findAll(x, 'fullName').map((n) => n.text).filter((n) => n !== val(x, 'fullName')).slice(0, 60) });
     if (!facts.picklist_values.length) delete facts.picklist_values;
     addObj(o);
     if (facts.reference_to && known.has(`CustomObject:${facts.reference_to}`)) addObj(facts.reference_to);
@@ -169,6 +169,23 @@ function parseComponent(sourceDir, c, known, { safety, standardObjects = [] } = 
   }
   for (const [k, v] of Object.entries(facts)) if (v === undefined || v === null || (Array.isArray(v) && !v.length)) delete facts[k];
   return { facts, deps: [...deps].filter((d) => d !== c.ref && known.has(d)).sort() };
+}
+
+/**
+ * Read and parse every component under a folder of source-format metadata.
+ * The Brain build and the snapshot build both start from this, so that the local source tree and a mirror of the
+ * org are read by exactly the same code.
+ * @returns {Map<string, object>} ref -> component (type, name, files, path, sha256, facts, deps)
+ */
+export function parseSource(root, cfg, dir) {
+  const comps = scanSource(root, dir);
+  const known = new Set(comps.keys());
+  const standardObjects = cfg.pipeline.brain?.standard_objects || [];
+  for (const c of comps.values()) {
+    try { Object.assign(c, parseComponent(dir, c, known, { safety: cfg.safety, standardObjects })); } catch (e) { Object.assign(c, { facts: {}, deps: [], parse_error: e.message }); }
+  }
+  for (const c of comps.values()) { const o = c.facts.object; if (o && !known.has(`CustomObject:${o}`)) c.standard_object = o; }
+  return comps;
 }
 
 // ------------------------------------------------------------------ build
