@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { makeWorkspace, cleanup, fakeState, writeRaw, coverMatrix, recheckRepro, claimReproFailure, HERE } from './helpers.mjs';
+import { makeWorkspace, cleanup, fakeState, writeRaw, claimReproFailure, HERE } from './helpers.mjs';
 import { driver } from './fixtures/delivery.mjs';
 import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
@@ -199,7 +199,7 @@ test('probes: a unit test is not a saved record, Jest is not the page, the admin
   const ws = withRep(makeWorkspace({ overrides: { pipeline: { ...PATIENT.pipeline, local_tests: { jest: [process.execPath, path.join(HERE, 'fixtures', 'fake-jest.mjs'), '--json', '--outputFile', '{out}'] } } } }));
   const { root } = ws;
   try {
-    const d = built(ws, 'PRB-1');
+    built(ws, 'PRB-1');
     const key = 'PRB-1';
     const run = O.apexTest(root, ws.cfg, { org: 'dev', classes: ['CaseServiceTest'], key, actor: 'tester' });
     const unit = assertClaim(root, key, { acceptance: 'AC1', subject: 'CaseServiceTest.appliesEscalationInBulk', field: 'outcome', operator: 'equals', expected: 'pass', receipt: run.evidence, org: 'dev' }, { actor: 'tester' });
@@ -262,7 +262,6 @@ test('probes: a unit test is not a saved record, Jest is not the page, the admin
     // the command is the project's own script unless the project says otherwise
     assert.deepEqual(jestCommand({ pipeline: {} }), JEST_DEFAULT);
     assert.throws(() => runJest(root, { ...ws.cfg, pipeline: { ...ws.cfg.pipeline, local_tests: { jest: ['npm', 'test'] } } }, { key }), code('BAD_CONFIG'));
-    void d;
   } finally { cleanup(ws); }
 });
 
@@ -304,12 +303,11 @@ test('probes gate: a change to a flow is not passed on unit tests alone', () => 
     d.build({ refs: ['Flow:Case_AfterSave_Notify_Owner'], paths: [FLOW], more: { components: [{ ref: 'ApexClass:CaseService', path: `${SRC}/classes/CaseService.cls`, change: 'modify' }, { ref: 'ApexClass:CaseServiceTest', path: TCLS, change: 'modify' }, { ref: 'Flow:Case_AfterSave_Notify_Owner', path: FLOW, change: 'modify' }] },
       edit: () => fs.writeFileSync(path.join(root, FLOW), fs.readFileSync(path.join(root, FLOW), 'utf8').replace('<description>', '<description>Reworded. ')) });
     // every case is "covered" by a method of a test class: no record was saved and read back
-    const unitOnly = (q, cov, { run }) => {
+    const unitOnly = (q, cov) => {
       const row = deriveMatrix(root, cfg, 'PRB-2').rows.find((x) => x.kind === 'repeat');
       const c = assertClaim(root, 'PRB-2', { acceptance: 'AC1', subject: `CaseMatrixTest.repeat_AC1_${row.id}`, field: 'outcome', operator: 'equals', expected: 'pass', receipt: cov.run, org: 'dev' }, { actor: 'tester' });
       q.matrix.find((x) => x.row === row.id).check = c.id;
       q.results[0].checks = q.matrix.map((x) => x.check);
-      void run;
     };
     const r = d.test({ expectPass: false, mutate: unitOnly });
     assert.equal(r.passed, false);
@@ -382,7 +380,6 @@ test('false green: what the reproduction showed failing has to be seen passing, 
     assert.deepEqual(history(JOB), ['FAIL:superseded', 'FAIL:superseded', 'PASS:current'], 'the red runs stay in the record beside the green one');
     assert.ok(all.some((c) => c.subject === '500000000000042AAA' && c.outcome === 'FAIL' && c.scope.persona === 'SupportRep' && c.status === 'superseded'));
     assert.ok(all.some((c) => c.subject === '500000000000042AAA' && c.outcome === 'PASS' && c.scope.persona === 'SupportRep' && c.status === 'current'));
-    void cfg;
   } finally { cleanup(ws); }
 });
 
@@ -524,7 +521,6 @@ test('same assurance: the test run in the target org is held to what the build o
     assert.ok(uat.matrix.rows.every((x, i) => x.status === 'covered' && x.check !== dev.matrix.rows[i].check), 'fresh checks, not the ones from the build org');
     const delta = cli(ws, 'qa', 'delta', key, 'uat').json;
     assert.equal(delta.same_assurance, true);
-    void matrixCoverage; void coverMatrix; void recheckRepro;
   } finally { cleanup(ws); }
 });
 
@@ -557,7 +553,7 @@ test('budget: at a limit the gates still decide; the stage result waits for a pe
     assert.deepEqual([r.passed, r.waiting_for_budget, r.reached], [false, true, ['sf_calls']]);
     assert.deepEqual(budgetStatus(root, cfg, key).reached, ['sf_calls']);
     assert.match(r.next, /The budget of BUD-1 is used up .* "gate" is required: it is not skipped, not made smaller and not replaced by something cheaper\. A person decides whether the ticket may use more: orgtomo human budget-extend BUD-1 sf_calls/);
-    let t = T.loadTicket(root, key);
+    const t = T.loadTicket(root, key);
     assert.deepEqual([t.stage, t.status, t.await.block_kind, t.stages.test?.status || 'pending'], ['test', 'blocked', 'customer_decision', 'pending']);
     assert.ok(!fs.existsSync(path.join(ws.L.ticketDir(key), 'verify-test.md')), 'no gate report was written: the gates did not run on a guess');
     // an agent cannot give the ticket more; a person can, with a reason
@@ -569,6 +565,5 @@ test('budget: at a limit the gates still decide; the stage result waits for a pe
     const ok = T.submit(root, cfg, key, 'test', { actor: 'tester' });
     assert.equal(ok.passed, true, JSON.stringify(ok.failed?.map((x) => [x.id, x.details])));
     assert.ok(fs.readFileSync(path.join(ws.L.ticketDir(key), 'verify-test.md'), 'utf8').includes('qa-matrix'));
-    void t;
   } finally { cleanup(ws); }
 });

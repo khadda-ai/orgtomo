@@ -529,8 +529,6 @@ test('production: handed to a human and never touched; the deploy, what Orgtomo 
     // production was never contacted, by anything
     assert.deepEqual(calls(ws, 't-prod'), []);
     // and every way of changing or running something there is refused by the engine itself
-    const tk = T.loadTicket(root, key);
-    void tk;
     for (const [what, fn] of [
       ['a test run', () => O.apexTest(root, cfg, { org: 'prod', classes: ['CaseServiceTest'], key, actor: 'tester' })],
       ['the e-mail canary', () => O.canary(root, cfg, 'prod')],
