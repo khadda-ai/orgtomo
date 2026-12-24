@@ -412,12 +412,36 @@ function stop(root, cfg, input) {
   return null;
 }
 
+/**
+ * Why a prompt event cannot come from a person, judged by the process that received it, or null.
+ * A host starts the hook itself, with its own environment. The role stamp (ORGTOMO_ACTOR, ORGTOMO_SESSION,
+ * ORGTOMO_SESSION_ROOT) exists only inside a command line the engine stamped for an agent, and ORGTOMO_VIA
+ * only inside a tool call. A process that carries one of them was started from an agent's shell.
+ * What is NOT known here: how a real host's hook process differs from its shell tool in other ways (docs/SAFETY.md, Limits).
+ * @param {Record<string, string|undefined>} env
+ * @returns {string|null}
+ */
+export function promptNotFromAPerson(env = process.env) {
+  if (env.ORGTOMO_VIA) return 'this process was started by a tool call';
+  if (env.ORGTOMO_ACTOR && env.ORGTOMO_ACTOR !== 'human') return `this process carries the role stamp of an agent ("${String(env.ORGTOMO_ACTOR).slice(0, 40)}")`;
+  if (env.ORGTOMO_SESSION || env.ORGTOMO_SESSION_ROOT) return 'this process carries the session stamp of an agent command';
+  return null;
+}
+
 /** Read stdin, handle, print. Used by engine/hook.js. */
 export async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   let input;
   try { input = JSON.parse(raw || '{}'); } catch { process.exit(0); }
+  // A human action is typed by a person. An event that arrives in a process started from an agent's shell records nothing.
+  if (input.hook_event_name === 'UserPromptSubmit' || input.hook_event_name === 'UserPromptExpansion') {
+    const why = promptNotFromAPerson(process.env);
+    if (why) {
+      process.stdout.write(JSON.stringify({ decision: 'block', reason: `Orgtomo: a human action is typed by a person in the session. Nothing was recorded, because ${why}.` }));
+      process.exit(0);
+    }
+  }
   let out;
   try { out = handle(input); } catch (e) {
     out = input.hook_event_name === 'PreToolUse' ? pre('deny', `Orgtomo guard: internal error, denied to be safe (${e.message})`) : null;

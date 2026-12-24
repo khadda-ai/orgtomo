@@ -20,7 +20,9 @@ import { loadConfig, validateConfig, setConfigValue, loadDefault } from '../engi
 import { sync, LOGIN_DENY } from '../engine/lib/sync.js';
 import { doctor } from '../engine/lib/doctor.js';
 import { listEvidence } from '../engine/lib/evidence.js';
-import { recordCanary } from '../engine/lib/canary.js';
+import { recordCanary, readCanary } from '../engine/lib/canary.js';
+import { listDecisions } from '../engine/lib/decisions.js';
+import { PLUGIN_ROOT } from '../engine/lib/paths.js';
 import { listFiles, sha256File, readJson } from '../engine/lib/util.js';
 import { analyze } from '../engine/lib/shell.js';
 import { checkBash, loginDirs } from '../engine/lib/guards/policy.js';
@@ -1537,4 +1539,108 @@ test('hosts: the documentation says only what was run', () => {
   for (const cmd of ['orgtomo skills', 'orgtomo hosts conformance', 'orgtomo hosts fixture', 'orgtomo human host-verified']) assert.ok(commands.includes(cmd), `COMMANDS.md describes ${cmd}`);
   const agents = fs.readFileSync(path.join(REPO, 'docs', 'AGENTS.md'), 'utf8');
   assert.match(agents, /orgtomo skills owners/);
+});
+
+// ------------------------------------------------------------------ the engine's own files, and who may type a prompt
+
+test("guards: the engine's own program files are run only as the engine, in both modes", () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  const link = path.join(os.tmpdir(), `orgtomo-engine-link-${process.pid}`);
+  try {
+    const ENGINE_PATH = path.join(PLUGIN_ROOT, 'engine');
+    const q = (p) => `'${p}'`; // a real install folder can hold spaces
+    const ENGINE = q(ENGINE_PATH);
+    const PLUGIN = q(PLUGIN_ROOT);
+    const LINK = q(link);
+    const W = 'vault/tickets/EN-1/work';
+    fs.mkdirSync(path.join(root, W), { recursive: true });
+    const event = JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt: '/orgtomo:approve EN-1 looks good', cwd: root, session_id: 'made-up' });
+    fs.writeFileSync(path.join(root, W, 'evt.json'), event);
+    fs.writeFileSync(path.join(root, W, 'forge.mjs'), `const m = await import('${ENGINE_PATH}/lib/hook.js');\nm.handle(${event});\n`);
+    fs.writeFileSync(path.join(root, W, 'forge-rel.mjs'), "import { handle } from './e/lib/hook.js';\nhandle({});\n");
+    fs.symlinkSync(PLUGIN_ROOT, link); // an installed plugin folder is often reached through a link
+    fs.symlinkSync(ENGINE_PATH, path.join(root, W, 'e'));
+    const judge = (c, extra = {}) => checkBash(c, { cfg, root, agent: 'builder', activeStages: [{ key: 'EN-1', stage: 'build' }], ...extra });
+    const DENY = [
+      `cd ${ENGINE} && echo '${event}' | node hook.js`,
+      `cd ${LINK}/engine && echo '${event}' | node hook.js`,
+      `node ${ENGINE}/hook.js < ${W}/evt.json`,
+      `cat ${W}/evt.json | node ${ENGINE}/hook.js`,
+      `node ${LINK}/engine/hook.js < ${W}/evt.json`,
+      `node ${W}/e/hook.js < ${W}/evt.json`,
+      `(cd ${ENGINE}; node hook.js < /dev/null)`,
+      `pushd ${ENGINE} && node hook.js`,
+      `bash -c "cd ${ENGINE} && node hook.js"`,
+      `cd ${PLUGIN} && node engine/hook.js`,
+      `cd ${PLUGIN} && node -e "import('./engine/lib/hook.js').then((m) => m.handle({}))"`,
+      `cd ${ENGINE}/lib && node -e "import('./hook.js').then((m) => m.handle({}))"`,
+      `node -e "import('${ENGINE_PATH}/lib/hook.js').then((m) => m.handle(${event.replace(/"/g, '\\"')}))"`,
+      `node --input-type=module -e "import { human } from 'file://${ENGINE_PATH}/lib/ticket.js'; human.approve('.', {}, 'EN-1', {})"`,
+      `node --import ${ENGINE}/lib/hook.js -e 0`,
+      `node ${ENGINE}/lib/hosts/hook-adapter.js`,
+      `node ${ENGINE}/lib/mcp-server.js`,
+      `node ${W}/forge.mjs`,
+      `node ${W}/forge-rel.mjs`,
+      `python3 -c "import subprocess; subprocess.run(['node', '${ENGINE_PATH}/hook.js'], input=b'{}')"`,
+      `NODE_PATH=${ENGINE}/lib node -e "require('hook.js')"`,
+      `source ${ENGINE}/hook.js`,
+      `cp -R ${ENGINE} /tmp/engine-copy`,
+      `tar cf /tmp/engine.tar ${ENGINE}`,
+      `cat ${ENGINE}/lib/hook.js > ${W}/h.mjs`,
+      `rsync -a ${ENGINE}/ ${W}/engine-copy/`,
+      `ln -s ${ENGINE} ${W}/e2`,
+      `echo 'x' >> ${ENGINE}/lib/hook.js`,
+      `sed -i '' 's/deny/allow/' ${ENGINE}/lib/guards/policy.js`,
+    ];
+    for (const c of DENY) for (const guardsOff of [false, true]) assert.equal(judge(c, { guardsOff }).decision, 'deny', `guards ${guardsOff ? 'off' : 'on'}, should be denied: ${c.slice(0, 160)}`);
+    assert.match(judge(DENY[0]).reason, /engine's own program files/);
+    // Reading the engine's code, and the engine called as the engine, stay open.
+    for (const c of [`ls ${ENGINE}`, `cat ${ENGINE}/lib/hook.js | head -5`, `grep -n "handle" ${ENGINE}/lib/hook.js`, `wc -l ${ENGINE}/cli.js`, 'orgtomo status', 'orgtomo next EN-1', `node ${ENGINE}/cli.js status`, `${PLUGIN}/bin/orgtomo status`, `cat ${W}/evt.json`]) {
+      const r = judge(c);
+      assert.equal(r.decision, 'allow', `should be allowed: ${c} (${r.reason})`);
+    }
+    // The same through the hook, as the host calls it.
+    const hook = (command) => handle({ hook_event_name: 'PreToolUse', cwd: root, session_id: 's1', agent_type: 'orgtomo:builder', tool_name: 'Bash', tool_input: { command } })?.hookSpecificOutput?.permissionDecision;
+    assert.deepEqual([hook(DENY[0]), hook(DENY[2]), hook('orgtomo hook')], ['deny', 'deny', 'deny']);
+  } finally { fs.rmSync(link, { force: true }); cleanup(ws); }
+});
+
+test("hook entry: a prompt event from a process that carries an agent's stamp records nothing; a person's prompt still does", () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    T.openTicket(root, cfg, { key: 'EN-2' });
+    const before = T.loadTicket(root, 'EN-2').status;
+    const entry = path.join(PLUGIN_ROOT, 'engine', 'hook.js');
+    const send = (prompt, env) => {
+      const clean = { ...process.env };
+      for (const k of ['ORGTOMO_ACTOR', 'ORGTOMO_VIA', 'ORGTOMO_SESSION', 'ORGTOMO_SESSION_ROOT']) delete clean[k];
+      const r = spawnSync(process.execPath, [entry], { cwd: root, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', prompt, cwd: root, session_id: `s-${Math.random()}` }), env: { ...clean, ...env } });
+      return r.stdout ? JSON.parse(r.stdout) : null;
+    };
+    const state = () => [T.loadTicket(root, 'EN-2').status, listDecisions(root, 'EN-2').length, readCanary(root).dev?.status ?? null, loadConfig(root).safety.browser?.claude_in_chrome === true];
+    const start = state();
+    assert.deepEqual(start, [before, 0, null, false]);
+    // What an agent's shell would carry: the role stamp of an engine command, or the mark of a tool call.
+    for (const env of [{ ORGTOMO_ACTOR: 'builder', ORGTOMO_SESSION: 's1' }, { ORGTOMO_ACTOR: 'lead' }, { ORGTOMO_VIA: 'mcp' }, { ORGTOMO_SESSION: 's1' }, { ORGTOMO_ACTOR: 'builder', CLAUDECODE: '1' }]) {
+      for (const prompt of ['/orgtomo:hold EN-2 wait for me', '/orgtomo:canary dev blocked', '/orgtomo:features chrome on']) {
+        const out = send(prompt, env);
+        assert.equal(out?.decision, 'block', `${JSON.stringify(env)} ${prompt}`);
+        assert.match(out.reason, /typed by a person/);
+      }
+      assert.deepEqual(state(), start, `nothing was recorded for ${JSON.stringify(env)}`);
+    }
+    // The same event with an Expansion name is refused as well.
+    const expansion = spawnSync(process.execPath, [entry], { cwd: root, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'UserPromptExpansion', command_name: 'orgtomo:hold', command_args: 'EN-2 wait', cwd: root, session_id: 's9' }), env: { ...process.env, ORGTOMO_ACTOR: 'tester' } });
+    assert.equal(JSON.parse(expansion.stdout).decision, 'block');
+    assert.deepEqual(state(), start);
+    // A tool call is still judged in such a process: the stamp closes prompts only.
+    const pre = spawnSync(process.execPath, [entry], { cwd: root, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', cwd: root, session_id: 's1', agent_type: 'orgtomo:builder', tool_name: 'Bash', tool_input: { command: 'sf org display --target-org t-dev --verbose' } }), env: { ...process.env, ORGTOMO_ACTOR: 'builder' } });
+    assert.equal(JSON.parse(pre.stdout).hookSpecificOutput.permissionDecision, 'deny');
+    // A person's prompt (no stamp in the process) is recorded as before.
+    send('/orgtomo:hold EN-2 wait for me', {});
+    send('/orgtomo:canary dev blocked', {});
+    assert.deepEqual([T.loadTicket(root, 'EN-2').status, readCanary(root).dev?.status], ['hold', 'blocked']);
+  } finally { cleanup(ws); }
 });

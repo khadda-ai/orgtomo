@@ -66,6 +66,7 @@ const LOGINS_CLOSED = 'The Salesforce CLI login folders (~/.sf, ~/.sfdx and Orgt
 const SF_WORD = /(^|[^\w.-])(sf|sfdx)(?![\w.-])/;
 /** A variable that makes a program run something else. NODE_OPTIONS only when it loads or runs code (a memory limit does not). */
 const runsProgram = (k, v = '') => RUNS_A_PROGRAM.test(k) && !(k === 'NODE_OPTIONS' && v && !/(^|\s)(-r|--require|--import|--loader|--experimental-loader|-e|--eval|--inspect[\w-]*)(\s|=|$)/.test(v));
+const ENGINE_ONLY = 'The engine\'s own program files are run only as "orgtomo ...". An agent\'s shell does not run, load, copy or change them.';
 const NO_CWD = 'The folder this command runs in cannot be known from its text (a "cd" to a variable, to "-" or to a pattern). Use a literal path.';
 
 /** A word with the variables the guard knows filled in. A variable it does not know stands for nothing. */
@@ -169,6 +170,13 @@ export function checkBash(command, ctx) {
     const login = touchesLogins(seg, cwd, root);
     if (login) return deny(login);
 
+    // ---- the engine's own files are the engine: an agent's shell reads them at most. Holds with the other guards off too.
+    if (!engineForm(seg, cwd || root) && !(onlyReads(seg) && !seg.redirects.length)) {
+      if (cwd && inEngine(cwd)) return deny(`${ENGINE_ONLY} (blocked: "${name}" run inside the engine's folder)`);
+      const named = [...seg.argv, ...seg.redirects, ...seg.inputs, ...Object.values(seg.env).map((v) => subst(v, vars))].flatMap(pieces).filter((t) => t && !t.startsWith('-') && !/[`]|\$\(/.test(t) && t.length < 2048);
+      if (named.some((t) => (cwd !== null || /^(~|\/)/.test(t)) && expandWord(t, cwd || root).some(inEngine)) || namesEngine(`${seg.raw} ${Object.values(seg.env).join(' ')}`, [cwd || root])) return deny(`${ENGINE_ONLY} (blocked: "${name}")`);
+    }
+
     // Production and protected state hold even when the other guards are switched off.
     // The Salesforce CLI is the Salesforce CLI under any name: a link, a copy, its package name, or its entry file given to an interpreter.
     const asSf = sfCall(seg, cwd || root);
@@ -241,7 +249,7 @@ export function checkBash(command, ctx) {
 
     // ---- the engine: called plainly, as itself, and never for a human action
     const engineAt = seg.argv.findIndex((t) => isEngine(t));
-    if (engineAt === 0 || (INTERPRETERS.has(name) && engineAt > 0)) {
+    if (engineAt === 0 || (/^(node|nodejs)$/.test(name) && engineAt === 1)) {
       if (seg.wrapped) return deny('Run orgtomo commands plainly, as the first word of a command of their own (found it behind another command or a shell keyword).');
       if (seg.argv[engineAt].includes('/') && !isRealEngine(seg.argv[engineAt], cwd || root)) return deny(`"${seg.argv[engineAt]}" is not the Orgtomo engine. A program of that name is not run as the engine.`);
       const verb = seg.argv.slice(engineAt + 1).filter((t) => !t.startsWith('-'));
@@ -329,6 +337,29 @@ const TALKS_TO_SALESFORCE = /\b(sf|sfdx)\s+(data|org|project|apex|api)\b|jsforce
 const TOUCHES_STATE = /\.orgtomo\b|orgtomo\.config\b|\.sfdx\b(?!-)|(?:~|HOME|homedir|expanduser|Path\.home)[^\n]{0,40}\.sf\b/i;
 
 // ---------------------------------------------------------------- the engine, and the Salesforce CLI under another name
+
+/** The folder with the engine's own program files, by its real path. */
+const ENGINE_ROOT = (() => { const p = path.join(PLUGIN_ROOT, 'engine'); try { return fs.realpathSync(p); } catch { return p; } })();
+/** True when a path leads into the engine's own program folder (links are followed). */
+const inEngine = (abs) => { const r = realDeep(abs); return r === ENGINE_ROOT || r.startsWith(ENGINE_ROOT + path.sep); };
+/** True when text (an inline program, a script, a value) names a file of the engine. Every path-like piece is resolved from the given folders. */
+function namesEngine(text, dirs) {
+  const t = String(text);
+  if (t.includes(ENGINE_ROOT) || t.includes(path.join(PLUGIN_ROOT, 'engine'))) return true;
+  let n = 0;
+  for (const m of t.matchAll(/(?:~|\.{1,2})?\/?[\w@.+~-]+(?:\/[\w@.+~-]+)+|(?:~|\.{1,2})\/[\w@.+~-]+/g)) {
+    if (++n > 200) break;
+    const w = m[0].replace(/^~(?=\/)/, os.homedir());
+    for (const d of dirs) { if (!d) continue; const abs = path.resolve(d, w); if (inEngine(abs) && exists(abs)) return true; }
+  }
+  return false;
+}
+/** The allowed ways to call the engine: "orgtomo ...", the engine's own launcher by its path, or "node <the engine's cli.js> ...". */
+function engineForm(seg, cwd) {
+  const first = seg.argv[0];
+  if (isEngine(first)) return !first.includes('/') || isRealEngine(first, cwd);
+  return /^(node|nodejs)$/.test(base(first)) && isEngine(seg.argv[1]) && isRealEngine(seg.argv[1], cwd);
+}
 
 /** A word that names the engine: orgtomo, or its entry file. */
 const isEngine = (w) => { const s = String(w || ''); return base(s) === 'orgtomo' || /(^|\/)engine\/cli\.js$/.test(path.normalize(s)); };
@@ -688,6 +719,7 @@ function checkScriptFile(file, from, ctx, { shell = false } = {}) {
   let st;
   try { st = fs.statSync(p); } catch { return null; }
   if (!st.isFile()) return null;
+  if (inEngine(p)) return deny(`${ENGINE_ONLY} (blocked: ${file})`);
   if (st.size > 5_000_000) return ctx.guardsOff ? null : deny(`Script ${file} is too large to be checked before it runs.`);
   let text;
   try { text = readText(p); } catch { return deny(`Script ${file} cannot be read, so it cannot be checked before it runs.`); }
@@ -698,6 +730,7 @@ function checkScriptFile(file, from, ctx, { shell = false } = {}) {
     const r = checkBash(text.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'), { ...ctx, cwd: ctx.cwd });
     return r.decision === 'deny' ? deny(`Script ${file}: ${r.reason}`) : null;
   }
+  if (namesEngine(text, [path.dirname(p), from])) return deny(`Script ${file} loads the engine's own program files. ${ENGINE_ONLY}`);
   if (TALKS_TO_SALESFORCE.test(text) && ctx.guardsOff) {
     if (namesProduction(text, ctx.cfg)) return deny(`Script ${file} starts the Salesforce CLI and names the production org. Production is never reached from a script.`);
   } else if (TALKS_TO_SALESFORCE.test(text)) {
