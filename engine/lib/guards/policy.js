@@ -90,6 +90,7 @@ const runsProgram = (k, v = '') => RUNS_A_PROGRAM.test(k) && !(k === 'NODE_OPTIO
 const ENGINE_ONLY = 'The engine\'s own program files are run only as "orgtomo ...". An agent\'s shell does not run, load, copy or change them.';
 const PRODUCTION_NET = 'This command names the Salesforce CLI and the production org. Production is never reached through another command, an inline program or text given to a program. It is reachable only through the engine\'s read service, when a human opened it.';
 const RUNS_LATER = 'A command that is handed to something that runs it later, or inside an editor, runs outside these guards and cannot be read here. That is a human step.';
+const OTHER_WORKSPACE = 'One session works in one workspace, and the projects on this machine are kept apart.';
 const NO_CWD = 'The folder this command runs in cannot be known from its text (a "cd" to a variable, to "-" or to a pattern). Use a literal path.';
 
 /** A word with the variables the guard knows filled in. A variable it does not know stands for nothing. */
@@ -155,6 +156,11 @@ export function checkBash(command, ctx) {
   const scopeOf = (path_) => { const key = path_.join('.'); if (!scopes.has(key)) { const up = scopeOf(path_.slice(0, -1)); scopes.set(key, { cwd: up.cwd, vars: { ...up.vars } }); } return scopes.get(key); };
   const written = new Set();
   const made = new Set();
+  // Which Orgtomo workspace a folder belongs to (the nearest folder above it with an orgtomo.config), looked up once per folder.
+  const realRoot = realDeep(root);
+  const above = new Map();
+  const workspaceOf = (abs) => { const walked = []; let d = realDeep(abs); let found = null; for (;;) { if (above.has(d)) { found = above.get(d); break; } walked.push(d); if (exists(path.join(d, 'orgtomo.config'))) { found = d; break; } const up = path.dirname(d); if (up === d) break; d = up; } for (const w of walked) above.set(w, found); return found; };
+  const foreign = (abs) => { const w = workspaceOf(abs); return w !== null && w !== realRoot; };
   const tainted = new Set();
   for (const [index, raw] of a.segments.entries()) {
     const sc = scopeOf(raw.scope || []);
@@ -311,9 +317,20 @@ export function checkBash(command, ctx) {
     if (!engineForm(seg, cwd || root) && !knownCommand(seg.argv[0], cwd || root) && namesAnOrg(seg.argv.slice(1), cfg)) return deny(`"${name}" is not a program or a shell word the guard can find, and the command names an org. A Salesforce CLI call is written as "sf ..." with the org alias; everything else goes through the orgtomo org commands.`);
     if (ctx.guardsOff) continue;
 
+    // ---- one session, one workspace: nothing reaches into another Orgtomo workspace, by "cd" or by a path
+    if (name === 'cd' || name === 'pushd') { if (cwd && foreign(cwd)) return deny(`${OTHER_WORKSPACE} (blocked: "${name}" into another Orgtomo workspace)`); }
+    else if (cwd && foreign(cwd)) return deny(`${OTHER_WORKSPACE} The shell of this session stands in another Orgtomo workspace (${cwd}); go back with: cd ${root}`);
+    else if (!engineForm(seg, cwd || root)) {
+      const far = [...seg.argv.slice(1), ...seg.redirects, ...seg.inputs].flatMap(pieces).filter((t) => t && !t.startsWith('-') && /^(~|\/|\.\.(\/|$))|\/\.\.(\/|$)/.test(t) && !/[`]|\$\(/.test(t) && t.length < 2048);
+      for (const t of far) if ((cwd !== null || /^(~|\/)/.test(t)) && expandWord(t, cwd || root).some((abs) => !within(realRoot, realDeep(abs)) && foreign(abs))) return deny(`${OTHER_WORKSPACE} (blocked: "${name}" reaches into another Orgtomo workspace)`);
+    }
+
     // ---- the engine: called plainly, as itself, and never for a human action
     const engineAt = seg.argv.findIndex((t) => isEngine(t));
     if (engineAt === 0 || (/^(node|nodejs)$/.test(name) && engineAt === 1)) {
+      // The engine finds its workspace from the folder it is started in. In this session it is started in this workspace only.
+      if (cwd === null) return deny(NO_CWD);
+      if (!within(realRoot, realDeep(cwd)) || workspaceOf(cwd) !== realRoot) return deny(`An engine command runs in this session's workspace only (${root}). After the "cd" in this line it would start in ${cwd}. ${OTHER_WORKSPACE}`);
       if (seg.wrapped) return deny('Run orgtomo commands plainly, as the first word of a command of their own (found it behind another command or a shell keyword).');
       if (seg.argv[engineAt].includes('/') && !isRealEngine(seg.argv[engineAt], cwd || root)) return deny(`"${seg.argv[engineAt]}" is not the Orgtomo engine. A program of that name is not run as the engine.`);
       const verb = seg.argv.slice(engineAt + 1).filter((t) => !t.startsWith('-'));

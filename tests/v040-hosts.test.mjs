@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { spawn, spawnSync } from 'node:child_process';
-import { makeWorkspace, cleanup, fakeState, HERE } from './helpers.mjs';
+import { makeWorkspace, cleanup, fakeState, use, HERE } from './helpers.mjs';
 import { readSfJournal } from './fixtures/sim.mjs';
 import { build, STATES } from './fixtures/sf-skills/install.mjs';
 import * as T from '../engine/lib/ticket.js';
@@ -1756,4 +1756,67 @@ test('guards: a command line given as text to a command that runs it now or late
     for (const c of ALLOW) { const r = judge(c, { agent: 'builder', activeStages: [{ key: 'TX-1', stage: 'build' }] }); assert.equal(r.decision, 'allow', `should be allowed: ${JSON.stringify(c)} (${r.reason})`); }
     assert.deepEqual(analyze(`trap 'sf org list; echo bye' EXIT`).segments.map((s) => s.argv[0]), ['trap', 'sf', 'echo']);
   } finally { cleanup(ws); }
+});
+
+// ------------------------------------------------------------------ one session, one workspace
+
+test('isolation: a session of one workspace cannot run the engine in another one, nor read or write its files', () => {
+  const a = makeWorkspace({ company: 'Client A' });
+  const b = makeWorkspace({ company: 'Client B', home: a.home });
+  const saved = { pin: process.env.ORGTOMO_WORKSPACE, project: process.env.CLAUDE_PROJECT_DIR };
+  try {
+    use(b);
+    T.openTicket(b.root, b.cfg, { key: 'SAME-1' });
+    use(a);
+    T.openTicket(a.root, a.cfg, { key: 'SAME-1' });
+    const B = `'${b.root}'`;
+    const hook = (command, cwd = a.root) => handle({ hook_event_name: 'PreToolUse', cwd, session_id: 'sess-A', agent_type: 'orgtomo:tester', tool_name: 'Bash', tool_input: { command } })?.hookSpecificOutput;
+    // ---- the hook of A's session
+    const DENY = [
+      `cd ${B} && orgtomo status SAME-1`, `cd ${B} && orgtomo evidence show SAME-1 E001`, `cd ${B} && orgtomo org query dev "SELECT Id FROM Case LIMIT 1"`, `cd ${B} && orgtomo block SAME-1 --reason "from a session of project A"`,
+      `cd ${B}/vault && orgtomo status`, `(cd ${B}; orgtomo status)`, `pushd ${B} && orgtomo status`, 'cd /tmp && orgtomo status', 'cd "$SOMEWHERE" && orgtomo status',
+      `cd ${B}`, `cat ${B}/vault/tickets/SAME-1/00-ticket.md`, `ls ${B}/vault/tickets`, `grep -rn price ${B}/vault`, `echo x > ${B}/vault/tickets/SAME-1/work/x.txt`, `cp -R ${B}/vault ${a.root}/vault/copy`, `tar czf /tmp/b.tgz ${B}`, `find ${B} -name "*.md"`,
+    ];
+    for (const c of DENY) assert.equal(hook(c)?.permissionDecision, 'deny', `should be denied: ${c}`);
+    assert.match(hook(DENY[0]).permissionDecisionReason, /another Orgtomo workspace/);
+    assert.match(hook('cd /tmp && orgtomo status').permissionDecisionReason, /this session's workspace only/);
+    assert.match(hook(`cat ${B}/vault/tickets/SAME-1/00-ticket.md`).permissionDecisionReason, /another Orgtomo workspace/);
+    // the engine in its own workspace, also from a folder inside it, and ordinary files elsewhere
+    const ok = hook('cd source/dev && orgtomo status');
+    assert.deepEqual([ok.permissionDecision, hook('orgtomo next SAME-1').permissionDecision, hook('cat vault/log.md') ?? null, hook('ls /tmp') ?? null], ['allow', 'allow', null, null]);
+    // A shell that already stands in the other workspace (a "cd" in an earlier call): the host still names A as the project of the session.
+    delete process.env.ORGTOMO_WORKSPACE;
+    process.env.CLAUDE_PROJECT_DIR = a.root;
+    assert.equal(hook('orgtomo status SAME-1', b.root).permissionDecision, 'deny');
+    assert.equal(hook('cat vault/tickets/SAME-1/00-ticket.md', b.root).permissionDecision, 'deny');
+    delete process.env.CLAUDE_PROJECT_DIR;
+
+    // ---- the engine itself, when a command reaches it anyway
+    const cli = (args, cwd, env) => {
+      const e = { ...process.env, ...env };
+      for (const k of Object.keys(e)) if (e[k] === undefined) delete e[k];
+      const r = spawnSync(process.execPath, [path.join(PLUGIN_ROOT, 'engine', 'cli.js'), ...args], { cwd, encoding: 'utf8', env: e });
+      return { code: r.status, text: `${r.stdout}${r.stderr}` };
+    };
+    const none = { ORGTOMO_WORKSPACE: undefined, CLAUDE_PROJECT_DIR: undefined, ORGTOMO_ACTOR: undefined, ORGTOMO_SESSION: undefined };
+    // the host's project folder names A, the command stands in B
+    const byProject = cli(['block', 'SAME-1', '--reason', 'from a session of project A'], b.root, { ...none, CLAUDE_PROJECT_DIR: a.root, ORGTOMO_ACTOR: 'tester' });
+    assert.ok(byProject.code !== 0 && /one workspace/.test(byProject.text), byProject.text.slice(0, 300));
+    // the stamp of A's session (the hook noted where that session works), the command stands in B
+    use(a);
+    assert.equal(hook('orgtomo status').permissionDecision, 'allow');
+    const byStamp = cli(['status', 'SAME-1'], b.root, { ...none, ORGTOMO_ACTOR: 'tester', ORGTOMO_SESSION: 'sess-A' });
+    assert.ok(byStamp.code !== 0 && /one workspace/.test(byStamp.text) && !/Client B/.test(byStamp.text), byStamp.text.slice(0, 300));
+    use(b);
+    assert.equal(T.loadTicket(b.root, 'SAME-1').status, 'running', 'the ticket of the other workspace was not touched');
+    // the same stamp in its own workspace works, and so does a person at a terminal with no session variables, in either workspace
+    assert.equal(cli(['status', 'SAME-1'], a.root, { ...none, ORGTOMO_ACTOR: 'tester', ORGTOMO_SESSION: 'sess-A' }).code, 0);
+    assert.equal(cli(['status', 'SAME-1'], b.root, none).code, 0);
+    assert.equal(cli(['status', 'SAME-1'], a.root, none).code, 0);
+    assert.equal(cli(['status', 'SAME-1'], os.tmpdir(), { ...none, ORGTOMO_WORKSPACE: b.root }).code, 0, 'a workspace a person names on purpose is used as before');
+  } finally {
+    if (saved.pin === undefined) delete process.env.ORGTOMO_WORKSPACE; else process.env.ORGTOMO_WORKSPACE = saved.pin;
+    if (saved.project === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = saved.project;
+    use(a); cleanup(a); use(b); cleanup(b);
+  }
 });

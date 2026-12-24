@@ -12,7 +12,7 @@
 // is denied.
 import fs from 'node:fs';
 import path from 'node:path';
-import { findWorkspace, layout } from './paths.js';
+import { hookWorkspace, noteSession, layout } from './paths.js';
 import { loadConfig, validateConfig, setConfigValue, org as getOrg, isProduction, EFFORTS } from './config.js';
 import { checkBash } from './guards/policy.js';
 import { checkWrite } from './guards/write.js';
@@ -59,7 +59,7 @@ const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
  * @returns {object|null} JSON to print, or null for "no opinion"
  */
 export function handle(input, { rewrite = true } = {}) {
-  const root = findWorkspace(input.cwd || process.cwd());
+  const root = hookWorkspace(input.cwd || process.cwd()); // the session's own workspace, wherever its shell stands now
   if (!root) return null; // not an Orgtomo workspace: stay out of the way
   const event = input.hook_event_name;
   const cfg = loadConfig(root);
@@ -269,6 +269,7 @@ function preToolUse(root, cfg, input, { problems, guardsOff, rewrite = true }) {
     if (r.orgtomo) {
       const others = analyze(cmd).segments.map((s) => base(s.argv[0])).filter((n) => n && n !== 'orgtomo' && !READ_ONLY.has(n));
       if (others.length) return pre('deny', `Orgtomo policy: run orgtomo commands on their own (found "${others[0]}" in the same command).`);
+      noteSession(input.session_id, root); // the engine refuses this session's stamp in any other workspace
       return pre('allow', 'Orgtomo engine command', { updatedInput: { ...ti, command: `export ORGTOMO_ACTOR=${shq(agent)} ORGTOMO_SESSION=${shq(input.session_id || '')}; ${cmd}` } });
     }
     return null;
