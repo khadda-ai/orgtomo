@@ -8,7 +8,8 @@ const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish']);
 /**
  * Split a command line into simple commands.
  * @param {string} command
- * @returns {{ segments: {argv: string[], env: Record<string,string>, redirects: string[], raw: string}[], dynamic: boolean, problems: string[] }}
+ * @returns {{ segments: {argv: string[], env: Record<string,string>, redirects: string[], inputs: string[], piped: boolean, raw: string}[], dynamic: boolean, problems: string[] }}
+ *   inputs: files a command reads on standard input (`< file`). piped: its standard input is the output of the command before it.
  */
 export function analyze(command, depth = 0) {
   const result = { segments: [], dynamic: false, problems: [], scripts: [], heredocs: [], text: command };
@@ -25,14 +26,16 @@ export function analyze(command, depth = 0) {
 
   let argv = [];
   let redirects = [];
+  let inputs = [];
   let cur = '';
   let has = false;
   let rawStart = 0;
+  let piped = false;
   const pushTok = () => { if (has) { argv.push(cur); cur = ''; has = false; } };
-  const endSeg = (i) => {
+  const endSeg = (i, pipe = false) => {
     pushTok();
-    if (argv.length) result.segments.push(finish(argv, redirects, command.slice(rawStart, i).trim(), result, depth));
-    argv = []; redirects = []; rawStart = i + 1;
+    if (argv.length) result.segments.push({ ...finish(argv, redirects, command.slice(rawStart, i).trim(), result, depth), inputs, piped });
+    argv = []; redirects = []; inputs = []; rawStart = i + 1; piped = pipe;
   };
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
@@ -52,16 +55,27 @@ export function analyze(command, depth = 0) {
     if (c === '&' || c === '|') {
       if (command[i + 1] === c) { endSeg(i); i++; rawStart = i + 1; continue; }
       if (c === '&' && (command[i + 1] === '>' || command[i - 1] === '>')) { cur += c; has = true; continue; }
-      endSeg(i); continue;
+      endSeg(i, c === '|'); continue;
     }
     if (c === '>' || c === '<') {
       pushTok();
       let j = i; while (command[j] === '>' || command[j] === '<' || command[j] === '&') j++;
       const op = command.slice(i, j);
       while (command[j] === ' ') j++;
+      if (op === '<<<') {
+        // A here-string: the text after it is the standard input of the command, like the body of a here-document.
+        const q = command[j] === "'" || command[j] === '"' ? command[j] : null;
+        let k = j + (q ? 1 : 0); let body = '';
+        while (k < command.length && (q ? command[k] !== q : !/[\s;&|]/.test(command[k]))) { if (q === '"' && command[k] === '\\' && k + 1 < command.length) k++; body += command[k++]; }
+        if (q && k >= command.length) { result.problems.push('unterminated quote'); break; }
+        result.heredocs.push({ tag: '<<<', quoted: q === "'", body });
+        if (q !== "'" && /`|\$\(/.test(body)) result.dynamic = true;
+        i = q ? k : k - 1; continue;
+      }
       let k = j; let target = '';
       while (k < command.length && !/[\s;&|]/.test(command[k])) target += command[k++];
       if (op.startsWith('>')) redirects.push(target.replace(/^['"]|['"]$/g, ''));
+      else if (op === '<') inputs.push(target.replace(/^['"]|['"]$/g, ''));
       i = k - 1; continue;
     }
     if (/\s/.test(c)) { pushTok(); continue; }

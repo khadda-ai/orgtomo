@@ -1,4 +1,9 @@
 // Write guard: who may write which file. Applies to Write, Edit and friends.
+//
+// A path is judged twice: as it is written, and as the place it really leads
+// to. A link inside the workspace that points at engine state, at another
+// role's files or out of the workspace is judged by where the write would land.
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { matchAny } from '../util.js';
@@ -7,6 +12,8 @@ import { HOST_CONTROL_PATHS } from '../hosts/index.js';
 
 const deny = (reason) => ({ decision: 'deny', reason });
 const ALLOW = { decision: 'allow' };
+/** The real place of a path: links resolved for the deepest part that exists, the rest kept as written. */
+const realDeep = (p) => { let probe = p; const tail = []; for (;;) { try { return path.join(fs.realpathSync(probe), ...tail); } catch { const up = path.dirname(probe); if (up === probe) return p; tail.unshift(path.basename(probe)); probe = up; } } };
 
 /**
  * @param {string} filePath target of the write
@@ -17,8 +24,19 @@ export function checkWrite(filePath, ctx) {
   const abs = path.resolve(root, filePath);
   const r = rel(root, abs);
   const inside = !r.startsWith('..') && !path.isAbsolute(r);
+  // Where the write would really land. When that is another place than the one written, that place decides too.
+  if (inside && !ctx.followed) {
+    const realRoot = realDeep(root);
+    const real = realDeep(abs);
+    const rr = path.relative(realRoot, real).split(path.sep).join('/');
+    if (rr !== r) {
+      const landed = rr.startsWith('..') || path.isAbsolute(rr) ? real : path.join(root, rr);
+      const w = checkWrite(landed, { ...ctx, followed: true });
+      if (w.decision === 'deny') return deny(`"${r}" is a link that leads to another place. ${w.reason}`);
+    }
+  }
   if (!inside) {
-    const tmp = [os.tmpdir(), '/tmp', '/private/tmp', ctx.scratch].filter(Boolean).map((t) => path.resolve(t));
+    const tmp = [os.tmpdir(), '/tmp', '/private/tmp', ctx.scratch].filter(Boolean).flatMap((t) => [path.resolve(t), realDeep(path.resolve(t))]);
     if (tmp.some((t) => abs === t || abs.startsWith(t + path.sep))) return ALLOW;
     return deny('Agents write only inside the Orgtomo workspace (or a temp folder).');
   }
