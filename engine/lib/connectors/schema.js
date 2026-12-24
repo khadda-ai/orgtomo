@@ -13,7 +13,7 @@
 // The body text of an item is never in these tables. It lives in a file with
 // an end date (see text.js).
 import { defineSchema, openStore, hasStore } from '../store.js';
-import { sha256 } from '../util.js';
+import { sha256, nowIso } from '../util.js';
 
 defineSchema('connectors', 1, `
 CREATE TABLE IF NOT EXISTS connector_sources (
@@ -76,5 +76,5 @@ export const itemRow = (r, retentionMode) => (r ? {
 /** The source row as stored (with the keys used for matching), or null. */
 export const rawSource = (root, id) => (hasStore(root) ? db(root).get('SELECT * FROM connector_sources WHERE id = ?', String(id)) : null);
 
-/** The current row of one item (the revision in force), or null. */
-export const currentItem = (root, sourceId, itemId) => (hasStore(root) ? db(root).get("SELECT * FROM connector_items WHERE source_id = ? AND item_id = ? AND status = 'current'", sourceId, itemId) : null);
+/** The current row of one item (the revision in force, not past its end date), or null. */
+export const currentItem = (root, sourceId, itemId) => (hasStore(root) ? db(root).get("SELECT * FROM connector_items WHERE source_id = ? AND item_id = ? AND status = 'current' AND expires_at > ?", String(sourceId), String(itemId), nowIso()) || null : null);

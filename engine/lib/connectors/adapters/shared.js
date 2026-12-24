@@ -4,6 +4,7 @@
 // An adapter does not connect to anything. It says what a binding of its kind
 // must hold, and it checks what a host's read tool (or a file of the owner)
 // hands over against that binding.
+import crypto from 'node:crypto';
 import { fail } from '../../util.js';
 
 /** An id as a service shows it: letters, digits and . _ : - only. A name with spaces, a slash or a # is not one. */
@@ -38,11 +39,20 @@ export function onlyKeys(fields, allowed, kind) {
   if (extra.length) fail(`A ${kind} source has no setting "${extra[0]}". It takes: ${allowed.join(', ')}.`, 'BAD_BINDING');
 }
 
-/** The name of an environment variable that holds a signing key (the key itself is never stored). */
-export function keyEnv(v) {
+/**
+ * The public half of the key an exporting system signs its files with: Ed25519,
+ * written as base64 of its DER (SPKI) form. In Node:
+ *   publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
+ * Only the public half is ever given to Orgtomo. With it the engine can check a
+ * signature, and nobody who reads it can make one.
+ */
+export function publicKey(v) {
   if (v === undefined || v === null || v === '') return undefined;
-  if (!/^[A-Z][A-Z0-9_]{2,63}$/.test(String(v))) fail('key_env is the NAME of an environment variable that holds the signing key (capital letters, digits and _). The key itself is never written into Orgtomo.', 'BAD_BINDING');
-  return String(v);
+  const text = String(v).trim();
+  let ok = false;
+  try { ok = crypto.createPublicKey({ key: Buffer.from(text, 'base64'), format: 'der', type: 'spki' }).asymmetricKeyType === 'ed25519'; } catch { ok = false; }
+  if (!ok) fail('public_key must be an Ed25519 public key, written as base64 of its DER form. Give the public half only; the private half stays with the system that exports the files.', 'BAD_BINDING');
+  return text;
 }
 
 export const refuse = (code, why) => ({ refuse: code, why });

@@ -63,8 +63,14 @@ export const DEFAULT_TOOL = {
 /** JSON with sorted keys: the text a signature is made over. Must match engine/lib/connectors/schema.js. */
 export const canonical = (v) => (Array.isArray(v) ? `[${v.map(canonical).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}` : JSON.stringify(v));
 
-/** Sign a hand-over the way an exporting system would, with a shared key. */
-export function sign(b, key) {
+/** A key pair as an exporting system would hold it. The public half is what the owner gives to a binding. */
+export function keyPair() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  return { privateKey, public: publicKey.export({ type: 'spki', format: 'der' }).toString('base64') };
+}
+
+/** Sign a hand-over the way an exporting system would, with its private key. */
+export function sign(b, privateKey) {
   const { signature, ...rest } = b;
-  return { ...rest, signature: { alg: 'hmac-sha256', value: crypto.createHmac('sha256', key).update(canonical(rest)).digest('hex') } };
+  return { ...rest, signature: { alg: 'ed25519', value: crypto.sign(null, Buffer.from(canonical(rest)), privateKey).toString('base64') } };
 }

@@ -7,11 +7,26 @@
 //   meeting    a meeting note stored by meetings.js (the id of the meeting)
 //   proposal   a proposed change of acceptance criteria (the id of the proposal)
 import { db, hasConnectorStore } from './schema.js';
-import { assertInside } from '../scope.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { assertInside, inside } from '../scope.js';
 import { rel } from '../paths.js';
 import { nowIso, fail } from '../util.js';
 
 export const DERIVED_KINDS = ['file', 'meeting', 'proposal'];
+
+/**
+ * A file the engine may remove together with an item: a plain file in a ticket
+ * folder or in the work folder of this workspace. Never configuration, engine
+ * state, source or a folder.
+ */
+export function removableFile(root, ref) {
+  if (!inside(root, ref)) return false;
+  const r = rel(root, ref);
+  if (!/^(vault\/tickets\/[^/]+\/.+|work\/.+)$/.test(r) || r.split('/').includes('..')) return false;
+  const abs = path.resolve(root, ref);
+  try { return !fs.existsSync(abs) || fs.lstatSync(abs).isFile(); } catch { return false; }
+}
 
 /**
  * Record that something was made from an item.
@@ -24,6 +39,7 @@ export function registerDerived(root, { source, item, kind, ref }) {
   const known = s.get("SELECT 1 AS x FROM connector_items WHERE source_id = ? AND item_id = ? AND status IN ('current', 'expired', 'held') LIMIT 1", String(source), String(item));
   if (!known) fail(`Item ${item} of source ${source} is not known here (never received, deleted or revoked). Nothing can be recorded as made from it.`, 'UNKNOWN_ITEM');
   const where = kind === 'file' ? rel(root, assertInside(root, String(ref), 'derived file')) : String(ref);
+  if (kind === 'file' && !removableFile(root, where)) fail(`"${where}" cannot be recorded as made from an item. Only a plain file in a ticket folder (vault/tickets/<KEY>/...) or in work/ can; configuration, engine state, source and folders cannot.`, 'BAD_DERIVED');
   s.tx(() => s.run('INSERT INTO connector_derived (source_id, item_id, kind, ref, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (source_id, item_id, kind, ref) DO UPDATE SET removed_at = NULL, note = NULL', String(source), String(item), kind, where, nowIso()));
   return { source, item, kind, ref: where };
 }
