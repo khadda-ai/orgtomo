@@ -68,12 +68,12 @@ A label never says more than a reader could see. Reading files finds what **may*
 | `READS_PARENT` | Reads a field of another record, reached through a relationship (`Depot__r.Region__c`) |
 | `QUERIES`, `QUERIES_CHILD` | Selects records or a field in a query; through a child relationship inside the query |
 | `ASSIGNS` | Sets a value in memory. No save of that record was seen, so nothing is known to reach the database |
-| `MAY_WRITE` | Sets a value that can reach the database: a save of the same record follows in the same method, or the record is the one being saved (a before-save flow, a before trigger, a class the before trigger hands its records to) |
+| `MAY_WRITE` | Sets a value that can reach the database: a save of the same record follows later in the same method (in a flow: a save element that can be reached from the assignment), or the record is the one being saved (a before-save flow, a before trigger, the parameter of a method that the before trigger hands its records to) |
 | `MAY_PERSIST`, `MAY_DELETE` | Saves or deletes records of an object. Whether the branch runs is not known from the source |
 | `CALLS`, `CALL_CANDIDATE` | Runs another component; one of several classes a call through an interface can reach |
 | `SCHEDULES` | Starts work that runs later: a queueable, a batch, a scheduled job, a future method, a platform event |
 | `DISPLAYS` | Shows a field to a person: a layout, a page, a list view, a report column |
-| `REFERENCES` | Names a component without saying what it does with it: an import, a type, a schema token |
+| `REFERENCES` | Names a component without saying what it does with it: an import, a type, a schema token. Also everything a flow element names that no connector leads to: that element does not run, so it is never a write, a save or a call |
 | `GRANT_CANDIDATE` | A permission set or profile holds this grant. Who has it depends on assignments, which are not metadata |
 | `GUARDED_BY` | Runs only when a switch says so |
 | `TEST_REFERENCE`, `TEST_CANDIDATE` | A test names the component; a test saves records of the object it runs on. Neither is coverage |
@@ -98,8 +98,8 @@ Other labels belong to flow versions (`ACTIVE_21`, `INACTIVE`, `REVOKE_21`, `HOL
 Each place a link was seen in also says:
 
 - **scope**: the method (`ShipmentRules.close`), or for a flow of a snapshot `active` or `not_active`;
-- **condition**: the `if` conditions around an Apex statement as written; for a flow element the decisions on the way to it, the fault path it sits on, the loop around it;
-- **phase**: for a flow `before_save`, `after_save`, `scheduled:<path>`, `async_after_commit`, `not_connected`; for Apex `after_commit` on work that is queued;
+- **condition**: the `if` conditions around an Apex statement as written (`not (a) and b` for an `else if`); for a flow element what is true on **every** way that leads to it: the decisions all ways share, a fault path only when every way comes over it, the loop around it. A step after two branches join again has the condition of neither;
+- **phase**: for a flow `before_save`, `after_save`, `scheduled:<path>`, `async_after_commit`, `not_connected`, or two of them when a step is reached both ways (`after_save or scheduled:Later`); for Apex `after_commit` on work that is queued;
 - **via**: the relationship that was walked.
 
 ## How sure a link is
@@ -191,13 +191,19 @@ orgtomo brain behaviour <org> <Object> update --run <id>        what may run, wh
 
 `explain` answers with the strongest label of the links it found. When it found none, it says why, in this order: only a version that is not active does it (`DRAFT_ONLY`); it is reached through something else (`INDIRECT`); the body is hidden (`RESTRICTED`); the body of the running flow version is not known, the file was not retrieved, only the name was found, or the file has a place the reader could not follow (`UNKNOWN`, with the places); or the file was read completely and holds no link (`NO_STATIC_EDGE`).
 
+`NO_STATIC_EDGE` is only said of a file whose reader leaves nothing out without saying so: Apex, flows, fields, validation rules, record types, permission sets, workflow and a few more (the list is `READ_IN_FULL` in `engine/lib/graph/extract.js`). For every other type (a Visualforce page, a layout, a Lightning page, a report) the reader reads part of the file, so a missing link is `UNKNOWN`, with the note of what that reader leaves out. A file that ends before its root element is closed was cut off on the way: it is not read at all, and its component gets the unknown `not_read`.
+
+Places a reader could not follow are written down with file and line. The kinds an Apex file can have: `dynamic_soql`, `dynamic_field`, `dynamic_type`, `dynamic_describe`, `sosl`, `dml_target` (a save of a value whose records could not be worked out), `child_query`, `unresolved_receiver` (a call on something that is not in the source), `unfollowed_access` (a field on the result of a call, or on a name the file does not declare), `unfollowed_path` (a relationship that could not be followed to its object), `soql_bind`, `soql_typeof`, `soql_fields`, `string_mention`, `ambiguous_field`, `restricted_body`.
+
 **Access.** `brain access` adds up the profile, the permission sets and the permission set groups of a persona. A persona is described in `orgs.yaml` under `personas` (`profile`, `permission_sets`, `permission_set_groups`, and `assignments: complete` when the list is known to be everything the user has), or on the command line.
 
-- A muting permission set takes access away inside the one group that names it. The same permission set outside that group still gives it.
+- A muting permission set takes access away inside the one group that names it, and only the rights it names (edit without read, for example). The same permission set outside that group still gives it.
 - A profile file only holds what was retrieved with it. When it does not mention the field, the answer is `UNKNOWN`, never `DENY`. When it has an entry that says no, that is known.
-- `DENY` needs all of this: every source was read, the list of sources is complete, and none gives the access. A field permission without the same right on the object is a `DENY` too.
-- An observation that the org refused the record for this persona outweighs the grants: `DENY`, with the receipt.
-- When a change of the persona or of one of its sources was reported after the grants were read, the answer is `HOLD` until the org is read again.
+- `DENY` needs all of this: every source was read to its end, the list of sources is complete and names the profile (every user has one), and none gives the access. A field permission without the same right on the object is a `DENY` too.
+- Not every field has field permissions. When only the field permission is missing, the answer is `UNKNOWN` for a standard field, for a required field, and when a source gives View All Fields on the object.
+- A field that is not in the map is `UNKNOWN` ("the field is not in the map"), never `DENY`. The question finds the field whatever its letter case.
+- An observation that the org refused the record for this persona, made after the grants were read, outweighs the grants: `DENY`, with the receipt. An older refusal that newer grants speak against is `HOLD`: neither is taken on trust.
+- When a change of the persona or of one of its sources was reported after the grants were read, or the whole org was reported as changed, the answer is `HOLD` until the org is read again.
 - Sharing (which records a user can reach) is not metadata the map reads.
 
 **Behaviour.** `brain behaviour` gives three lists that are never mixed. `may_run` comes from metadata and is labelled `CANDIDATE`. `ran` holds only what was observed in the named run (`OBSERVED`), with the receipt; work that started later under its own id is tied to the run that started it. `failed_assertions` are the assertions that failed in that run. A draft, a flow with no active version and an element no connector leads to are under `does_not_run`, never under `may_run`. With `--steps <KEY>` the acceptance criteria of a ticket are joined to all three; a candidate that was also observed is a `SUPPORTED_CAUSE`, which is support and not proof. Tests are listed with `coverage: NOT_MEASURED`: a test that names a class or saves a record says where to look, nothing more.
@@ -241,12 +247,12 @@ A refresh retrieves into `.orgtomo/snapshots/<org>/<snapshot id>/mirror/`, a sma
 ### One refresh, step by step
 
 1. **Who answers.** The org is asked who it is, now. When the org name answers as another org or another user, the refresh **holds** (`HOLD_IDENTITY`) and nothing is read until a human confirms with `orgtomo human org-changed <org>`. Production is not contacted unless `safety.yaml` opens the read service.
-2. **List.** Per metadata type of `brain.types` the org lists its components. Reports, dashboards and e-mail templates are listed folder by folder. Fields and validation rules are listed too, because their org ids show a rename.
-3. **Fetch.** The first refresh, and a refresh with `--full`, retrieves every type. Later refreshes copy the mirror of the snapshot before and retrieve only what the listing shows as new or changed, and what is marked dirty. Everything is read again in full when the readers changed, the API version changed, or a namespace of the org changed (`REINVENTORY`).
+2. **List.** Per metadata type of `brain.types` the org lists its components. Reports, dashboards and e-mail templates are listed folder by folder. The parts of an object are listed too, each kind on its own (fields, validation rules, record types, list views, compact layouts, buttons and links, field sets, business processes): only its own list can say that a part is gone, and its org id shows a rename.
+3. **Fetch.** The first refresh, and a refresh with `--full`, retrieves every type. Later refreshes copy the mirror of the snapshot before and retrieve only what a list shows as new or changed, and what is marked dirty (a part of an object is read again with its object). Three things are read every time, because no list says when they changed: a standard object named in the configuration, the custom labels file, and a member that `brain.types` names one by one and that no list holds. When the list of one kind of object part is refused, nobody can say which object changed, so every object is read again. Everything is read again in full when the readers changed, the API version changed, what the snapshot covers changed (`brain.types`, `brain.standard_objects`, `brain.exclude_folders`), or a namespace of the org changed (`REINVENTORY`; a namespace only counts as gone when every list came back whole).
 4. **Flow versions.** The org is asked which version of each flow is active and which is the latest (see below).
 5. **Build.** The mirror is read by the same readers as the local source tree. The graph of this generation is written next to the mirror.
 6. **Check.** Flow versions are read once more. When they moved while the org was being read, the read is thrown away and done again, three times at most. After that the answer is `UNSTABLE` and the snapshot before stays current.
-7. **Publish.** One commit in the workspace store: the new snapshot becomes the head, with its checkpoint; the snapshot before stays readable; marks that this read answered are cleared; conclusions that rested on a flow whose active version changed are withdrawn.
+7. **Publish.** One commit in the workspace store: the new snapshot becomes the head, with its checkpoint; the snapshot before stays readable; marks that this read answered are cleared (see the inbox below); conclusions that rested on a flow whose active version changed are withdrawn. Before that the new snapshot is checked against what is on disk; one that fails the check is not published, and a refresh that publishes nothing does not count as a look at the org.
 
 Until step 7 every question is answered from the snapshot before. A refresh that stops at any point leaves that snapshot in place; the next refresh throws the half-built one away.
 
@@ -274,7 +280,7 @@ The head only moves forward. A build that started earlier than the current head,
 
 "Complete" is about the named scope only: the types in `brain.types`, the standard objects in `brain.standard_objects`, minus the folders in `brain.exclude_folders`.
 
-A type that fails does not lose the others. A report folder the org refuses leaves Apex usable; the Report row is `partial`, and the gap has the folder's name.
+A type that fails does not lose the others. A report folder the org refuses leaves Apex usable; the Report row is `partial`, and the gap has the folder's name. A row is also `partial` when the org listed components of the type and did not hand all of them out, when a retrieve failed for some of the type, and when a member that is named in `brain.types` did not come (the gap has the member's name).
 
 ### Nothing is deleted by silence
 
@@ -282,9 +288,13 @@ A component of the snapshot before that is missing now is one of three things:
 
 | What happened | State | Label |
 |---|---|---|
-| A complete listing of its type no longer holds it | `deleted`, kept as a tombstone that says which snapshot saw it last | `TOMBSTONE` |
+| The list of its type held it before, and that list, complete now, no longer holds it | `deleted`, kept as a tombstone that says which snapshot saw it last | `TOMBSTONE` |
 | A complete listing holds the same org id under another name | the old name is a tombstone that points at the new name | `REINDEX_BOTH` |
 | The listing was refused, failed or was cut, or the org lists it and does not hand it out | `restricted` or `unknown`. Not deleted | `RESTRICTED_NOT_DELETED`, `UNKNOWN` |
+| The org's list never held it (it came with its object, or it was asked for by name), and it was not handed out this time | `unknown`. A list that never held it cannot say that it is gone | `UNKNOWN` |
+| The configuration no longer asks for it (a type, a standard object or a folder was taken out) | not kept in the new snapshot; the timeline has `out_of_scope`. Not deleted | none |
+
+For a report, a dashboard or an e-mail template the list is judged folder by folder: a folder that was read whole can say that one of its reports is gone while another folder is refused.
 
 A restricted component stays in the map as a name, flagged `restricted`, with no links of its own: nothing is copied from an older snapshot to fill the hole. Questions that could be affected say so in `limits`. "Who uses this field" never ends in "nobody" because a reader was locked out.
 
@@ -292,7 +302,11 @@ A reference that pointed at a component with no file and now points at one that 
 
 ### Changes: the inbox
 
-Everything that says "what the map holds may no longer be true" is written into an inbox as an event with an id, the binding of the org and a clock. In the same commit the components it names are marked **dirty**, with one step of what depends on them (read from the newest map). A card, an `explain` answer or `brain freshness` asked one moment later already says "this may be out of date". Only a published snapshot clears a mark.
+Everything that says "what the map holds may no longer be true" is written into an inbox as an event with an id, the binding of the org and a clock. In the same commit the components it names are marked **dirty**, with one step of what depends on them (read from the newest map). A card, an `explain` answer or `brain freshness` asked one moment later already says "this may be out of date".
+
+A published snapshot clears a mark only when it answers it: the component was read again in that refresh, or a list that came back whole shows the org does not have it. A component the org did not hand out keeps its mark. A flow keeps its mark while the org did not say which of its versions is active. A deployment that was accepted keeps its mark (`PENDING`) until the job ends. What was marked because it depends on a changed component is cleared together with that component. A mark on the whole org is cleared when everything the configuration asks for was read.
+
+A mark on something no snapshot reads (a persona, a component of a type that is not in `brain.types`) is not cleared by a refresh. A person closes it by name: `orgtomo human checked <org> Persona:<name>`. That command does not close a mark on a component the snapshot does read.
 
 | Event kind | Written by | Marks |
 |---|---|---|
@@ -302,7 +316,7 @@ Everything that says "what the map holds may no longer be true" is written into 
 | `human_confirmed` | `orgtomo human changed <org> ...` | the org's side |
 | `admin_hint`, `tracking`, `org_refresh`, `reconcile` | `snapshot change --kind ...` | the org's side; with no component named, the whole org |
 | `poll` | `snapshot poll` | what it found different. A poll that failed marks nothing |
-| `access_changed` | `snapshot change --kind access_changed --ref Persona:<name>` | the persona; access answers for it are `HOLD` |
+| `access_changed` | `snapshot change --kind access_changed --ref Persona:<name>` | the persona; access answers for it are `HOLD` until a person closes the mark (`orgtomo human checked`) |
 | `record_change` | any | nothing: a change of records says nothing about metadata |
 
 An event that tells of a time before the current snapshot started reading changes nothing (`KEEP_NEWER`): the snapshot already holds what came later. The same event id written twice is one event.
@@ -355,7 +369,7 @@ These are exported from `engine/lib/snapshots.js` and are meant to stay as they 
 | `recordChange(root, cfg, orgName, event)` | Writes `{ id?, kind, refs?, source?, clock?, payload?, ok? }` into the inbox and returns `{ id, status, semantic?, dirty: [...] }` |
 | `inventory(root, orgName, { snapshot? })` | `{ snapshot, complete, types: [...], gaps: [...] }` |
 
-Also exported: `refreshSnapshot`, `pollChanges`, `deployJob`, `flowVersions`, `listSnapshots`, `recordObservation`, `observeTestRun`, `listChanges`, `dirtyNow`, and for a caller that needs the two steps apart `stageSnapshot` and `publishSnapshot`.
+Also exported: `refreshSnapshot`, `pollChanges`, `deployJob`, `flowVersions`, `listSnapshots`, `recordObservation`, `observeTestRun`, `listChanges`, `dirtyNow`, `settleChange` (a person closes a mark on something no snapshot reads), and for a caller that needs the two steps apart `stageSnapshot` and `publishSnapshot` (the object `stageSnapshot` returns is handed to `publishSnapshot` as it is; it also says which marks the read answers).
 
 Every question of `engine/lib/graph/query.js`, `explain.js`, `access.js` and `behaviour.js` takes `{ snapshot: 'head' | 'previous' | <snapshot id> }`.
 
@@ -375,11 +389,12 @@ The map checks itself after every build. Each check has its own numbers. There i
 ## Limits
 
 - The graph needs Node 22.16 or newer. On an older Node the Brain notes are still built and the graph is skipped with a clear message.
-- Apex is read by a token reader, not by a full compiler. It follows the declared type of a variable inside the block that declares it and of a class field, and a local hides a field of the same name. It does not follow a value returned by a method. A standard name used as a list (`acc.Contacts.size()`, a for-each over `acc.Contacts`) is taken as a child relationship and not linked; used in another way it can be read as a field.
-- "A save follows" is judged inside one method: a record, the list it was added to and the loop variable over that list count as the same record. One step across files is followed: a before trigger that hands `Trigger.new` to a class method. A record that is handed on further, returned, or kept in a class field is `ASSIGNS` with a note. A ternary and a `switch` are not read as conditions.
+- Apex is read by a token reader, not by a full compiler. It follows the declared type of a variable from its declaration to the end of its block, of a class field (also behind `this.`, and per class when an inner class has a field of the same name), of a parameter, and of `value` inside a property setter. A local hides a field of the same name. A field reached through an index (`rows[0].Status`), through `get()` on a list or a map of records, through a cast to an object, or through the trigger records is linked. A field on the result of another call, or on a name the file does not declare (a field of a parent class), is not linked: it is written down as an unknown with its line. A standard name used as a list (`acc.Contacts.size()`, a for-each over `acc.Contacts`, `List<Contact> cs = acc.Contacts`) is taken as a child relationship and not linked; used in another way it can be read as a field that does not exist.
+- "A save follows" is judged inside one method (for a property: inside one `get` or `set` block), per variable as it was declared: two variables with the same name in two blocks are two records, and a variable that is given another record starts again. A record, the list or map it was added to and the loop variable over that list count as the same record; the key of a map does not; a list that is emptied forgets what it held. A save counts when it comes after the assignment. A save of a path (`update acc.Contacts`) or of an expression (`update (a ? b : c)`) is not worked out: it is an unknown, and gives no link. One step across files is followed: a before trigger that hands `Trigger.new` to a class method upgrades the assignments on that one parameter of that one method. A record that is handed on further, returned, or saved in another method is `ASSIGNS` with a note. A ternary and a `switch` are not read as conditions.
+- In a query, a bind (`:name`, `:record.Field`, `:new Set<Id>(ids)`) is Apex, not a field of the queried object; a field read through a record in a simple bind is linked, a bind expression that works on records is an unknown. `TYPEOF` and `FIELDS()` are unknowns. Dates, times and date words (`LAST_N_DAYS:30`) are not fields.
 - A child relationship in a query is resolved when its lookup field is in the source (with its relationship name). A standard child relationship (`Contacts` on Account) is an unknown.
 - A call through an interface lists every implementing class as a candidate. A call on a value returned by another call is not followed.
-- In a flow formula only `$Record` paths, record variables and globals such as `$Setup` are followed. Other names there are flow resources. A flow file with no connectors is read without paths.
+- In a flow formula only `$Record` paths, record variables and globals such as `$Setup` are followed. Other names there are flow resources. A flow file with no connectors is read without paths: every element counts as reachable, and an assignment to a record variable that some element saves is `MAY_WRITE` with the unknown `flow_paths` (the order is not known). In a flow with connectors, a record variable counts as saved only when a save element can be reached from the assignment; a record that is added to a collection is saved when the collection is.
 - Profiles, reports, dashboards and e-mail templates are not retrieved by default: add them to `brain.types`. In a report, only columns written as `Object.Field` or `Object$Field` are read as fields; formulas inside a report are not read.
 - Access answers are about fields and objects. Sharing, record types and assignments are not read.
 - The engine has no reader for debug logs. "What ran" is what something else recorded as an observation.

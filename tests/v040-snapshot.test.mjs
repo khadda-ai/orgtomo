@@ -766,6 +766,179 @@ test('limit: when the request limit of the org is used up, the facts are stale a
   } finally { cleanup(ws); }
 });
 
+// ------------------------------------------------------------------ what a list can say, and what it cannot
+
+const PART = (type, name, inner) => `<?xml version="1.0" encoding="UTF-8"?>\n<${type} xmlns="http://soap.sforce.com/2006/04/metadata">\n    <fullName>${name}</fullName>\n${inner}\n</${type}>\n`;
+const RECORD_TYPE = (label) => PART('RecordType', 'Express', `    <active>true</active>\n    <label>${label}</label>`);
+const WITH_PARTS = { ...pickFiles('objects/Shipment__c/', 'objects/Account/', 'classes/RateEngine.', 'classes/ShipmentRules.'),
+  'objects/Shipment__c/recordTypes/Express.recordType-meta.xml': RECORD_TYPE('Express'),
+  'objects/Shipment__c/listViews/All.listView-meta.xml': PART('ListView', 'All', '    <filterScope>Everything</filterScope>\n    <label>All</label>') };
+const OBJECT_FILE = 'objects/Shipment__c/Shipment__c.object-meta.xml';
+const stateOf = (ws, ref) => SN.freshness(ws.root, ws.cfg, 'dev', [ref]).items[0].state;
+const mirrorFile = (ws, rel) => { const f = path.join(ws.root, SN.currentSnapshot(ws.root, 'dev').mirror, rel); return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null; };
+const touchObject = (ws, n) => orgFile(ws, OBJECT_FILE, WITH_PARTS[OBJECT_FILE].replace('<sharingModel>', `<description>edit ${n}</description>\n    <sharingModel>`));
+
+test('inventory: a part of an object that the org lists and does not hand out is unknown; only its own list can say it is gone', () => {
+  const ws = liveOrg({ files: WITH_PARTS, types: ['ApexClass', 'CustomObject'] });
+  try {
+    refresh(ws);
+    assert.deepEqual([stateOf(ws, 'RecordType:Shipment__c.Express'), stateOf(ws, 'ListView:Shipment__c.All')], ['present', 'present']);
+    assert.ok(calls(ws).some((c) => /org list metadata --metadata-type RecordType/.test(c)), 'the parts of an object have a list of their own');
+    // the object is read again, and this time it comes without its record type
+    touchObject(ws, 1);
+    fakeState(ws, { withheld: { 't-dev': ['RecordType:Shipment__c.Express'] } });
+    const one = refresh(ws);
+    assert.deepEqual(one.changes.deleted, []);
+    assert.deepEqual(one.changes.unknown.map((x) => [x.ref, x.semantic, x.reason]), [['RecordType:Shipment__c.Express', S.UNKNOWN, 'the org lists it and did not hand it out']]);
+    assert.deepEqual([stateOf(ws, 'RecordType:Shipment__c.Express'), stateOf(ws, 'ListView:Shipment__c.All')], ['unknown', 'present']);
+    assert.equal(mirrorFile(ws, 'objects/Shipment__c/recordTypes/Express.recordType-meta.xml'), null, 'the older file does not stand in');
+    assert.deepEqual([rows(ws).RecordType.status, rows(ws).RecordType.unknown, SN.inventory(ws.root, 'dev').complete], ['partial', 1, false]);
+    // nothing of the object is handed out: every part is unknown, like the object
+    touchObject(ws, 2);
+    fakeState(ws, { withheld: { 't-dev': ['CustomObject:Shipment__c', 'RecordType:Shipment__c.Express', 'ListView:Shipment__c.All', ...Object.keys(WITH_PARTS).filter((f) => f.startsWith('objects/Shipment__c/fields/')).map((f) => `CustomField:Shipment__c.${path.basename(f, '.field-meta.xml')}`), ...Object.keys(WITH_PARTS).filter((f) => f.startsWith('objects/Shipment__c/validationRules/')).map((f) => `ValidationRule:Shipment__c.${path.basename(f, '.validationRule-meta.xml')}`)] } });
+    const none = refresh(ws);
+    assert.deepEqual(none.changes.deleted, []);
+    assert.deepEqual([stateOf(ws, 'CustomObject:Shipment__c'), stateOf(ws, 'ListView:Shipment__c.All'), stateOf(ws, 'CustomField:Shipment__c.Status__c')], ['unknown', 'unknown', 'unknown']);
+    // the record type is deleted in the org: the list of record types no longer holds it, and that is a deletion
+    fakeState(ws, { withheld: { 't-dev': [] } });
+    fs.rmSync(path.join(ws.orgDirs['t-dev'], 'objects/Shipment__c/recordTypes/Express.recordType-meta.xml'));
+    const gone = refresh(ws);
+    assert.deepEqual(gone.changes.deleted, [{ ref: 'RecordType:Shipment__c.Express', semantic: S.TOMBSTONE }]);
+    assert.deepEqual([stateOf(ws, 'RecordType:Shipment__c.Express'), stateOf(ws, 'ListView:Shipment__c.All'), stateOf(ws, 'CustomObject:Shipment__c')], ['deleted', 'present', 'present']);
+  } finally { cleanup(ws); }
+});
+
+test('inventory: what the configuration no longer asks for is not a deletion, and its older files do not stand in', () => {
+  const ws = liveOrg({ files: WITH_PARTS, types: ['ApexClass', 'CustomObject'], standard: ['Account'] });
+  const { root, cfg } = ws;
+  try {
+    refresh(ws);
+    assert.deepEqual([stateOf(ws, 'CustomField:Account.Freight_Tier__c'), stateOf(ws, 'ApexClass:RateEngine')], ['present', 'present']);
+    // the workspace stops asking for Account and for Apex. Afterwards a class changes in the org.
+    const narrow = { ...cfg, pipeline: { ...cfg.pipeline, brain: { ...cfg.pipeline.brain, types: ['CustomObject'], standard_objects: [] } } };
+    orgFile(ws, 'classes/RateEngine.cls', `${WITH_PARTS['classes/RateEngine.cls']}\n// changed in the org`);
+    const r = SN.refreshSnapshot(root, narrow, 'dev');
+    assert.equal(r.status, 'published');
+    assert.deepEqual([r.mode.mode, r.mode.reason], ['full', 'what the snapshot covers changed (brain.types, brain.standard_objects or brain.exclude_folders)']);
+    assert.deepEqual(r.changes.deleted, []);
+    assert.ok(['ApexClass:RateEngine', 'ApexClass:ShipmentRules', 'CustomField:Account.Freight_Tier__c'].every((ref) => r.changes.out_of_scope.includes(ref)));
+    const now2 = SN.freshness(root, narrow, 'dev', ['ApexClass:RateEngine', 'CustomField:Account.Freight_Tier__c', 'CustomObject:Shipment__c']).items.map((i) => i.state);
+    assert.deepEqual(now2, ['not in the snapshot', 'not in the snapshot', 'present']);
+    assert.equal(mirrorFile(ws, 'classes/RateEngine.cls'), null, 'no file of the snapshot before is carried into a scope that does not ask for it');
+    assert.equal(rows(ws).ApexClass, undefined);
+    assert.deepEqual(SN.timeline(root, 'dev', 'ApexClass:RateEngine').structural.map((t) => t.kind).slice(-1), ['out_of_scope']);
+  } finally { cleanup(ws); }
+});
+
+test('mirror: without the list of fields every object is read again; a named member that does not come is a gap, not an older file', () => {
+  const ws = liveOrg({ files: WITH_PARTS, types: ['ApexClass', 'CustomObject', 'ApexClass:RateEngine'] });
+  try {
+    // the org's list of classes does not hold this class (as with some standard components); asking for it by name works
+    fakeState(ws, { unlisted: { 't-dev': ['ApexClass:RateEngine'] } });
+    refresh(ws);
+    assert.equal(stateOf(ws, 'ApexClass:RateEngine'), 'present');
+    // a field changes in the org, the object itself does not, and the org refuses the list of fields
+    const f = 'objects/Shipment__c/fields/Status__c.field-meta.xml';
+    orgFile(ws, f, WITH_PARTS[f].replace('</CustomField>', '    <description>changed in the org</description>\n</CustomField>'));
+    fakeState(ws, { list_faults: [{ type: 'CustomField', name: 'INSUFFICIENT_ACCESS', message: 'insufficient access rights on cross-reference id' }] });
+    const blind = refresh(ws);
+    assert.equal(blind.mode.mode, 'incremental');
+    assert.equal(rows(ws).CustomField.status, 'denied');
+    assert.deepEqual(blind.changes.changed, ['CustomField:Shipment__c.Status__c'], 'nobody could say which object changed, so every object was read again');
+    assert.match(mirrorFile(ws, f), /changed in the org/);
+    // the list is back. The class that is asked for by name changes, and this time the org does not hand it out.
+    orgFile(ws, 'classes/RateEngine.cls', `${WITH_PARTS['classes/RateEngine.cls']}\n// changed in the org`);
+    fakeState(ws, { list_faults: [], retrieve_faults: [{ type: 'ApexClass:RateEngine', message: 'UNKNOWN_EXCEPTION: An unexpected error occurred' }] });
+    const r = refresh(ws);
+    assert.deepEqual(r.changes.unknown.map((x) => x.ref), ['ApexClass:RateEngine']);
+    assert.match(r.changes.unknown[0].reason, /Retrieve of ApexClass:RateEngine failed: .*UNKNOWN_EXCEPTION/);
+    assert.equal(stateOf(ws, 'ApexClass:RateEngine'), 'unknown');
+    assert.equal(mirrorFile(ws, 'classes/RateEngine.cls'), null);
+    const inv = rows(ws).ApexClass;
+    assert.deepEqual([inv.status, inv.unknown, inv.gaps.map((g) => [g.member, g.kind])], ['partial', 1, [['ApexClass:RateEngine', 'failed']]]);
+    assert.equal(SN.inventory(ws.root, 'dev').complete, false);
+    assert.ok(head(ws, 'ApexClass:RateEngine').flags.includes('restricted'), 'the map says that the class was not handed out');
+  } finally { cleanup(ws); }
+});
+
+test('publish: a build handed in twice leaves the current snapshot alone; a build that is not published checked nothing', () => {
+  const ws = liveOrg();
+  const { root, cfg } = ws;
+  try {
+    at('2026-02-01T10:00:00.000Z', () => refresh(ws));
+    orgFile(ws, 'classes/RateEngine.cls', `${SMALL['classes/RateEngine.cls']}\n// changed in the org`);
+    const staged = at('2026-02-01T11:00:00.000Z', () => SN.stageSnapshot(root, cfg, 'dev', {}));
+    assert.equal(SN.publishSnapshot(root, cfg, 'dev', staged, {}).status, 'published');
+    const again = SN.publishSnapshot(root, cfg, 'dev', staged, {});
+    assert.deepEqual([again.status, again.reason], ['discarded', 'This build was already published.']);
+    const now2 = SN.currentSnapshot(root, 'dev');
+    assert.deepEqual([now2.id, now2.status], [staged.snapshot.id, 'published']);
+    assert.ok(fs.existsSync(path.join(root, now2.mirror)) && fs.existsSync(path.join(root, now2.graph_file)), 'its files are still there');
+    assert.match(mirrorFile(ws, 'classes/RateEngine.cls'), /changed in the org/);
+    // a refresh whose build is broken publishes nothing: it does not count as a look at the org
+    orgFile(ws, 'classes/RateEngine.cls', `${SMALL['classes/RateEngine.cls']}\n// changed again`);
+    process.env.ORGTOMO_FAULT = 'snapshot:broken-build';
+    let bad;
+    try { bad = at('2026-02-01T12:00:00.000Z', () => SN.refreshSnapshot(root, cfg, 'dev')); } finally { delete process.env.ORGTOMO_FAULT; }
+    assert.equal(bad.status, 'failed');
+    const f = SN.freshness(root, cfg, 'dev', ['ApexClass:RateEngine']);
+    assert.deepEqual([f.lastScan.ok, f.lastScan.code], [false, 'NOT_PUBLISHED']);
+    assert.deepEqual([f.verifiedAt, f.liveCheckedAt, f.items[0].liveCheckedAt], ['2026-02-01T11:00:00.000Z', '2026-02-01T11:00:00.000Z', '2026-02-01T11:00:00.000Z'], 'no time moved forward');
+    assert.equal(SN.currentSnapshot(root, 'dev').id, staged.snapshot.id);
+  } finally { cleanup(ws); }
+});
+
+test('changes: a mark is cleared only by a read that answers it', () => {
+  const ws = liveOrg({ files: WITH_PARTS, types: ['ApexClass', 'CustomObject'] });
+  const { root, cfg } = ws;
+  const open = () => SN.dirtyNow(root, 'dev').filter((d) => d.depth === 0).map((d) => d.ref);
+  try {
+    refresh(ws);
+    // a part of an object is reported as changed: its object is read again, and then the mark goes
+    orgFile(ws, 'objects/Shipment__c/recordTypes/Express.recordType-meta.xml', RECORD_TYPE('Express freight'));
+    SN.recordChange(root, cfg, 'dev', { kind: 'human_confirmed', refs: ['RecordType:Shipment__c.Express'] });
+    const one = refresh(ws);
+    assert.equal(one.snapshot.counts.refetched, 1);
+    assert.match(mirrorFile(ws, 'objects/Shipment__c/recordTypes/Express.recordType-meta.xml'), /Express freight/);
+    assert.deepEqual(open(), []);
+    // a new field is reported, and the retrieve of objects fails: the field was not read, so its mark stays
+    orgFile(ws, 'objects/Shipment__c/fields/Brand_New__c.field-meta.xml', Object.values(field('Shipment__c', 'Brand_New__c', '    <type>Text</type>\n    <length>10</length>'))[0]);
+    SN.recordChange(root, cfg, 'dev', { kind: 'human_confirmed', refs: ['CustomField:Shipment__c.Brand_New__c'] });
+    fakeState(ws, { retrieve_faults: [{ type: 'CustomObject' }] });
+    refresh(ws);
+    assert.deepEqual([open(), stateOf(ws, 'CustomField:Shipment__c.Brand_New__c')], [['CustomField:Shipment__c.Brand_New__c'], 'unknown']);
+    assert.equal(SN.listChanges(root, 'dev', { limit: 1 })[0].status, 'new', 'the event is not answered yet');
+    fakeState(ws, { retrieve_faults: [] });
+    refresh(ws);
+    assert.deepEqual([open(), stateOf(ws, 'CustomField:Shipment__c.Brand_New__c')], [[], 'present']);
+    assert.equal(SN.listChanges(root, 'dev', { limit: 1 })[0].status, 'applied');
+    // a deployment that was accepted and still runs stays pending, however often the org is read
+    const JOB = '0Af000000000009AAA';
+    fakeState(ws, { deploy_jobs: { [JOB]: { status: 'InProgress', deployed: 0, total: 1 } } });
+    assert.equal(SN.deployJob(root, cfg, 'dev', JOB, { refs: ['ApexClass:RateEngine'] }).state, 'pending');
+    refresh(ws);
+    const waiting = SN.freshness(root, cfg, 'dev', ['ApexClass:RateEngine']).items[0];
+    assert.equal(waiting.semantic, S.PENDING);
+    assert.match(waiting.dirty.reason, /was accepted; its result is not known yet/);
+    fakeState(ws, { deploy_jobs: { [JOB]: { status: 'Succeeded', deployed: 1, total: 1 } } });
+    assert.equal(SN.deployJob(root, cfg, 'dev', JOB, { refs: ['ApexClass:RateEngine'] }).state, 'ended');
+    assert.equal(SN.freshness(root, cfg, 'dev', ['ApexClass:RateEngine']).items[0].semantic, S.STALE, 'ended, and not read again yet');
+    refresh(ws);
+    assert.deepEqual([SN.freshness(root, cfg, 'dev', ['ApexClass:RateEngine']).items[0].semantic, open()], [undefined, []]);
+    // something no snapshot reads keeps its mark through a refresh; a person closes it, by name
+    SN.recordChange(root, cfg, 'dev', { kind: 'access_changed', refs: ['Persona:approver'], payload: { note: 'the approving user was deactivated' } });
+    SN.recordChange(root, cfg, 'dev', { kind: 'admin_hint', refs: ['ApexClass:RateEngine'] });
+    refresh(ws);
+    assert.deepEqual(open(), ['Persona:approver'], 'the class was read again; the persona is not something a snapshot reads');
+    assert.throws(() => SN.settleChange(root, cfg, 'dev', { refs: ['Persona:approver'] }), (e) => e.code === 'NEEDS_HUMAN');
+    SN.recordChange(root, cfg, 'dev', { kind: 'admin_hint', refs: ['ApexClass:RateEngine'] });
+    const said = SN.settleChange(root, cfg, 'dev', { refs: ['Persona:approver', 'ApexClass:RateEngine'], by: 'a person at a terminal', note: 'the persona names another user now' });
+    assert.deepEqual(said.settled, ['Persona:approver']);
+    assert.match(said.kept[0].reason, /The snapshot reads ApexClass\. Only reading the org again clears this mark/);
+    assert.deepEqual(open(), ['ApexClass:RateEngine']);
+  } finally { cleanup(ws); }
+});
+
 // ------------------------------------------------------------------ one situation per test: access, rename, delete
 
 test('access: when the user an approval rests on is revoked, the answer is a hold', () => {

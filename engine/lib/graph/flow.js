@@ -2,17 +2,20 @@
 // and calls. Every link carries the line of the element it came from, and how
 // that element is reached:
 //   phase      before save, after save, an asynchronous or scheduled path, or "when called"
-//   condition  the decisions on the way to the element, the fault path it sits on, the loop around it
-//   semantic   an assignment to the record a before-save flow is saving MAY_WRITE; an assignment to a
-//              variable that no element saves only ASSIGNS; a create or update element MAY_PERSIST
-// The reader follows the connectors from the start element. An element no connector leads to is marked as
-// not connected. A flow file with no connectors at all (an older or a hand-written one) is read without paths.
+//   condition  what is true on every way that leads to the element: the decisions all ways share, a fault
+//              path only when every way comes over it, the loop around it
+//   semantic   an assignment to the record a before-save flow is saving MAY_WRITE; an assignment to a record
+//              variable MAY_WRITE only when an element that saves the variable can be reached from it,
+//              otherwise ASSIGNS; a create or update element MAY_PERSIST
+// The reader follows the connectors from the start element. An element no connector leads to does not run:
+// what it names is kept as a plain reference, never as a write, a save or a call. A flow file with no
+// connectors at all (an older or a hand-written one) is read without paths, and says so.
 //
 // The same reader is used for the retrieved file and for the body of another version that the org handed out
 // as data (see flowTreeFromMetadata).
 import { kids, val, findAll } from '../xml.js';
 import { walkPath, formulaLinks, fieldRef, objectRef } from './resolve.js';
-import { S } from './semantics.js';
+import { S, defaultSemantic } from './semantics.js';
 
 const DATA_ELEMENTS = ['recordLookups', 'recordUpdates', 'recordCreates', 'recordDeletes', 'actionCalls'];
 /** Element groups of a flow file that are steps (they sit on a path), not resources. */
@@ -21,7 +24,7 @@ const STEP_GROUPS = ['actionCalls', 'apexPluginCalls', 'assignments', 'collectio
 const WHEN = { RecordBeforeSave: 'before save', RecordAfterSave: 'after save', RecordBeforeDelete: 'before delete', Scheduled: 'on a schedule', PlatformEvent: 'on a platform event' };
 const WHAT = { Create: 'create', Update: 'update', CreateAndUpdate: 'create or update', Delete: 'delete' };
 const PHASE = { RecordBeforeSave: 'before_save', RecordAfterSave: 'after_save', RecordBeforeDelete: 'before_delete', Scheduled: 'scheduled', PlatformEvent: 'platform_event', ProcessBuilder: 'after_save' };
-const MAX_VISITS = 4000;
+const MAX_ROUNDS = 400000;
 
 const valueText = (v) => (v ? (v.children[0]?.text ?? '') : '');
 /** Text of the entry conditions, for a person to read. */
@@ -58,7 +61,12 @@ export function flowTreeFromMetadata(metadata) {
 
 /**
  * How every step of the flow is reached from the start.
- * @returns {{known: boolean, reach: Map<string, {phase: string, conditions: string[], fault?: string, loop?: string, paths: number}>, scheduled: object[]}}
+ *
+ * Each step gets what is true on EVERY way that leads to it: the decisions all those ways share, a fault path only
+ * when every way comes over it, the loops every way is inside. The phases are collected: a step that is reached from
+ * the immediate path and from a scheduled path has both. So a step after two branches join again has no condition of
+ * either branch.
+ * @returns {{known: boolean, reach: Map<string, {phase: string, conditions: string[], fault?: string, loop?: string}>, scheduled: object[], steps: Map, canReach: (from: string, to: string) => boolean}}
  */
 function tracePaths(x, start, basePhase) {
   const steps = new Map();
@@ -66,42 +74,65 @@ function tracePaths(x, start, basePhase) {
   const first = start ? targetOfConnector(start, 'connector') : null;
   const scheduled = kids(start, 'scheduledPaths').map((p) => ({ name: val(p, 'name') || val(p, 'label') || 'path', type: val(p, 'pathType') || 'Scheduled', offset: val(p, 'offsetNumber'), unit: val(p, 'offsetUnit'), field: val(p, 'recordField') || val(p, 'timeSource'), target: targetOfConnector(p, 'connector') }));
   const entry = first || val(x, 'startElementReference') || null;
-  const known = Boolean(entry) || scheduled.some((p) => p.target);
-  const reach = new Map();
-  if (!known) return { known, reach, scheduled, steps };
-  const queue = [];
-  const push = (name, c) => { if (name && steps.has(name)) queue.push([name, c]); };
-  push(entry, { phase: basePhase, conditions: [] });
-  for (const p of scheduled) push(p.target, { phase: p.type === 'AsyncAfterCommit' ? 'async_after_commit' : `scheduled:${p.name}`, conditions: [] });
-  const seen = new Set();
-  let visits = 0;
-  while (queue.length && visits < MAX_VISITS) {
-    const [name, c] = queue.shift();
-    const key = `${name}|${c.phase}|${c.fault || ''}|${c.loop || ''}|${c.conditions.join('&')}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    visits += 1;
-    const had = reach.get(name);
-    // an element reached with no condition on one path can always run: that is what is said about it
-    if (!had) reach.set(name, { ...c, paths: 1 });
-    else { had.paths += 1; if (!c.conditions.length && !c.fault) { had.conditions = []; delete had.fault; } }
-    if (had && had.paths > 6) continue;
+  let known = Boolean(entry) || scheduled.some((p) => p.target);
+  /** Where a step leads, and what is added on the way: [{ target, add(context) }]. */
+  const outOf = (name) => {
     const { group, el } = steps.get(name);
-    const next = (target, extra = {}) => push(target, { ...c, ...extra, conditions: extra.conditions || c.conditions });
+    const out = [];
+    const go = (target, change = (c) => c) => { if (target && steps.has(target)) out.push({ target, change }); };
+    const more = (c, text) => (c.conditions.length >= 8 ? c : { ...c, conditions: [...c.conditions, text] });
     if (group === 'decisions') {
-      for (const r of kids(el, 'rules')) next(targetOfConnector(r, 'connector'), { conditions: [...c.conditions, `decision ${name}, outcome ${val(r, 'name') || val(r, 'label')}: ${ruleText(r)}`].slice(-4) });
-      next(targetOfConnector(el, 'defaultConnector'), { conditions: [...c.conditions, `decision ${name}: no outcome matched`].slice(-4) });
+      for (const r of kids(el, 'rules')) go(targetOfConnector(r, 'connector'), (c) => more(c, `decision ${name}, outcome ${val(r, 'name') || val(r, 'label')}: ${ruleText(r)}`));
+      go(targetOfConnector(el, 'defaultConnector'), (c) => more(c, `decision ${name}: no outcome matched`));
     } else if (group === 'loops') {
-      next(targetOfConnector(el, 'nextValueConnector'), { loop: name });
-      next(targetOfConnector(el, 'noMoreValuesConnector'), { loop: undefined });
+      go(targetOfConnector(el, 'nextValueConnector'), (c) => ({ ...c, loops: [...c.loops, name] }));
+      go(targetOfConnector(el, 'noMoreValuesConnector'));
     } else if (group === 'waits') {
-      for (const w of kids(el, 'waitEvents')) next(targetOfConnector(w, 'connector'), { phase: `after_wait:${val(w, 'name') || name}` });
-      next(targetOfConnector(el, 'defaultConnector'));
-    } else next(targetOfConnector(el, 'connector'));
-    const fault = targetOfConnector(el, 'faultConnector');
-    if (fault) next(fault, { fault: name });
+      for (const w of kids(el, 'waitEvents')) go(targetOfConnector(w, 'connector'), (c) => ({ ...c, phases: [`after_wait:${val(w, 'name') || name}`] }));
+      go(targetOfConnector(el, 'defaultConnector'));
+    } else go(targetOfConnector(el, 'connector'));
+    go(targetOfConnector(el, 'faultConnector'), (c) => ({ ...c, fault: name }));
+    return out;
+  };
+  const prefix = (a, b) => { const out = []; for (let k = 0; k < Math.min(a.length, b.length) && a[k] === b[k]; k++) out.push(a[k]); return out; };
+  const state = new Map();
+  const queue = [];
+  /** Take in one more way to reach a step. True when that changed what is known about the step. */
+  const arrive = (name, c) => {
+    const cur = state.get(name);
+    if (!cur) { state.set(name, { conditions: [...c.conditions], phases: [...new Set(c.phases)], fault: c.fault ?? null, loops: [...c.loops] }); return true; }
+    const merged = { conditions: prefix(cur.conditions, c.conditions), phases: [...new Set([...cur.phases, ...c.phases])], fault: cur.fault === (c.fault ?? null) ? cur.fault : null, loops: prefix(cur.loops, c.loops) };
+    const changed = merged.conditions.length !== cur.conditions.length || merged.phases.length !== cur.phases.length || merged.fault !== cur.fault || merged.loops.length !== cur.loops.length;
+    if (changed) state.set(name, merged);
+    return changed;
+  };
+  const enter = (name, c) => { if (name && steps.has(name) && arrive(name, c)) queue.push(name); };
+  if (known) {
+    enter(entry, { conditions: [], phases: [basePhase], fault: null, loops: [] });
+    for (const p of scheduled) enter(p.target, { conditions: [], phases: [p.type === 'AsyncAfterCommit' ? 'async_after_commit' : `scheduled:${p.name}`], fault: null, loops: [] });
+    let rounds = 0;
+    while (queue.length) {
+      // what is known about a step only ever gets weaker, so this ends; the limit is for a file that is not a flow at all
+      if (++rounds > MAX_ROUNDS) { known = false; break; }
+      const name = queue.shift();
+      const here = state.get(name);
+      for (const o of outOf(name)) enter(o.target, o.change(here));
+    }
   }
-  return { known, reach, scheduled, steps };
+  const reach = new Map();
+  if (known) for (const [name, st] of state) reach.set(name, { phase: st.phases.join(' or '), conditions: st.conditions, fault: st.fault || undefined, loop: st.loops.at(-1) });
+  const forward = new Map();
+  /** Can the flow get from one step to another by following connectors? */
+  const canReach = (from, to) => {
+    if (!forward.has(from)) {
+      const seen = new Set();
+      const todo = steps.has(from) ? outOf(from).map((o) => o.target) : [];
+      while (todo.length) { const n = todo.pop(); if (seen.has(n)) continue; seen.add(n); for (const o of outOf(n)) todo.push(o.target); }
+      forward.set(from, seen);
+    }
+    return forward.get(from).has(to);
+  };
+  return { known, reach, scheduled, steps, canReach };
 }
 
 /**
@@ -137,8 +168,12 @@ export function analyzeFlow(x, ctx) {
   };
   const emit = (kind, dst, line, detail, sure = true, extra = {}) => {
     const p = here || { phase: basePhase };
-    // an element that cannot be reached proves nothing about what the flow does
-    edges.push({ kind, dst, line, detail: p.connected === false ? [detail, 'this element is not connected to the start'].filter(Boolean).join('; ') : detail, sure: p.connected === false ? false : sure, phase: p.phase, condition: p.condition, ...extra });
+    const e = { kind, dst, line, detail, sure, phase: p.phase, condition: p.condition, ...extra };
+    if (!e.semantic) e.semantic = defaultSemantic(kind);
+    // An element no connector leads to does not run. What it names is kept as a plain reference, in kind and in
+    // label: it is never a write, a save or a call, whatever the element would do if it were connected.
+    if (p.connected === false) { e.would_be = kind; e.kind = 'refers'; e.sure = false; e.semantic = S.REFERENCES; e.detail = [extra.detail || detail, `this element is not connected to the start, so it does not run (connected, it would be: ${kind})`].filter(Boolean).join('; '); }
+    edges.push(e);
   };
 
   // which record every variable holds
@@ -163,17 +198,39 @@ export function analyzeFlow(x, ctx) {
   };
   const mergeFields = (text, line) => { for (const m of String(text || '').matchAll(/\{!([^}]+)\}/g)) reference(m[1].trim(), line); };
 
-  // what is saved: the record of a before-save flow, and every variable an update or create element hands to the database
-  const usedInDml = new Set([...kids(x, 'recordUpdates'), ...kids(x, 'recordCreates')].map((el) => val(el, 'inputReference')).filter(Boolean));
-  const savesTheRecord = triggerType === 'RecordBeforeSave' || usedInDml.has('$Record');
+  // What is saved: the record of a before-save flow, and a variable that an update or create element hands to the
+  // database AFTER the assignment. A record that is added to a collection is saved when the collection is.
+  const saversOf = new Map(); // variable -> names of the elements that save it
+  const noteSaver = (variable, element) => { if (variable && element) saversOf.set(variable, new Set([...(saversOf.get(variable) || []), element])); };
+  for (const el of [...kids(x, 'recordUpdates'), ...kids(x, 'recordCreates')]) noteSaver(val(el, 'inputReference'), val(el, 'name'));
+  for (const a of kids(x, 'assignments')) for (const item of kids(a, 'assignmentItems')) {
+    const into = val(item, 'assignToReference');
+    const from = val(kids(item, 'value')[0], 'elementReference');
+    if (val(item, 'operator') === 'Add' && into && from && !into.includes('.') && !from.includes('.')) for (const saver of saversOf.get(into) || []) noteSaver(from, saver);
+  }
+  /** Is this variable saved after the element that assigns it? 'yes', 'no', or 'order not known' for a file without connectors. */
+  const savedAfter = (element, variable) => {
+    const savers = [...(saversOf.get(variable) || [])];
+    if (!savers.length) return 'no';
+    if (!trace.known) return 'order not known';
+    return savers.some((s2) => trace.canReach(element, s2)) ? 'yes' : 'no';
+  };
+  let orderMatters = false;
+  let element = null; // the step whose children are being read
   const visit = (node, inDecision) => {
     for (const c of node.children) {
       if (c.name === 'elementReference' || c.name === 'leftValueReference') reference(c.text, c.line, 'reads', {}, { guard: inDecision && c.name === 'leftValueReference' });
       else if (c.name === 'assignToReference') {
         const head = c.text.split('.')[0];
-        if (head === '$Record') reference(c.text, c.line, 'writes', savesTheRecord ? { semantic: S.MAY_WRITE, detail: triggerType === 'RecordBeforeSave' ? 'before-save assignment to the record being saved' : 'assigned, then saved by an update element' } : { semantic: S.ASSIGNS, detail: 'assigned in memory; no element saves the record' });
-        else if (usedInDml.has(head)) reference(c.text, c.line, 'writes', { semantic: S.MAY_WRITE, detail: 'assigned to a record variable that a later element saves' });
-        else if (recordVars.has(head)) reference(c.text, c.line, 'writes', { semantic: S.ASSIGNS, detail: 'assigned to a variable in memory; no element saves it' });
+        if (head === '$Record' && triggerType === 'RecordBeforeSave') reference(c.text, c.line, 'writes', { semantic: S.MAY_WRITE, detail: 'before-save assignment to the record being saved' });
+        else if (head === '$Record' || recordVars.has(head)) {
+          const saved = savedAfter(element, head);
+          if (saved === 'order not known') orderMatters = true;
+          const what = head === '$Record' ? 'the record' : 'a record variable';
+          reference(c.text, c.line, 'writes', saved === 'no'
+            ? { semantic: S.ASSIGNS, detail: head === '$Record' ? 'assigned in memory; no later element saves the record' : 'assigned to a variable in memory; no later element saves it' }
+            : { semantic: S.MAY_WRITE, detail: saved === 'yes' ? `assigned to ${what} that a later element saves` : `assigned to ${what} that an element of this flow saves; the order of the elements is not known` });
+        }
       } else if (c.text && c.text.includes('{!')) mergeFields(c.text, c.line);
       if (c.children.length) visit(c, inDecision);
     }
@@ -181,10 +238,12 @@ export function analyzeFlow(x, ctx) {
   // every plain reference and every {!merge field} in the file is a read; each step is read in its own place on the path
   for (const top of x.children) {
     const isStep = STEP_GROUPS.includes(top.name);
-    here = isStep ? place(val(top, 'name')) : { phase: basePhase };
+    element = isStep ? val(top, 'name') : null;
+    here = isStep ? place(element) : { phase: basePhase };
     if (top.name === 'start') here = { phase: basePhase, condition: undefined };
     visit(top, top.name === 'decisions');
   }
+  element = null;
   here = { phase: basePhase };
   // In a flow formula a bare name is a flow resource (a variable, another formula), never a field: only $Record paths,
   // record variables and globals such as $Setup are followed. The {!merge fields} were read by the walk above.
@@ -279,6 +338,8 @@ export function analyzeFlow(x, ctx) {
     emit('runs_on', objectRef(flowObject), start?.line ?? x.line, `${when}${recordTrigger ? ` · ${WHAT[recordTrigger] || recordTrigger}` : ''}`, Boolean(ctx.object(flowObject)), { semantic: S.RUNS_ON });
   } else if (flowObject) emit('refers', objectRef(flowObject), start?.line ?? x.line, 'start object', Boolean(ctx.object(flowObject)));
 
+  // a flow file without connectors: an answer that depends on the order of its elements is the best case, not a fact
+  if (!trace.known && orderMatters) unknown('flow_paths', 'This flow file has no connectors, so the order of its elements is not known. An assignment that is labelled as saved may sit after the save.', x.line);
   const facts = {
     object: flowObject || undefined,
     trigger_type: triggerType,

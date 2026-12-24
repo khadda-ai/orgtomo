@@ -11,16 +11,20 @@ import { parseRef } from '../metadata.js';
 import { withGraph } from './store.js';
 import { resolve, parseEdge, proofsOf, scopeOf, limitsOf } from './query.js';
 import { S, strongest, defaultSemantic } from './semantics.js';
+import { READ_IN_FULL, SUPPORT } from './extract.js';
 
 /** Links that hand a question on: what A reaches through B. */
 const THROUGH = ['uses', 'includes', 'calls', 'enqueues'];
 /** Places a reader could not follow, by what they can hide. */
 const HIDES = {
-  field: ['dynamic_soql', 'dynamic_field', 'dynamic_describe', 'dml_target', 'record_variable', 'child_query', 'column_tokens', 'report_formula', 'ambiguous_field', 'not_read', 'sosl', 'outside_scope', 'flow_version', 'string_mention'],
-  object: ['dynamic_soql', 'dynamic_describe', 'dml_target', 'child_query', 'not_read', 'sosl', 'outside_scope', 'flow_version', 'string_mention'],
+  field: ['dynamic_soql', 'dynamic_field', 'dynamic_describe', 'dml_target', 'record_variable', 'child_query', 'column_tokens', 'report_formula', 'ambiguous_field', 'not_read', 'sosl', 'outside_scope', 'flow_version', 'string_mention',
+    'unfollowed_access', 'unfollowed_path', 'soql_bind', 'soql_typeof', 'soql_fields', 'flow_paths'],
+  object: ['dynamic_soql', 'dynamic_describe', 'dml_target', 'child_query', 'not_read', 'sosl', 'outside_scope', 'flow_version', 'string_mention', 'soql_typeof', 'flow_paths'],
   code: ['dynamic_type', 'unresolved_receiver', 'async_target', 'not_read', 'outside_scope', 'flow_version'],
   component: ['dynamic_component', 'not_read', 'outside_scope'],
 };
+/** Places that name what they could not follow: they can only hide a component of that name. */
+const NAMED = new Set(['string_mention', 'unfollowed_access', 'unfollowed_path']);
 const areaOf = (type) => (type === 'CustomField' ? 'field' : type === 'CustomObject' ? 'object' : ['ApexClass', 'ApexTrigger', 'Flow'].includes(type) ? 'code' : ['LightningComponentBundle', 'AuraDefinitionBundle', 'ApexPage', 'ApexComponent'].includes(type) ? 'component' : 'field');
 
 const edgesBetween = (g, src, dst) => g.all('SELECT * FROM edges WHERE src = ? AND dst = ? ORDER BY kind', src, dst).map((r) => ({ ...parseEdge(r), proofs: proofsOf(g, r.id) }));
@@ -66,17 +70,22 @@ export function explain(root, orgName, src, dst, { snapshot } = {}) {
     const places = g.all('SELECT kind, detail, file, line FROM unknowns WHERE ref = ? LIMIT 200', a.ref);
     // a text in quotes can only hide the names it holds; the other kinds can hide any name
     const leaf = parseRef(b).name.split('.').pop().toLowerCase();
-    const blind = places.filter((u) => HIDES[areaOf(bType)].includes(u.kind) && (u.kind !== 'string_mention' || String(u.detail || '').toLowerCase().includes(leaf)));
+    const blind = places.filter((u) => HIDES[areaOf(bType)].includes(u.kind) && (!NAMED.has(u.kind) || String(u.detail || '').toLowerCase().includes(leaf)));
     let semantic;
     if (links.length) semantic = strongest(labelsOf(links)) || defaultSemantic(links[0].kind);
     // the body of the version that runs is not known: what another version does says nothing about it, either way
     else if (a.flags.includes('active_body_unknown')) { semantic = S.UNKNOWN; limits.push({ semantic: S.UNKNOWN, reason: places.find((u) => u.kind === 'active_version_body')?.detail || 'The body of the active version is not known.' }); if (notActive.length) limits.push({ semantic: S.DRAFT_ONLY, reason: `A version that is not active does this (${[...new Set(notActive.map((n) => parseRef(n.version).name))].join(', ')}). Whether the version that runs does it too is not known.` }); }
-    else if (notActive.length) { semantic = S.DRAFT_ONLY; limits.push({ semantic: S.DRAFT_ONLY, reason: `Only a version of ${a.name} that is not active does this (${notActive.map((n) => parseRef(n.version).name).join(', ')}). The version that runs does not.` }); }
+    // a version that does not run does it. "The version that runs does not" can only be said when the running version
+    // was read without a place that could hide it.
+    else if (notActive.length && blind.length) { semantic = S.UNKNOWN; limits.push({ semantic: S.UNKNOWN, reason: `${blind.length} place(s) in the version that runs could not be followed, so it is not known whether that version does this.`, places: blind.slice(0, 8).map((u) => ({ kind: u.kind, file: u.file || undefined, line: u.line || undefined, detail: u.detail })) }, { semantic: S.DRAFT_ONLY, reason: `A version that is not active does this (${[...new Set(notActive.map((n) => parseRef(n.version).name))].join(', ')}).` }); }
+    else if (notActive.length) { semantic = S.DRAFT_ONLY; limits.push({ semantic: S.DRAFT_ONLY, reason: `Only a version of ${a.name} that is not active does this (${[...new Set(notActive.map((n) => parseRef(n.version).name))].join(', ')}). The version that runs does not.` }); }
     else if (indirect.length) semantic = S.INDIRECT;
     else if (a.flags.includes('restricted') || places.some((u) => u.kind === 'restricted_body' || u.kind === 'restricted')) { semantic = S.RESTRICTED; limits.push({ semantic: S.RESTRICTED, reason: places.find((u) => /^restricted/.test(u.kind))?.detail || 'The org does not show the body of this component.' }); }
     else if (!a.in_source) { semantic = a.flags.includes('managed') ? S.RESTRICTED : S.UNKNOWN; limits.push({ semantic, reason: 'The file of this component was not retrieved, so what it does is not known.' }); }
     else if (mentions.length) { semantic = S.UNKNOWN; limits.push({ semantic: S.UNKNOWN, reason: 'Only the name was found: in a text in quotes, or as plain text. Whether this file uses it is not known.', places: mentions.flatMap((l) => l.proofs).slice(0, 8).map((p) => ({ kind: 'name only', file: p.file, line: p.line, detail: p.detail })) }); }
     else if (blind.length) { semantic = S.UNKNOWN; limits.push({ semantic: S.UNKNOWN, reason: `${blind.length} place(s) in this file use a name that is only known when the code runs, or could not be read. A link can hide there.`, places: blind.slice(0, 8).map((u) => ({ kind: u.kind, file: u.file || undefined, line: u.line || undefined, detail: u.detail })) }); }
+    // "the file holds no link" can only be said when the reader of this type leaves nothing out without saying so
+    else if (!READ_IN_FULL.has(a.type)) { semantic = S.UNKNOWN; limits.push({ semantic: S.UNKNOWN, reason: `A file of the type ${a.type} is read in part only, so a link can be in the part that is not read. ${SUPPORT[a.type]?.[1] || 'This type is retrieved but its links are not read yet.'}` }); }
     else { semantic = S.NO_STATIC_EDGE; limits.push({ semantic: S.NO_STATIC_EDGE, reason: 'This file was read completely and holds no link to it. That is not proof that nothing uses it: other components and callers outside the org are separate questions.' }); }
     // a link that exists can still sit next to places the reader could not follow
     if (links.length && blind.length) limits.push({ semantic: S.UNKNOWN, reason: `${blind.length} more place(s) in this file could not be followed.`, places: blind.slice(0, 4).map((u) => ({ kind: u.kind, file: u.file || undefined, line: u.line || undefined })) });

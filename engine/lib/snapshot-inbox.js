@@ -3,10 +3,12 @@
 //
 // A change event is written down first. In the same commit the facts it touches
 // are marked dirty, so that an answer given one moment later already says
-// "this may be out of date". Reading the org again (snapshots.js) is the only
-// thing that clears a mark. An event never changes what the org said: a local
-// save marks the local track only, and a change of records says nothing about
-// metadata.
+// "this may be out of date". For a component a snapshot reads, reading the org
+// again (snapshots.js) is the only thing that clears a mark. For something no
+// snapshot reads (a persona, a type the configuration does not ask for) a person
+// closes the mark, by name (settleChange). An event never changes what the org
+// said: a local save marks the local track only, and a change of records says
+// nothing about metadata.
 //
 //   local_save        a file of the local source tree was saved
 //   deploy_accepted   a deployment job was accepted; its result is not known yet
@@ -121,6 +123,39 @@ export function recordChange(root, cfg, orgName, event) {
     }
     for (const ref of refs.length ? refs : [null]) s.run("INSERT INTO timeline (org_name, track, at, ref, kind, event_id, detail) VALUES (?, 'structural', ?, ?, ?, ?, ?)", orgName, clock, ref, event.kind, id, JSON.stringify({ status, source: event.source || null, ...(event.payload || {}) }));
     return { id, kind: event.kind, status, semantic, note: note || undefined, dirty: marks.map(({ ref, track, reason: r }) => ({ ref, track, reason: r })), binding: binding?.id || null, clock, seq };
+  });
+}
+
+/**
+ * A person says: this was looked at, and it is in order now. That closes the open marks of things no snapshot can
+ * read: a persona, or a component of a type the snapshot does not cover. A component the current snapshot does cover
+ * keeps its mark, whoever asks: for it only reading the org again counts.
+ * @param {{refs: string[], by: string, note?: string}} what by: who says so (a person; the engine never calls this on its own)
+ * @returns {{settled: string[], kept: {ref: string, reason: string}[]}}
+ */
+export function settleChange(root, cfg, orgName, { refs = [], by, note } = {}) {
+  getOrg(cfg, orgName);
+  if (!by || !String(by).trim()) fail('Only a person closes a mark by hand. Say who.', 'NEEDS_HUMAN');
+  const names = [...new Set(refs.map(String).filter((r) => /^[A-Za-z]+:.+/.test(r)))];
+  if (!names.length || names.length !== refs.length) fail('Name what was checked as Type:Name.', 'BAD_EVENT');
+  const s = snapDb(root);
+  const covered = new Set(Object.keys(headRow(root, orgName)?.coverage || {}));
+  return s.tx(() => {
+    const settled = [];
+    const kept = [];
+    const at = nowIso();
+    for (const ref of names) {
+      const type = parseRef(ref).type;
+      if (covered.has(type)) { kept.push({ ref, reason: `The snapshot reads ${type}. Only reading the org again clears this mark: orgtomo snapshot refresh ${orgName}` }); continue; }
+      const open = s.all("SELECT event_id FROM dirty_marks WHERE org_name = ? AND ref = ? AND track = 'live' AND cleared_at IS NULL", orgName, ref);
+      if (!open.length) { kept.push({ ref, reason: 'Nothing is marked on it.' }); continue; }
+      s.run("UPDATE dirty_marks SET cleared_at = ?, cleared_by = ? WHERE org_name = ? AND ref = ? AND track = 'live' AND cleared_at IS NULL", at, `person:${String(by).slice(0, 80)}`, orgName, ref);
+      // what was marked only because it depends on this goes with it, when nothing else of the same event is open
+      for (const { event_id: ev } of open) if (!s.get('SELECT 1 AS x FROM dirty_marks WHERE org_name = ? AND event_id = ? AND depth = 0 AND cleared_at IS NULL', orgName, ev)) s.run('UPDATE dirty_marks SET cleared_at = ?, cleared_by = ? WHERE org_name = ? AND event_id = ? AND cleared_at IS NULL', at, `person:${String(by).slice(0, 80)}`, orgName, ev);
+      s.run("INSERT INTO timeline (org_name, track, at, ref, kind, detail) VALUES (?, 'structural', ?, ?, 'checked_by_a_person', ?)", orgName, at, ref, JSON.stringify({ by: String(by).slice(0, 80), note: note ? String(note).slice(0, 300) : undefined }));
+      settled.push(ref);
+    }
+    return { settled, kept };
   });
 }
 

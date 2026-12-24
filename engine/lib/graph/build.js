@@ -15,7 +15,7 @@
 // The label of a link (semantic) says what was seen more exactly: see semantics.js.
 import path from 'node:path';
 import { parseRef, folderOfRef } from '../metadata.js';
-import { parseXml } from '../xml.js';
+import { parseXml, xmlComplete } from '../xml.js';
 import { PLUGIN_ROOT, rel } from '../paths.js';
 import { exists, readText, readJson, nowIso, globToRegex } from '../util.js';
 import { makeContext, forComponent } from './resolve.js';
@@ -164,7 +164,9 @@ export function buildGraph(root, cfg, orgName, { sourceDir, comps, file, live = 
         if (status) node.facts.status = status;
       } else if (c.type === 'Flow') {
         const f = c.files.find((n) => n.endsWith('.flow-meta.xml'));
-        const fileTree = parseXml(f ? readText(path.join(sourceDir, f)) : '<Flow/>');
+        const flowText = f ? readText(path.join(sourceDir, f)) : '<Flow/>';
+        if (f && !xmlComplete(flowText)) throw new Error('the file ends before its root element is closed');
+        const fileTree = parseXml(flowText);
         const known = live?.flows?.get(c.name);
         if (!known) {
           // the local source tree, or a flow the org did not list: one body, and nothing is claimed about which version it is.
@@ -253,10 +255,12 @@ export function buildGraph(root, cfg, orgName, { sourceDir, comps, file, live = 
     const before = (r.facts.events || []).some((ev) => /^before (insert|update)$/.test(ev));
     if (!before) continue;
     for (const h of r.handoffs || []) {
-      const scope = `.${h.method}`.toLowerCase();
+      // only the method of that class itself (not a method of the same name in an inner class), and only the
+      // parameter that got the records: another parameter of the same method is another record
+      const scope = `${h.cls}.${h.method}`.toLowerCase();
       for (const e of edges.values()) {
         if (e.src !== `ApexClass:${h.cls}` || e.kind !== 'writes') continue;
-        for (const p of e.proofs) if (p.param !== undefined && String(p.scope || '').toLowerCase().endsWith(scope) && p.semantic === S.ASSIGNS) { p.semantic = S.MAY_WRITE; p.detail = `set on the records the before trigger ${parseRef(ref).name} is saving (handed in at line ${h.line})`; }
+        for (const p of e.proofs) if (p.param !== undefined && h.positions.includes(p.param) && String(p.scope || '').toLowerCase() === scope && p.semantic === S.ASSIGNS) { p.semantic = S.MAY_WRITE; p.detail = `set on the records the before trigger ${parseRef(ref).name} is saving (handed in at line ${h.line})`; }
       }
     }
   }
