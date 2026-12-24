@@ -239,8 +239,10 @@ function readFlowIdentity(root, cfg, o, { markerOnly = false } = {}) {
     if (!r.ApiName) continue;
     const a = r.ActiveVersionId ? versions.get(id15(r.ActiveVersionId)) : null;
     const l = r.LatestVersionId ? versions.get(id15(r.LatestVersionId)) : null;
-    flows.set(r.NamespacePrefix ? `${r.NamespacePrefix}__${r.ApiName}` : r.ApiName, {
-      api_name: r.ApiName, namespace: r.NamespacePrefix || null,
+    // the name as the metadata files spell it: a flow of a package has its namespace in front
+    const full = r.NamespacePrefix ? `${r.NamespacePrefix}__${r.ApiName}` : String(r.ApiName);
+    flows.set(full, {
+      api_name: full, namespace: r.NamespacePrefix || null,
       active_version_id: r.ActiveVersionId || null, active_version_number: a ? Number(a.VersionNumber) : null, active_status: a?.Status || (r.ActiveVersionId ? 'Active' : null), active_modified_at: a?.LastModifiedDate || null,
       latest_version_id: r.LatestVersionId || null, latest_version_number: l ? Number(l.VersionNumber) : null, latest_status: l?.Status || null, latest_modified_at: l?.LastModifiedDate || null,
     });
@@ -327,12 +329,16 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
   const namespaces = uniq([described.ok ? String(described.result?.organizationNamespace || '') : '', ...[...listing.values()].flatMap((l) => l.items.map((i) => i.namespace || ''))].filter(Boolean)).sort();
 
   // ---- how much has to be read again
-  const before = head ? componentsOf(root, head.id) : new Map();
-  const prevNs = head ? head.namespaces || [] : [];
+  // A snapshot of another org (the name was pointed at a new org and a human confirmed it) is history, not a base:
+  // nothing of it is compared with this org and nothing of it is carried over.
+  const sameOrg = Boolean(head) && id15(head.org_id) === id15(binding.org_id);
+  const before = sameOrg ? componentsOf(root, head.id) : new Map();
+  const prevNs = sameOrg ? head.namespaces || [] : [];
   let mode = 'incremental';
   let modeReason = null;
   let modeSemantic;
   if (!head) { mode = 'full'; modeReason = 'the first snapshot of this org'; }
+  else if (!sameOrg) { mode = 'full'; modeReason = `"${orgName}" now means another org (${binding.org_id}) than the snapshot before (${head.org_id}): this is its first snapshot`; }
   else if (full) { mode = 'full'; modeReason = 'asked for'; }
   else if (head.parser_rev !== PARSER_REV) { mode = 'full'; modeReason = 'the readers changed since the last snapshot'; }
   else if ((head.api_version || null) !== (api || null)) { mode = 'full'; modeReason = `the API version changed from ${head.api_version} to ${api}`; }
@@ -397,7 +403,8 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
       if (!set.flow_bodies) return null;
       const m = readFlowBody(root, cfg, o, versionId);
       if (!m) return null;
-      const f = path.join(versionDir, `${name}@${number ?? id15(versionId)}.json`);
+      // the name comes from the org: only letters, digits and underscores go into a file name
+      const f = path.join(versionDir, `${String(name).replace(/[^A-Za-z0-9_]/g, '_')}@${String(number ?? id15(versionId)).replace(/[^A-Za-z0-9]/g, '')}.json`);
       writeJson(f, m);
       return { tree: flowTreeFromMetadata(m), file: rel(root, f), digest: sha256(JSON.stringify(m)) };
     };
@@ -457,7 +464,7 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
     compRows.push({ ref, type: it.type, namespace: it.namespace, full_name: it.name, org_component_id: it.id, version_id: null, digest: null, active: null, state: st.fetch?.status === 'denied' ? 'restricted' : 'unknown', modified_at: it.modified, detail: { reason: why } });
   }
   for (const [ref, c] of present) { const p = before.get(ref); if (!p || p.state !== 'present') changes.added.push(ref); else if (p.digest !== c.sha256) changes.changed.push(ref); }
-  const beforeFlows = head ? new Map(snapDb(root).all('SELECT * FROM flow_versions WHERE snapshot_id = ?', head.id).map((r) => [r.api_name, r])) : new Map();
+  const beforeFlows = sameOrg ? new Map(snapDb(root).all('SELECT * FROM flow_versions WHERE snapshot_id = ?', head.id).map((r) => [r.api_name, r])) : new Map();
   for (const row of flowRows) {
     const p = beforeFlows.get(row.api_name);
     if (p && (p.active_version_id || null) !== (row.active_version_id || null)) changes.flows.push({ flow: row.api_name, from: p.active_version_number, from_id: p.active_version_id, to: row.active_version_number, to_id: row.active_version_id, semantic: p.active_version_number !== null && p.active_version_id ? revokeLabel(p.active_version_number) : S.REVOKE, body_known: !row.active_version_id || row.active_body !== 'unknown' });
@@ -490,7 +497,7 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
   if (graph.skipped) fail(graph.skipped, 'NODE_TOO_OLD');
   for (const r of invRows) { r.parsed = graph.parsed?.[r.type] || 0; if (graph.not_read?.[r.type]) { r.failed += graph.not_read[r.type]; r.reason = [r.reason, `${graph.not_read[r.type]} file(s) could not be read.`].filter(Boolean).join(' '); if (r.status === 'complete') r.status = 'partial'; } }
   // a reference that pointed at nothing before and points at a component now
-  if (head?.graph_file && exists(path.join(root, head.graph_file))) changes.relinked = relinked(path.join(root, head.graph_file), graphFile);
+  if (sameOrg && head.graph_file && exists(path.join(root, head.graph_file))) changes.relinked = relinked(path.join(root, head.graph_file), graphFile);
 
   // ---- E: did the org move while it was read?
   const identityEnd = identityStart.ok ? readFlowIdentity(root, cfg, o, { markerOnly: true }) : identityStart;
@@ -548,6 +555,41 @@ function relinked(olderFile, newerFile) {
 }
 
 /**
+ * Check a staged generation before it may become the head: what the store says it holds must be what is on disk.
+ * @returns {string[]} what is wrong; empty when the generation is sound
+ */
+export function verifyStaged(root, orgName, staged) {
+  const snap = getSnapshot(root, staged.snapshot.id);
+  const problems = [];
+  if (!snap) return ['the snapshot is not in the store'];
+  if (!snap.ended_at || snap.ended_at < snap.started_at) problems.push('the read has no end time, or it ends before it starts');
+  const source = mirrorSource(root, orgName, snap.id);
+  const rows = snapDb(root).all("SELECT ref, digest, detail FROM snapshot_components WHERE snapshot_id = ? AND state = 'present'", snap.id);
+  for (const r of rows) {
+    const files = JSON.parse(r.detail || '{}').files || [];
+    if (!r.digest) problems.push(`${r.ref} has no digest`);
+    else if (!files.length || !files.every((f) => exists(path.join(source, f)))) problems.push(`the files of ${r.ref} are not in the mirror`);
+    if (problems.length >= 8) break;
+  }
+  const counted = Number(snapDb(root).get('SELECT COALESCE(SUM(retrieved), 0) AS n FROM snapshot_inventory WHERE snapshot_id = ?', snap.id).n);
+  if (counted !== rows.length) problems.push(`the inventory counts ${counted} retrieved component(s), the component list holds ${rows.length}`);
+  const file = snap.graph_file ? path.join(root, snap.graph_file) : null;
+  if (!file || !exists(file)) problems.push('the graph of this generation is missing');
+  else {
+    const { DatabaseSync } = loadSqlite();
+    let db;
+    try {
+      db = new DatabaseSync(file, { readOnly: true });
+      const meta = db.prepare("SELECT value FROM meta WHERE key = 'snapshot'").get();
+      if (JSON.parse(meta?.value || 'null')?.id !== snap.id) problems.push('the graph file belongs to another generation');
+      const nodes = db.prepare('SELECT COUNT(*) AS n FROM nodes WHERE in_source = 1').get().n;
+      if (rows.length && !nodes) problems.push('the graph holds no component although the mirror does');
+    } catch (e) { problems.push(`the graph of this generation cannot be read: ${e.message}`); } finally { try { db?.close(); } catch { /* not opened */ } }
+  }
+  return problems;
+}
+
+/**
  * Publish a staged generation: the new head and its checkpoint in one commit.
  * Refused, with nothing changed, when a newer generation is already the head, when another writer published in the
  * meantime, when the lease is no longer held, or when the org name now means another org.
@@ -565,6 +607,14 @@ export function publishSnapshot(root, cfg, orgName, staged, { lease } = {}) {
   let refused = null;
   let revoked = [];
   const expired = [];
+  // a generation that is not what the store says it is never becomes the head
+  const staleStatus = s.get('SELECT status FROM snapshots WHERE id = ?', snap.id)?.status;
+  const problems = staleStatus === 'staged' ? verifyStaged(root, orgName, staged) : [];
+  if (problems.length) {
+    s.tx(() => s.run("UPDATE snapshots SET status = 'failed', reason = ? WHERE id = ? AND status = 'staged'", `not published: ${problems.join('; ')}`.slice(0, 400), snap.id));
+    fs.rmSync(snapshotDir(root, orgName, snap.id), { recursive: true, force: true });
+    return { status: 'failed', reason: 'The new snapshot did not pass its own checks, so it was not published. The snapshot before stays current.', problems, snapshot: view(root, getSnapshot(root, snap.id)), head: currentSnapshot(root, orgName) };
+  }
   s.tx(() => {
     if (lease) assertCurrent(root, lease, `the snapshot of "${orgName}"`);
     const cur = s.get('SELECT status FROM snapshots WHERE id = ?', snap.id);
@@ -603,7 +653,12 @@ export function publishSnapshot(root, cfg, orgName, staged, { lease } = {}) {
     // retention: the head, its parent and the newest ones stay; older generations keep their row and lose their files
     const keep = snapshotSettings(cfg).keep;
     const old = s.all("SELECT id FROM snapshots WHERE org_name = ? AND status = 'superseded' ORDER BY seq DESC", orgName).map((r) => r.id).slice(Math.max(1, keep - 1));
-    for (const id of old) { s.run("UPDATE snapshots SET status = 'expired', graph_file = NULL WHERE id = ?", id); expired.push(id); }
+    for (const id of old) {
+      s.run("UPDATE snapshots SET status = 'expired', graph_file = NULL WHERE id = ?", id);
+      // what it held in detail goes with its files; tombstones are carried by every later generation, so nothing is forgotten
+      for (const table of ['snapshot_components', 'snapshot_inventory', 'flow_versions']) s.run(`DELETE FROM ${table} WHERE snapshot_id = ?`, id);
+      expired.push(id);
+    }
   });
   if (refused) return discard(refused[0], refused[1]);
   for (const id of expired) fs.rmSync(snapshotDir(root, orgName, id), { recursive: true, force: true });
@@ -614,6 +669,7 @@ export function publishSnapshot(root, cfg, orgName, staged, { lease } = {}) {
  * Read the org into a new snapshot and publish it.
  * The answer always says how it ended:
  *   published   the new snapshot is current
+ *   failed      the new snapshot did not pass its own checks (see problems); the old snapshot stays current
  *   hold        nothing was read: the org name means another org now, production is not connected, or the org did not answer
  *   busy        another refresh of this org is running
  *   unstable    the org kept changing while it was read; the old snapshot stays current

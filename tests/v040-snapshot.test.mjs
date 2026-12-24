@@ -257,6 +257,15 @@ test('publish: a late build and a second writer cannot move the head backwards',
     release(root, theirs);
     assert.equal(SN.refreshSnapshot(root, cfg, 'dev').status, 'published', 'the next refresh clears the builds that were left behind');
     assert.ok(!SN.listSnapshots(root, 'dev').some((s) => s.status === 'staged'));
+    // a build whose files are not what the store says they are is not published either
+    const current = SN.currentSnapshot(root, 'dev').id;
+    const broken = SN.stageSnapshot(root, cfg, 'dev');
+    fs.rmSync(path.join(root, broken.snapshot.graph_file));
+    fs.rmSync(path.join(root, '.orgtomo/snapshots/dev', broken.snapshot.id, 'mirror/force-app/main/default/classes/RateEngine.cls'));
+    const bad = SN.publishSnapshot(root, cfg, 'dev', broken);
+    assert.equal(bad.status, 'failed');
+    assert.deepEqual(bad.problems, ['the files of ApexClass:RateEngine are not in the mirror', 'the graph of this generation is missing']);
+    assert.equal(SN.currentSnapshot(root, 'dev').id, current);
   } finally { cleanup(ws); }
 });
 
@@ -623,9 +632,16 @@ test('version: an org name that now answers as another org holds the refresh unt
     assert.deepEqual([refused.status, refused.semantic], ['discarded', S.HOLD_IDENTITY]);
     // a human confirms: the next refresh reads the new org as a new binding
     O.verifyOrg(root, cfg, 'dev', { accept: true });
-    const next = refresh(ws).snapshot;
+    fs.rmSync(path.join(ws.orgDirs['t-dev'], 'classes/RateEngine.cls'));
+    fs.rmSync(path.join(ws.orgDirs['t-dev'], 'classes/RateEngine.cls-meta.xml'));
+    const r = refresh(ws);
+    const next = r.snapshot;
     assert.equal(next.org_id, '00D000000000888AAA');
     assert.notEqual(next.binding, first.binding);
+    // the snapshot of the org as it was is history: the new org is not compared with it
+    assert.equal(r.mode.mode, 'full');
+    assert.match(r.mode.reason, /now means another org/);
+    assert.deepEqual([r.changes.deleted, r.changes.renamed, r.changes.flows], [[], [], []], 'a class the old org had and the new org does not have was not "deleted": these are two orgs');
   } finally { cleanup(ws); }
 });
 

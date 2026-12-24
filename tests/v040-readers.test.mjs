@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { makeWorkspace, cleanup, HERE } from './helpers.mjs';
-import { FREIGHT, writeTree, lineIn } from './fixtures/graph-cases/freight.mjs';
+import { FREIGHT, writeTree, lineIn, flow, customObject } from './fixtures/graph-cases/freight.mjs';
 import * as B from '../engine/lib/brain.js';
 import * as G from '../engine/lib/graph/query.js';
 import { explain, consumers, trace, sameName } from '../engine/lib/graph/explain.js';
@@ -592,6 +592,18 @@ test('limit: a component loaded by a name built at run time is unknown', () => {
 // ------------------------------------------------------------------ one situation per test: order and access
 
 test('order: two flows with the same trigger order value run in the order of their API names', () => {
+  // two flows called B and A on one object, both with trigger order 5; the file of B is written first
+  const ws = makeWorkspace();
+  try {
+    const one = (name) => Object.values(flow(name, '    <processType>AutoLaunchedFlow</processType>\n    <start>\n        <object>Parcel__c</object>\n        <recordTriggerType>Create</recordTriggerType>\n        <triggerType>RecordBeforeSave</triggerType>\n    </start>\n    <status>Active</status>\n    <triggerOrder>5</triggerOrder>'))[0];
+    writeTree(path.join(ws.root, SRC), { ...customObject('Parcel__c'), 'flows/B.flow-meta.xml': one('B'), 'flows/A.flow-meta.xml': one('A') });
+    B.buildBrain(ws.root, ws.cfg, 'dev');
+    const first = G.runsOn(ws.root, 'dev', 'Parcel__c', 'insert').steps.find((s) => s.step === '3');
+    assert.deepEqual(first.items.map((i) => i.name), ['A', 'B']);
+    assert.equal(first.ties[0].label, 'A_FIRST');
+    assert.deepEqual([first.ties[0].semantic, first.ties[0].first, first.ordered], [S.NAME_ORDER, 'A', true]);
+  } finally { cleanup(ws); }
+  // the same in the invented org, between other flows
   const step = G.runsOn(org().root, 'dev', 'Shipment__c', 'insert').steps.find((s) => s.step === '3');
   const names = step.items.map((i) => i.name);
   assert.ok(names.indexOf('A_Shipment_Order') < names.indexOf('B_Shipment_Order'), 'A before B, although the file of B is read first');
