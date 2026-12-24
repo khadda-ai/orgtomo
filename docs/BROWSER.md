@@ -180,7 +180,7 @@ A driver never decides any of this. It reports an address and a user id; the eng
 
 A session can end in the middle of a journey. Then the run is **paused**: its job goes to `awaiting_login` (`orgtomo jobs list --state awaiting_login`), the browser is closed and the lease is given back. Other jobs, on other orgs or as other users, go on.
 
-`orgtomo journey resume <run id>` opens a new session with a fresh one-time link. Before anything else the engine checks that the browser is signed in to the right org as the right user. A session that comes back in another org or as another user does not resume; the run stays paused. A resumed run starts again after the last step that changed the org; that step is never repeated.
+`orgtomo journey resume <run id>` opens a new session with a fresh one-time link. Before anything else the engine checks that the browser is signed in to the right org as the right user. If the browser is then signed in to a different org, or as a different user, the run does not resume; it stays paused. A resumed run starts again after the last step that changed the org; that step is never repeated.
 
 When the org asks for a **second sign-in step**, or a fresh link does not sign the browser in, only a person can go on:
 
@@ -209,6 +209,10 @@ The filter runs first. Whatever a driver reports is filtered before the engine c
 **Raw browser output** (screenshots, traces, network recordings, video) is off. `safety.yaml` can switch each kind on (`browser.artifacts`). It then stays in `.orgtomo/browser-raw/<run id>/` on your machine. It is never part of a receipt or an export. A trace and a network recording hold cookies and session addresses: treat that folder like a password file.
 
 `orgtomo journey export <run id>` writes the safe summary of a run to the ticket folder. With `--trace <file>` a raw list of browser events is reduced to its safe summary first. With `--image <file>` a picture is named by its digest, and only when a person approved exactly that file: `orgtomo human browser-approve-image <sha256>`.
+
+## When the browser itself fails
+
+A browser that cannot be started, or that fails in the middle of a step, ends the run as a hold (`DRIVER_ERROR`, or `LOGIN_FAILED` when the login link could not be opened). The run and its job are closed and the leases are given back. The error text of a browser can quote an address; it is kept without query strings, and the text of a failed login is not kept at all.
 
 ## Repairing a locator
 
