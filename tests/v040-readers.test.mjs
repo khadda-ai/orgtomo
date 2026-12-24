@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { makeWorkspace, cleanup, HERE } from './helpers.mjs';
-import { FREIGHT, writeTree, lineIn, apex, flow, field, customObject } from './fixtures/graph-cases/freight.mjs';
+import { FREIGHT, writeTree, lineIn } from './fixtures/graph-cases/freight.mjs';
 import * as B from '../engine/lib/brain.js';
 import * as G from '../engine/lib/graph/query.js';
 import { explain, consumers, trace, sameName } from '../engine/lib/graph/explain.js';

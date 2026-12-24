@@ -103,6 +103,15 @@ export function validateConfig(cfg) {
   }
   if (Number(p.loop?.max) > LOOP_HARD_CAP) warnings.push(`pipeline.yaml: loop.max ${p.loop.max} is above the hard cap; ${LOOP_HARD_CAP} is used.`);
   if (!['low', 'medium', 'high'].includes(p.autonomy)) errors.push('pipeline.yaml: autonomy must be low, medium or high.');
+  // the org map and its snapshots
+  const br0 = p.brain || {};
+  for (const k of ['flow_versions', 'dependency_witness', 'witness']) if (br0[k] !== undefined && typeof br0[k] !== 'boolean') errors.push(`pipeline.yaml: brain.${k} must be true or false.`);
+  if (br0.exclude_folders !== undefined && (!Array.isArray(br0.exclude_folders) || br0.exclude_folders.some((f) => typeof f !== 'string' || !f.trim()))) errors.push('pipeline.yaml: brain.exclude_folders must be a list of folder names or patterns.');
+  const sn = br0.snapshots || {};
+  if (sn.keep !== undefined && !(Number.isInteger(sn.keep) && sn.keep >= 2)) errors.push('pipeline.yaml: brain.snapshots.keep must be a whole number, 2 or more (the current snapshot and the one before it are always kept).');
+  if (sn.race_retries !== undefined && !(Number.isInteger(sn.race_retries) && sn.race_retries >= 0 && sn.race_retries <= 5)) errors.push('pipeline.yaml: brain.snapshots.race_retries must be a whole number from 0 to 5.');
+  if (sn.backoff_minutes !== undefined && !(Number(sn.backoff_minutes) >= 1)) errors.push('pipeline.yaml: brain.snapshots.backoff_minutes must be 1 or more.');
+  if (br0.dependency_witness === true && (br0.flow_versions === false || (br0.flow_versions === undefined && br0.witness === false))) warnings.push('pipeline.yaml: brain.dependency_witness is on, but asking the org is switched off (brain.flow_versions or brain.witness is false). No dependency query will be sent.');
 
   const s = cfg.safety;
   if (!['blocked', 'allowlist_only'].includes(s.email_mode)) errors.push('safety.yaml: email_mode must be blocked or allowlist_only.');

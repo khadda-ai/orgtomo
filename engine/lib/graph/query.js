@@ -23,7 +23,7 @@ const CONF_RANK = { confirmed: 0, proven: 1, inferred: 2 };
 /** Links that carry a dependency further: if A calls B and B changes, A is touched too. */
 const CARRY = new Set(['calls', 'enqueues', 'extends', 'implements', 'uses', 'includes']);
 const BLIND = {
-  CustomField: ['Reports, dashboards and e-mail templates are not mapped, so a field can be used there without a link here.', 'Integrations and API clients read and write fields without any trace in metadata.'],
+  CustomField: ['Reports, dashboards and e-mail templates are read only when they are retrieved (they are not in the default list of types), so a field can be used there without a link here.', 'Integrations and API clients read and write fields without any trace in metadata.'],
   CustomObject: ['Integrations and API clients use objects without any trace in metadata.'],
   ApexClass: ['A class created by name at run time (Type.forName) or called from a managed package leaves no link.'],
   Flow: ['A flow started from a button URL, an external system or a managed package leaves no link.'],

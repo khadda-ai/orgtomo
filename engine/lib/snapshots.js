@@ -43,7 +43,7 @@ import { loadSqlite } from './sqlite.js';
 import { S, activeLabel, revokeLabel } from './graph/semantics.js';
 import { snapDb, snapshotsAvailable, headRow, getSnapshot, listSnapshotRows, snapRow, snapshotDir, snapshotDirRel, mirrorDir, mirrorSource, openDirtyMarks } from './snapshot-store.js';
 import { recordChange, recordObservation, observeTestRun, timeline, listChanges, dirtyNow, observationsOf, CHANGE_KINDS } from './snapshot-inbox.js';
-import { exists, readText, readJson, writeJson, writeText, sha256, nowIso, now, fail, OrgtomoError, uniq, SOURCE_IGNORE, listFiles } from './util.js';
+import { exists, readText, readJson, writeJson, sha256, nowIso, now, fail, OrgtomoError, uniq, SOURCE_IGNORE, listFiles } from './util.js';
 
 export { recordChange, recordObservation, observeTestRun, timeline, listChanges, dirtyNow, observationsOf, CHANGE_KINDS };
 
@@ -219,11 +219,14 @@ function ask(root, cfg, o, soql, { tooling = false } = {}) {
   return { ok: true, rows, truncated: r.result?.done === false || total > rows.length };
 }
 
-/** Which version of each flow is active and which is the latest: one query for the definitions, one per chunk for the versions. */
-function readFlowIdentity(root, cfg, o) {
+/**
+ * Which version of each flow is active and which is the latest: one query for the definitions, one per chunk for the versions.
+ * @param {{markerOnly?: boolean}} opts markerOnly: only the ids are wanted (to see whether they moved), so the versions are not asked for
+ */
+function readFlowIdentity(root, cfg, o, { markerOnly = false } = {}) {
   const defs = ask(root, cfg, o, 'SELECT ApiName, ActiveVersionId, LatestVersionId, NamespacePrefix FROM FlowDefinitionView');
   if (!defs.ok) return { ok: false, reason: defs.message, kind: defs.kind };
-  const ids = uniq(defs.rows.flatMap((r) => [r.ActiveVersionId, r.LatestVersionId]).filter(Boolean));
+  const ids = markerOnly ? [] : uniq(defs.rows.flatMap((r) => [r.ActiveVersionId, r.LatestVersionId]).filter(Boolean));
   const versions = new Map();
   let partial = defs.truncated;
   for (let i = 0; i < ids.length; i += 100) {
@@ -490,7 +493,7 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
   if (head?.graph_file && exists(path.join(root, head.graph_file))) changes.relinked = relinked(path.join(root, head.graph_file), graphFile);
 
   // ---- E: did the org move while it was read?
-  const identityEnd = identityStart.ok ? readFlowIdentity(root, cfg, o) : identityStart;
+  const identityEnd = identityStart.ok ? readFlowIdentity(root, cfg, o, { markerOnly: true }) : identityStart;
   const raced = Boolean(identityStart.ok && (!identityEnd.ok || identityEnd.marker !== identityStart.marker));
   const endedAt = nowIso();
   const treeDigest = sha256(JSON.stringify(compRows.filter((r) => r.state === 'present').map((r) => [r.ref, r.digest]).sort()));
@@ -671,6 +674,37 @@ function backoff(root, cfg, orgName) {
 const lastScan = (root, orgName) => { const r = snapshotsAvailable(root) ? snapDb(root).get('SELECT * FROM scans WHERE org_name = ? ORDER BY id DESC LIMIT 1', orgName) : null; return r ? { at: r.at, kind: r.kind, ok: r.ok === 1, found: r.found ?? undefined, error: r.error || undefined, code: r.code || undefined, next_after: r.next_after || undefined } : null; };
 
 /**
+ * Compare the local source tree with the local map: which files were saved since the map was built?
+ * Each one goes into the inbox as a local_save event (once per saved content) and is marked on the local track.
+ * A mark is cleared when the local map was built again from the saved file. Nothing here asks the org, and nothing
+ * here touches what the org said.
+ * @returns {{changed: string[], cleared: string[]}}
+ */
+export function scanLocal(root, cfg, orgName) {
+  getOrg(cfg, orgName);
+  const index = readJson(path.join(layout(root).orgVault(orgName), '_index.json'), null);
+  if (!index) return { changed: [], cleared: [], note: `No local map of "${orgName}" to compare with.` };
+  const dir = path.join(root, index.source);
+  const here = exists(dir) ? scanSource(root, dir) : new Map();
+  const changed = [];
+  for (const [ref, c] of Object.entries(index.components)) { const now2 = here.get(ref); if (!now2 || now2.sha256 !== c.sha256) changed.push([ref, now2?.sha256 || 'gone']); }
+  for (const [ref, c] of here) if (!index.components[ref]) changed.push([ref, c.sha256]);
+  for (const [ref, digest] of changed) recordChange(root, cfg, orgName, { id: `local-${sha256(`${orgName}|${ref}|${digest}`).slice(0, 20)}`, kind: 'local_save', refs: [ref], source: 'local scan' });
+  // the local map was built again from the saved file: that mark is answered
+  const still = new Set(changed.map(([ref]) => ref));
+  const s = snapDb(root);
+  const cleared = [];
+  s.tx(() => {
+    for (const m of s.all("SELECT ref, event_id FROM dirty_marks WHERE org_name = ? AND track = 'local' AND cleared_at IS NULL", orgName)) {
+      if (still.has(m.ref)) continue;
+      s.run("UPDATE dirty_marks SET cleared_at = ?, cleared_by = 'the local map was built again' WHERE org_name = ? AND ref = ? AND track = 'local' AND event_id = ?", nowIso(), orgName, m.ref, m.event_id);
+      cleared.push(m.ref);
+    }
+  });
+  return { changed: changed.map(([ref]) => ref).sort(), cleared: uniq(cleared).sort() };
+}
+
+/**
  * A cheap look at the org between snapshots: did a flow get another active version, did a listing change?
  * What differs is written to the inbox (and marked dirty at once). A look that fails marks nothing, clears nothing and
  * moves no "verified" time: it only records that it failed, and when the org may be asked again.
@@ -679,8 +713,10 @@ const lastScan = (root, orgName) => { const r = snapshotsAvailable(root) ? snapD
 export function pollChanges(root, cfg, orgName) {
   const o = getOrg(cfg, orgName);
   const s = snapDb(root);
+  // the local side first: it needs no org, and it must not wait for one
+  const local = scanLocal(root, cfg, orgName);
   const head = headRow(root, orgName);
-  if (!head) return { ok: false, reason: `No snapshot of "${orgName}" to compare with. Take one: orgtomo snapshot refresh ${orgName}` };
+  if (!head) return { ok: false, local_saves: local.changed, reason: `No snapshot of "${orgName}" to compare with. Take one: orgtomo snapshot refresh ${orgName}` };
   const prev = lastScan(root, orgName);
   if (prev && !prev.ok && prev.next_after && prev.next_after > nowIso()) return { ok: false, skipped: true, semantic: S.STALE, reason: `The org refused the last look (${prev.code || 'error'}). It is not asked again before ${prev.next_after}.`, next_after: prev.next_after, verified_at: head.verified_at };
   const failed = (message, code, quota) => {
@@ -692,7 +728,7 @@ export function pollChanges(root, cfg, orgName) {
   let identity = null;
   try {
     if (snapshotSettings(cfg).discovery) {
-      identity = readFlowIdentity(root, cfg, o);
+      identity = readFlowIdentity(root, cfg, o, { markerOnly: true });
       if (!identity.ok) return failed(identity.reason, identity.kind === 'quota' ? 'REQUEST_LIMIT_EXCEEDED' : 'SF_ERROR', identity.kind === 'quota');
     }
   } catch (e) { if (e instanceof OrgtomoError) return { ok: false, semantic: e.code === 'ORG_CHANGED' ? S.HOLD_IDENTITY : S.STALE, reason: e.message, code: e.code, verified_at: head.verified_at }; throw e; }
@@ -716,7 +752,7 @@ export function pollChanges(root, cfg, orgName) {
   const refs = uniq(changed);
   s.tx(() => s.run("INSERT INTO scans (org_name, kind, at, ok, found, covers) VALUES (?, 'poll', ?, 1, ?, ?)", orgName, nowIso(), refs.length, JSON.stringify(covers)));
   const event = refs.length ? recordChange(root, cfg, orgName, { kind: 'poll', refs, source: 'poll', payload: { found: refs.length } }) : null;
-  return { ok: true, changed: refs, event: event?.id, covers, note: refs.length ? `Marked as possibly out of date. Read the org again: orgtomo snapshot refresh ${orgName}` : 'Nothing differs from the current snapshot in what was looked at.' };
+  return { ok: true, changed: refs, local_saves: local.changed, event: event?.id, covers, note: refs.length ? `Marked as possibly out of date. Read the org again: orgtomo snapshot refresh ${orgName}` : 'Nothing differs from the current snapshot in what was looked at.' };
 }
 
 /**
