@@ -30,7 +30,7 @@ import * as M from '../engine/lib/migrate.js';
 import * as U from '../engine/lib/usage.js';
 import * as R from '../engine/lib/retention.js';
 import * as X from '../engine/lib/export.js';
-import { budgetStatus, allow, extend, agentModel, MANDATORY } from '../engine/lib/budget.js';
+import { budgetStatus, allow, agentModel, MANDATORY } from '../engine/lib/budget.js';
 import { budgetSettings, budgetProblems, retentionProblems } from '../engine/lib/evals/settings.js';
 import { runBenchmark, releaseRule, playOnce, compare, wrongTargets, writeResult, loadRoutes, SITUATIONS, RUNS } from '../engine/lib/evals/journeys.js';
 import { leaksIn, scanFolder } from '../engine/lib/evals/leaks.js';
@@ -45,7 +45,7 @@ import { intend, settle, reconcile, markInterrupted, listEffects } from '../engi
 import { acquire, release, startJob, getJob, reconcileJobs, acquireOrgWriter, releaseOrgWriter } from '../engine/lib/leases.js';
 import { loadConfig, validateConfig, requireConfig } from '../engine/lib/config.js';
 import { readLayout, openStore, closeStore, hasStore } from '../engine/lib/store.js';
-import { projectOf, listProjects, registerProject } from '../engine/lib/scope.js';
+import { projectOf, listProjects } from '../engine/lib/scope.js';
 import { runSf, authHome } from '../engine/lib/sfcli.js';
 import { renderAgent } from '../engine/lib/sync.js';
 import { listDecisions } from '../engine/lib/decisions.js';
