@@ -310,6 +310,24 @@ export function freshness(root, key) {
 }
 
 /**
+ * Was a receipt taken from the build that is in its org now? In the build org: after the current build went in.
+ * In a target org: after the last deploy a human confirmed there. What was seen before says nothing about now.
+ * @returns {(receipt: {org: string, at: string}) => boolean}
+ */
+export function receiptFreshness(root, key) {
+  const build = currentArtifact(root, key);
+  const t = readTicket(root, key);
+  return (e) => {
+    const at = String(e?.at || '');
+    const since = t?.fresh_after?.[e?.org];
+    if (since && at <= since) return false;
+    if (build && e?.org === build.org) return at > String(build.at || '');
+    const handed = deployedAt(t, e?.org);
+    return !handed || at > handed;
+  };
+}
+
+/**
  * Where the acceptance criteria of a ticket stand, from current claims only.
  * @returns {{id: string, outcome: 'PASS'|'FAIL'|'HOLD'|'NONE', claims: string[], revoked: string[]}[]}
  */

@@ -100,6 +100,12 @@ export function importTicket(root, cfg, key, data, { actor } = {}) {
 
 // ------------------------------------------------------------------ next
 
+/** Has the ticket used every repair, in a stage where a resume would mean another build? Then a resume with a direction is refused. */
+export function repairSpent(root, cfg, t) {
+  const meter = repairStatus(root, cfg, t);
+  return meter.used >= meter.cap && ['plan', 'build', 'test', 'review', 'handoff'].includes(t.stage);
+}
+
 /**
  * What should happen now. The Lead follows this literally.
  * @returns {object} instruction
@@ -114,6 +120,8 @@ export function next(root, cfg, key) {
     return { ...base, awaiting: 'blocked', do: [{ who: 'human', action: `/orgtomo:resume ${key} <what you fixed>` }], say: `Blocked: ${t.await?.reason || 'no reason recorded'} Nothing runs until the human resumes the ticket. Tell the human exactly this reason and stop. Do not retry and do not work around it.` };
   }
   if (t.status === 'escalated') {
+    // Name only an action the engine will accept. After the last repair a resume with a direction is refused.
+    if (repairSpent(root, cfg, t)) return { ...base, do: [{ who: 'human', action: `Take the ticket over yourself. Only if the requirement changed: /orgtomo:do new-line ${key} <what changed>` }], say: `Stopped: the ticket has used its ${repairCap(cfg)} repair(s). The team does not build again by itself. Read ${dirRel}/escalation.md to the human in full. Do not continue on your own.` };
     return { ...base, do: [{ who: 'human', action: `/orgtomo:resume ${key} <what to do differently>` }], say: `Stopped after ${t.loops} loop(s). Read ${dirRel}/escalation.md to the human in full. Do not continue on your own.` };
   }
   if (t.status === 'awaiting_human') {
@@ -375,6 +383,8 @@ function finishStage(root, cfg, t, def) {
         save(root, t, { event: 'infra_retry', stage: def.id, failure: d.failure_key });
         return { passed: true, verdict: 'fail', retry: true, repairs_used: d.used, next: `A tool or the network failed. No repair was used. Run the stage again: orgtomo next ${key}` };
       }
+      // The stage is open again: when a person has settled the hold, the same agent hands in a new report. The attempts are kept.
+      t.stages[def.id] = { ...t.stages[def.id], status: 'pending' };
       holdTicket(root, cfg, t, { kind: d.decision === 'blocked' ? 'infra' : d.hold, reason: why });
       return { passed: true, verdict: 'fail', hold: d.decision === 'blocked' ? 'infra' : d.hold, repairs_used: d.used, next: `Stop. No repair was used. Tell the human why the ticket waits: ${why}` };
     }
@@ -880,6 +890,9 @@ export const human = {
       }
       t.history.push({ at: nowIso(), event: 'reconciled', ...cut });
       t.status = t.blocked?.status || 'running'; t.await = t.blocked?.await || null; delete t.blocked; delete t.tool_failures;
+      // A person looked and acted. The stage that is open gets its attempts again; the repair count of the ticket is never touched here.
+      const open = t.stages?.[t.stage];
+      if (open && ['pending', 'gates_failed'].includes(open.status)) t.stages[t.stage] = { ...open, attempts: 0 };
       approvalLog(root, { key, verb: 'unblock', stage: t.stage, note, source });
       if (note.trim()) appendLine(path.join(layout(root).ticketDir(key), 'updates.md'), `\n## ${nowIso().slice(0, 16)} unblocked by the human\n\n${redactInside(note, cfg.safety)}\n`);
       save(root, t, { event: 'unblocked' });
@@ -888,8 +901,7 @@ export const human = {
     if (t.status !== 'escalated') fail(`Ticket ${key} is ${t.status}; there is nothing to resume.`);
     if (!note.trim()) fail('Give a direction: what should the team do differently?');
     // The count is the ticket's, not the attempt's: a resume never resets it, and no direction buys another build beyond the limit.
-    const meter = repairStatus(root, cfg, t);
-    if (meter.used >= meter.cap && ['plan', 'build', 'test', 'review', 'handoff'].includes(t.stage)) fail(`Ticket ${key} has used its ${meter.cap} repair(s). The team does not build again by itself. Take the ticket over, or, if the requirement changed, adopt the change and open a new line of work: orgtomo human new-line ${key} <what changed>`, 'REPAIR_LIMIT');
+    if (repairSpent(root, cfg, t)) fail(`Ticket ${key} has used its ${repairCap(cfg)} repair(s). The team does not build again by itself. Take the ticket over, or, if the requirement changed, adopt the change and open a new line of work: orgtomo human new-line ${key} <what changed>`, 'REPAIR_LIMIT');
     approvalLog(root, { key, verb: 'resume', stage: t.stage, note, source });
     observe(root, { ticket: key, stage: t.stage, agent: 'lead', kind: 'feedback', source: 'human', signature: 'human:direction', fact: `After the stop the human directed: ${note}` });
     appendLine(path.join(layout(root).ticketDir(key), 'updates.md'), `\n## ${nowIso().slice(0, 16)} human direction after the stop\n\n${note}\n`);

@@ -20,6 +20,7 @@ import { stagesForRoute, routeOf } from '../engine/lib/routes.js';
 import { HUMAN_ACTIONS } from '../engine/lib/human-actions.js';
 import { loadConfig, validateConfig } from '../engine/lib/config.js';
 import { stringify } from '../engine/lib/yaml.js';
+import { nowLine } from '../engine/lib/pages/story.js';
 
 const code = (c) => (e) => e.code === c;
 const events = (t) => t.history.map((h) => h.event);
@@ -288,6 +289,12 @@ test('repair meter: failed test, then two failures after a human deploy: repair 
     assert.equal(readSfJournal(ws.stateFile).filter((e) => e.scope.org === 't-dev' && e.op === 'project deploy start' && e.scope.async).length, 3);
     assert.deepEqual(mutating(ws, 't-uat').filter((x) => /deploy/.test(x)), []);
     // nothing brings back a build: not a resume, not a new line without a changed requirement
+    // ... and the engine and the ticket page name only what the engine accepts now
+    const after = T.next(root, cfg, 'RPM-1');
+    assert.ok(!/orgtomo:resume/.test(JSON.stringify(after.do)), 'a resume is refused here, so it is not offered');
+    assert.match(after.do[0].action, /Take the ticket over yourself\. Only if the requirement changed: \/orgtomo:do new-line RPM-1/);
+    assert.match(nowLine(t).action, /Take the ticket over yourself/);
+    assert.ok(!/orgtomo:resume/.test(nowLine(t).action));
     assert.throws(() => T.human.resume(root, cfg, 'RPM-1', { note: 'Try once more with another approach.' }), code('REPAIR_LIMIT'));
     assert.throws(() => HUMAN_ACTIONS['new-line'](root, cfg, ['RPM-1', 'Please', 'try', 'again', 'with', 'a', 'different', 'approach', 'this', 'time.'], { source: 'terminal' }), code('SAME_REQUIREMENT'));
     assert.throws(() => O.deploy(root, cfg, { key: 'RPM-1', paths: ['source/dev/force-app/main/default/classes/CaseService.cls'], actor: 'builder', ticket: T.loadTicket(root, 'RPM-1') }), code('WRONG_STAGE'));
@@ -351,7 +358,7 @@ test('repair meter: a failure that is not a failed expectation is a hold; nothin
     const { root, cfg } = ws2;
     const d = driver(ws2, 'HLD-2', { type: 'bug' });
     d.open(); d.understand(); d.repro(); d.plan(); d.build();
-    const tr = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key: 'HLD-2', actor: 'tester' });
+    let tr = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key: 'HLD-2', actor: 'tester' });
     const rr = O.query(root, cfg, { org: 'dev', soql: "SELECT Id FROM Case WHERE Subject = 'Orgtomo retest medium case' LIMIT 1", key: 'HLD-2', actor: 'tester' }).evidence;
     const qa = (failures) => ({ key: 'HLD-2', org: 'dev', results: [{ test: 'T1', covers: ['AC1'], outcome: 'blocked', proof: [tr.evidence] }], regression: [{ name: 'CaseServiceTest.appliesEscalationInBulk', outcome: 'pass', evidence: tr.evidence }], repro_rerun: { outcome: 'still_failing', proof: [rr] }, bulk: { tested: false, records: 0 }, verdict: 'fail', failures, claims: [{ id: 'C1', text: 'The test class ran in dev after the change.', proof: [tr.evidence] }] });
     // the data the test needs is not there
@@ -369,9 +376,18 @@ test('repair meter: a failure that is not a failed expectation is a hold; nothin
     assert.equal(T.summary(t).block_kind, 'missing_fixture');
     // a human puts the data in and resumes; the same report with only words for a failure is not verified either
     T.human.resume(root, cfg, 'HLD-2', { note: 'The record type is active in dev now.' });
-    T.persist(root, { ...T.loadTicket(root, 'HLD-2'), stages: { ...T.loadTicket(root, 'HLD-2').stages, test: { status: 'pending', attempts: 0 } } });
+    // the stage is open again by itself: the Tester can hand in a new report
+    assert.equal(T.loadTicket(root, 'HLD-2').stages.test.status, 'pending');
+    assert.ok(T.next(root, cfg, 'HLD-2').do.some((x) => /submit HLD-2 test/.test(JSON.stringify(x))), 'the next step is one the engine accepts');
+    // a person changed the org: the test run from before says nothing about now, so the old report is refused until the tests ran again
     writeOut(ws2, 'HLD-2', '05-qa', qa([{ test: 'T1', why: 'Medium cases still get the reason, I saw it in the list view.', suspected_stage: 'build', kind: 'assertion' }]));
-    T.submit(root, cfg, 'HLD-2', 'test', { actor: 'tester' });
+    s = T.submit(root, cfg, 'HLD-2', 'test', { actor: 'tester' });
+    assert.equal(s.passed, false);
+    assert.ok(s.failed.some((g) => g.id === 'no-regression' && /was not run again/.test(g.details.join(' '))), JSON.stringify(s.failed.map((g) => [g.id, g.details])));
+    tr = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key: 'HLD-2', actor: 'tester' });
+    writeOut(ws2, 'HLD-2', '05-qa', qa([{ test: 'T1', why: 'Medium cases still get the reason, I saw it in the list view.', suspected_stage: 'build', kind: 'assertion' }]));
+    s = T.submit(root, cfg, 'HLD-2', 'test', { actor: 'tester' });
+    assert.equal(s.passed, true, JSON.stringify(s.failed));
     s = T.leadVerify(root, cfg, 'HLD-2', 'test', { claim: 'C1', evidence: O.query(root, cfg, { org: 'dev', soql: 'SELECT Id FROM Case LIMIT 1', key: 'HLD-2', actor: 'lead' }).evidence, result: 'match', actor: 'lead' });
     assert.equal(s.hold, 'needs_evidence');
     t = T.loadTicket(root, 'HLD-2');

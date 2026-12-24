@@ -14,7 +14,7 @@ import { newFindings } from './backups.js';
 import { testsFor } from './brain.js';
 import { layout } from './paths.js';
 import { verifyReceipt } from './receipts.js';
-import { listClaims, acceptanceStatus, freshness } from './claims.js';
+import { listClaims, acceptanceStatus, freshness, receiptFreshness } from './claims.js';
 import { routeOf, reproModeFor } from './routes.js';
 import { behaviourCheck } from './behavior.js';
 import { checkConventions } from './conventions.js';
@@ -602,11 +602,25 @@ export const GATES = {
     if (!base) {
       return ctx.cfg.agents.agents.baseline?.enabled === false ? pass(['skipped: Baseline agent is off']) : failG('00-baseline.json not found, so regression cannot be judged.');
     }
-    const after = new Map(ctx.contract.regression.map((r) => [r.name, r.outcome]));
+    // What the report writes about a regression test is not what counts. The engine's own test runs are:
+    // in the org this report is about, after the build that is in that org now.
+    const org = ctx.contract.org || buildOrg(ctx.cfg).name;
+    const fresh = receiptFreshness(ctx.root, ctx.key);
+    const runs = ctx.evidence.filter((e) => e.kind === 'apex-test' && e.org === org && fresh(e));
+    const methodsOf = (e) => { try { return readJson(path.join(ctx.dir, 'evidence', `${e.id}.json`)).payload?.methods || []; } catch { return []; } };
+    const latest = new Map();
+    const held = new Map();
+    for (const e of runs) for (const m of methodsOf(e)) { latest.set(m.name, { outcome: m.outcome, id: e.id }); held.set(`${e.id} ${m.name}`, m.outcome); }
+    const said = new Map(ctx.contract.regression.map((r) => [r.name, r]));
     const problems = [];
     for (const t of base.tests.filter((x) => x.outcome === 'pass')) {
-      if (!after.has(t.name)) problems.push(`${t.name} passed before the change and was not run again`);
-      else if (after.get(t.name) !== 'pass' && ctx.contract.verdict === 'pass') problems.push(`${t.name} passed before the change and fails now, but the verdict is pass`);
+      const r = said.get(t.name);
+      const run = latest.get(t.name);
+      if (!r) { problems.push(`${t.name} passed before the change and was not run again`); continue; }
+      if (!run) { problems.push(`${t.name} passed before the change. No test run of the engine on ${org} since the build that is there now holds it, so it was not run again. Run it: orgtomo org test ${org} --test ${t.name} --ticket ${ctx.key}`); continue; }
+      if (r.evidence && !held.has(`${r.evidence} ${t.name}`)) problems.push(`${t.name}: the report names ${r.evidence}, and that is not a test run on ${org} since the current build that holds this test. The run that holds it is ${run.id}`);
+      if (run.outcome !== 'pass' && r.outcome === 'pass') problems.push(`${t.name}: the report says pass, the engine's own run ${run.id} says ${run.outcome}`);
+      else if (run.outcome !== 'pass' && ctx.contract.verdict === 'pass') problems.push(`${t.name} passed before the change and fails now (${run.id}), but the verdict is pass`);
     }
     return problems.length ? failG(problems) : pass();
   },

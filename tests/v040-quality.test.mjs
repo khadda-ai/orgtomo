@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { makeWorkspace, cleanup, fakeState, writeRaw, claimReproFailure, HERE } from './helpers.mjs';
+import { makeWorkspace, cleanup, fakeState, writeRaw, writeOut, claimReproFailure, HERE } from './helpers.mjs';
 import { driver } from './fixtures/delivery.mjs';
 import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
@@ -565,5 +565,53 @@ test('budget: at a limit the gates still decide; the stage result waits for a pe
     const ok = T.submit(root, cfg, key, 'test', { actor: 'tester' });
     assert.equal(ok.passed, true, JSON.stringify(ok.failed?.map((x) => [x.id, x.details])));
     assert.ok(fs.readFileSync(path.join(ws.L.ticketDir(key), 'verify-test.md'), 'utf8').includes('qa-matrix'));
+  } finally { cleanup(ws); }
+});
+
+// ---------------------------------------------------------------- the regression list is judged from the engine's own test runs
+function twoBaselineTests(ws, key) {
+  const { root, cfg } = ws;
+  const d = driver(ws, key, { type: 'bug' });
+  d.open(); d.understand(); d.repro(); d.plan();
+  fakeState(ws, { test_methods: { OtherTest: ['keepsOldBehaviour'] } });
+  const bk = O.backup(root, cfg, { key, refs: ['ApexClass:CaseService', 'ApexClass:CaseServiceTest'], actor: 'baseline' });
+  const base = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest', 'OtherTest'], key, actor: 'baseline' });
+  writeOut(ws, key, '00-baseline', { key, backups: bk.backed_up.map((ref) => ({ ref, status: 'backed_up', evidence: bk.evidence })), tests: [{ name: 'CaseServiceTest.appliesEscalationInBulk', outcome: 'pass', evidence: base.evidence }, { name: 'OtherTest.keepsOldBehaviour', outcome: 'pass', evidence: base.evidence }] });
+  d.build();
+  return { d, base };
+}
+const regressionGate = (r) => (r.failed || []).filter((g) => g.id === 'no-regression').flatMap((g) => g.details).join(' | ');
+
+test('regression: a test that passed before the change counts only by the engine\'s own run after the build, never by what the report writes', () => {
+  const ws = makeWorkspace({ overrides: PATIENT });
+  const { root, cfg } = ws;
+  try {
+    const key = 'REG-1';
+    const { d, base } = twoBaselineTests(ws, key);
+    // 1. written down as pass, and never run again
+    let r = d.test({ expectPass: false, mutate: (report) => { report.regression.push({ name: 'OtherTest.keepsOldBehaviour', outcome: 'pass' }); } });
+    assert.equal(r.passed, false);
+    assert.match(regressionGate(r), /OtherTest\.keepsOldBehaviour passed before the change\. No test run of the engine on dev since the build that is there now holds it/);
+    // 2. written down as pass with the run from BEFORE the build as its evidence
+    r = d.test({ expectPass: false, mutate: (report) => { report.regression.push({ name: 'OtherTest.keepsOldBehaviour', outcome: 'pass', evidence: base.evidence }); } });
+    assert.equal(r.passed, false);
+    assert.match(regressionGate(r), /No test run of the engine on dev since the build that is there now holds it/);
+    // 3. run again, it fails, and the report says pass and names the failed run
+    fakeState(ws, { failing_tests: ['OtherTest'] });
+    const bad = O.apexTest(root, cfg, { org: 'dev', classes: ['OtherTest'], key, actor: 'tester' });
+    fakeState(ws, { failing_tests: [] });
+    assert.equal(bad.ok, false);
+    r = d.test({ expectPass: false, mutate: (report) => { report.regression.push({ name: 'OtherTest.keepsOldBehaviour', outcome: 'pass', evidence: bad.evidence }); } });
+    assert.equal(r.passed, false);
+    assert.match(regressionGate(r), new RegExp(`OtherTest\\.keepsOldBehaviour: the report says pass, the engine's own run ${bad.evidence} says fail`));
+    assert.equal(T.loadTicket(root, key).stages.test.status, 'gates_failed');
+    // 4. the report names a run that does not hold this test
+    const good = O.apexTest(root, cfg, { org: 'dev', classes: ['OtherTest'], key, actor: 'tester' });
+    const other = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key, actor: 'tester' });
+    r = d.test({ expectPass: false, mutate: (report) => { report.regression.push({ name: 'OtherTest.keepsOldBehaviour', outcome: 'pass', evidence: other.evidence }); } });
+    assert.match(regressionGate(r), new RegExp(`the report names ${other.evidence}, and that is not a test run on dev since the current build that holds this test`));
+    // control: run again after the build, it passes, the report names that run: the stage passes
+    r = d.test({ mutate: (report) => { report.regression.push({ name: 'OtherTest.keepsOldBehaviour', outcome: 'pass', evidence: good.evidence }); } });
+    assert.equal(r.passed, true, JSON.stringify(r.failed));
   } finally { cleanup(ws); }
 });

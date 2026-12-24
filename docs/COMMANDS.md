@@ -17,7 +17,7 @@ Some actions are **human only**: approve, reject, hold, resume, answer, deployed
 | `/orgtomo:reject [KEY] <reason>` | Reject it with a reason (human) |
 | `/orgtomo:answer [KEY] [Q1\|repro] <text>` | Answer a blocking question (human) |
 | `/orgtomo:deployed <org> [KEY]` | You finished a deploy to that org (human) |
-| `/orgtomo:hold <KEY>` / `/orgtomo:resume [KEY] [direction]` | Park, continue, redirect after a stop, or continue after a block (human) |
+| `/orgtomo:hold <KEY>` / `/orgtomo:resume [KEY] [direction]` | Park, continue, redirect after a stop, or continue after a block (human). After the second repair a redirect is refused: take the ticket over, or use `new-line` if the requirement changed |
 | `/orgtomo:feedback [KEY] good\|bad <agent> <text>` | Record feedback as learning evidence (human) |
 | `/orgtomo:rule <agent> <rule>` | State a rule; it becomes a lesson at once (human) |
 | `/orgtomo:lessons [approve\|retire <L-id>]` | Lessons and recurring patterns |
