@@ -1709,6 +1709,45 @@ test('learning: nothing learned in one project reaches another, and a private pr
   } finally { delete process.env.ORGTOMO_NOW; cleanup(a); cleanup(b); }
 });
 
+test('views: a glossary word that is also an API name or a value of the result is left alone, wherever it stands in the result', () => {
+  const ws = makeWorkspace();
+  const { root } = ws;
+  try {
+    const cfg = peopleOn(ws);
+    // through the door a person uses: the result the engine builds from a ticket, and the words a person asked for
+    runStoryTicket(ws, 'CS-44', { until: 'test' });
+    HUMAN_ACTIONS['person-prefs'](root, cfg, ['Pat', 'Kim', 'role=qa', 'language=en', 'detail=detailed', 'glossary=case=>maamla;Reason=>wajah'], { source: 'terminal' });
+    const built = V.factFor(root, cfg, 'CS-44');
+    const data = (v) => v.text.split('\n').find((l) => l.includes('**Test data:**'));
+    const asIs = V.render(built, { role: 'qa', detail: 'detailed' });
+    const forPat = V.renderFor(root, cfg, built, 'Pat Kim');
+    assert.equal(data(asIs), '- **Test data:** `Case` (created for this ticket)', 'the object the test data was made of is an API name, and is shown as one');
+    assert.equal(data(forPat), data(asIs), 'her word for "case" does not rename the object Case');
+    assert.ok(!/Maamla/.test(forPat.text), forPat.text);
+
+    // any result: an API name inside a reference, a value that is one word, and a name between backticks are fixed in every sentence
+    const fact = { ...FACT,
+      technical: { ...FACT.technical, components: ['CustomField:Case.Escalation_Reason__c', 'ApexClass:CaseService'] },
+      testing: { ...FACT.testing, actor: 'Agent', fixture: 'Case with one `Account`, and no other case', steps: ['Case is saved by the agent.', 'Account is read back. The account of the partner is not touched.', 'Agent logs out.'] },
+      risk: { ...FACT.risk, level: 'High', items: ['High is the level because the case is urgent.'] } };
+    const glossary = [{ term: 'case', say: 'ticket' }, { term: 'account', say: 'customer' }, { term: 'agent', say: 'rep' }, { term: 'high', say: 'big' }];
+    const qa = V.render(fact, { role: 'qa', detail: 'detailed', glossary }).text;
+    assert.match(qa, /Test data:\*\* Case with one `Account`, and no other ticket\n/, 'Case is a name inside CustomField:Case.Escalation_Reason__c; "case" is a plain word');
+    assert.match(qa, /1\. Case is saved by the rep\.\n/, 'the persona is called Agent; "the agent" is a plain word');
+    assert.match(qa, /2\. Account is read back\. The customer of the partner is not touched\.\n/, 'Account stands between backticks in another line of the result');
+    assert.match(qa, /3\. Agent logs out\.\n/);
+    assert.match(qa, /Acting user:\*\* `Agent`/);
+    const lead = V.render(fact, { role: 'lead', detail: 'detailed', glossary }).text;
+    assert.match(lead, /\*\*Risk:\*\* High\n/, 'a value that is one word is fixed in every part of the result, not only in the technical part');
+    assert.match(lead, /1\. High is the level because the ticket is urgent\./);
+    // with no such name or value in the result, the same glossary rewords the word at the start of a sentence too
+    const free = V.render({ ...FACT, testing: { ...FACT.testing, steps: ['Case is saved.'] } }, { role: 'qa', detail: 'detailed', glossary }).text;
+    assert.match(free, /1\. Ticket is saved\./, 'control: the rule is about names of this result, it does not switch the glossary off');
+    // no view of any role, language or detail differs from the view without the glossary in an identifier
+    for (const role of V.ROLES) for (const lang of LANGS) { const a = V.render(fact, { role, lang, detail: 'detailed' }); const b = V.render(fact, { role, lang, detail: 'detailed', glossary }); assert.deepEqual(b.identifiers, a.identifiers); for (const id of a.identifiers) assert.ok(b.text.includes(id), `${role}/${lang}: ${id}`); }
+  } finally { done(ws); }
+});
+
 // ------------------------------------------------------------------ the engine stays offline
 
 test('knowledge: the adapters, the decisions, the views and the words carry no network client and start no process', () => {

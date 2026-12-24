@@ -13,7 +13,9 @@
 //   1. A reader is shown the common head and the part of their own role.
 //      Nothing of another role's part is ever read for them.
 //   2. Ids, API names and numbers are put in exactly as they are in the result.
-//      Only labels and prose are worded for the reader.
+//      Only labels and prose are worded for the reader. A reader's glossary
+//      never rewords an identifier or a value of the result, in whichever part
+//      of the result and wherever in a sentence it stands (see fixedWords).
 //   3. What is not known is shown as unknown, with the reason. It is never left
 //      out, never zero, never "none".
 //
@@ -86,16 +88,35 @@ function gloss(text, glossary, keep) {
   }).join('');
 }
 
-/** Every identifier and value of a result, so that a glossary never touches one of them inside a sentence. */
+/** A reference to a component (Type:Name, with Object.Field as the name), or a dotted name (Object.Field, Class.method). */
+const REFERENCE = /^(?:[A-Z][A-Za-z]+:\S+|[A-Za-z]\w*(?:\.[A-Za-z]\w*)+)$/;
+
+/**
+ * Every identifier and value of a result, so that a glossary never touches one of them, wherever it stands:
+ *   - a value that is one word, in any part of the result (an id, an API name, a level, a persona)
+ *   - the names inside a reference: "Case" and "Escalation_Reason__c" of CustomField:Case.Escalation_Reason__c
+ *   - a name the result writes between backticks (it starts with a capital letter, or it is no plain word:
+ *     `Case`, `Escalation_Reason__c`), also where the same name stands without them in another sentence.
+ *     A plain word between backticks (`status`) is fixed where it stands, as any text between backticks is.
+ * Letter case counts: "Case" the object is fixed, "case" the plain word in a sentence is not.
+ */
 function fixedWords(fact) {
-  const out = new Set([fact.ticket, fact.org]);
-  const walk = (v) => {
-    if (typeof v === 'string') { if (!/\s/.test(v)) out.add(v); return; }
-    if (Array.isArray(v)) { v.forEach(walk); return; }
-    if (v && typeof v === 'object' && !isLangMap(v)) Object.values(v).forEach(walk);
+  const out = new Set();
+  const name = (v) => {
+    out.add(v);
+    if (REFERENCE.test(v)) for (const part of v.split(/[:.]/)) if (part) out.add(part);
   };
-  walk(fact.technical || {});
-  walk([fact.testing?.actor, fact.testing?.evidence]);
+  const walk = (v) => {
+    if (typeof v === 'string') {
+      for (const m of v.matchAll(/`([^`]+)`/g)) { const w = m[1].trim(); if (!/\s/.test(w) && (/^\p{Lu}/u.test(w) || /[^\p{L}]/u.test(w))) name(w); }
+      if (v && !/\s/.test(v)) name(v);
+      return;
+    }
+    if (Array.isArray(v)) { v.forEach(walk); return; }
+    // a text in several languages is searched in each of them
+    if (v && typeof v === 'object') Object.values(v).forEach(walk);
+  };
+  walk(fact);
   return out;
 }
 
@@ -332,7 +353,8 @@ export function factFor(root, cfg, key) {
   const firstPath = build?.components?.find((c) => c.path)?.path;
   const persona = failing?.scope?.persona || claims.at(-1)?.scope?.persona || null;
   const proof = uniq((qa?.results || []).flatMap((r) => r.proof || []));
-  const objects = uniq((repro?.data_used || []).map((d) => d.object)).join(', ');
+  // API names the engine puts into a sentence of its own are written between backticks: no glossary rewords them, in this line or in any other
+  const objects = uniq((repro?.data_used || []).map((d) => String(d.object ?? '').replace(/`/g, '').trim()).filter(Boolean)).map((o) => `\`${o}\``).join(', ');
 
   const decision = !waitsFor ? { question: NONE, options: NONE, owner: NONE, needed_by: NONE, impact: NONE } : {
     question: waitsFor.kind === 'approval' ? said('fact.decision.approval', { stage: waitsFor.stage, ticket: key }) : waitsFor.kind === 'deploy' ? said('fact.decision.deploy', { ticket: key, org: waitsFor.org }) : said('fact.decision.question', { ticket: key }),
