@@ -85,7 +85,7 @@ const unavailable = (base, code, reasons) => ({ ...base, outcome: 'unavailable',
  * @param {object} cfg
  * @param {{operation: string, org?: string, role: string, target?: string, write?: boolean}} req
  *   org: an org name from orgs.yaml. target: an alias the caller's own tool would use, when it names one.
- * @param {{inv?: object, settings?: object, home?: string, activeStages?: object[]}} [ctx]
+ * @param {{inv?: object, settings?: object, home?: string, activeStages?: object[], env?: object}} [ctx]
  * @returns {object} outcome run | unavailable | refused, with the owner, the way and the reasons
  */
 export function route(root, cfg, req, ctx = {}) {
@@ -125,6 +125,9 @@ export function route(root, cfg, req, ctx = {}) {
     base.raw = { command: op.raw ? op.raw(o.alias) : null };
     if (op.raw) { const r = checkBash(base.raw.command, { cfg, root, agent: role, activeStages: ctx.activeStages || [] }); base.raw.orgtomo_guard = r.decision; if (r.reason) base.raw.reason = r.reason; }
     if (req.target && req.target !== o.alias && req.target !== o.name) return refuse(base, 'DIFFERENT_TARGET', `The request is for "${o.name}" (${o.alias}) and also names "${req.target}". One request has one org. Nothing was run, and nothing is run against the other one instead.`);
+    // A default org in the environment that names another org is a second target too. Orgtomo never sets one, and never follows one.
+    const ambient = (ctx.env || process.env).SF_TARGET_ORG || (ctx.env || process.env).SFDX_DEFAULTUSERNAME;
+    if (ambient && ambient !== o.alias) return refuse(base, 'DIFFERENT_TARGET', `The environment names "${ambient}" as the default org (SF_TARGET_ORG), and the request is for "${o.name}" (${o.alias}). Orgtomo does not guess which one is meant. A human removes the variable.`);
     if (isProduction(o) && op.kind !== 'read') return refuse(base, 'PRODUCTION', `"${o.name}" is production. Orgtomo never writes to production, never runs anything there and never opens it in a browser.`);
     if (op.kind === 'write' && op.verb === 'apex-run' && !canWriteData(o)) return refuse(base, 'NO_DATA_WRITE', `Agents may not write data or run Apex in "${o.name}" (role ${o.role}). Test data is set up only in a sandbox that orgs.yaml opens for it.`);
     if (op.verb === 'metadata-write' && !canWriteMetadata(o)) return refuse(base, 'NOT_BUILD_ORG', `"${o.name}" does not accept metadata from agents. Only the build org does; other orgs are deployed by a human.`);

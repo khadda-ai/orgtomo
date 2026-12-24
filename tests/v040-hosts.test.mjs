@@ -499,6 +499,10 @@ test('skills routing: a different target is refused and never run another way', 
     assert.deepEqual([r.outcome, r.code, sfLog(ws).length], ['refused', 'DIFFERENT_TARGET', 0]);
     assert.match(r.reasons[0], /The request is for "dev" \(t-dev\) and also names "t-uat"\. One request has one org\. Nothing was run, and nothing is run against the other one instead/);
     assert.equal(run(root, cfg, { ...q, target: 't-dev' }).outcome, 'run', 'naming the same org twice is not a conflict');
+    // A default org in the environment that says something else is a second target as well.
+    const ambient = route(root, cfg, q, { env: { SF_TARGET_ORG: 't-uat' } });
+    assert.deepEqual([ambient.outcome, ambient.code, /does not guess which one is meant/.test(ambient.reasons[0])], ['refused', 'DIFFERENT_TARGET', true]);
+    assert.equal(route(root, cfg, q, { env: { SF_TARGET_ORG: 't-dev' } }).outcome, 'run');
 
     // The alias starts answering as another org (a refreshed sandbox, another login): the org layer stops, and the answer is final.
     fakeState(ws, { org_ids: { 't-dev': '00D000000000999AAA' } });
