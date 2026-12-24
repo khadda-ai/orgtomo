@@ -75,6 +75,38 @@ if (topic.startsWith('project retrieve start')) {
   for (const f of files) { fs.mkdirSync(path.dirname(path.join(dest, f)), { recursive: true }); fs.copyFileSync(path.join(orgDir, f), path.join(dest, f)); }
   out({ files: files.map((f) => ({ filePath: f, state: 'Created' })) });
 }
+// ---- deploy jobs: "project deploy start --async" gives a job id; "project deploy report" walks through the planned statuses
+const jobsFile = `${process.env.FAKE_SF_STATE}.jobs.json`;
+const readJobs = () => (fs.existsSync(jobsFile) ? JSON.parse(fs.readFileSync(jobsFile, 'utf8')) : {});
+const deployFiles = () => flags('--source-dir').flatMap((src) => {
+  const list = fs.statSync(src).isDirectory() ? walk(src).map((f) => path.join(src, f)) : [src, `${src}-meta.xml`].filter((f) => fs.existsSync(f));
+  return list.map((f) => { const i = f.indexOf('/main/default/'); return [f, i >= 0 ? f.slice(i + '/main/default/'.length) : path.relative(src, f)]; });
+});
+if (topic.startsWith('project deploy report')) {
+  const jobs = readJobs();
+  const id = flag('--job-id');
+  const j = jobs[id];
+  if (!j) out(null, 1, `No deploy job ${id}`, 'InvalidJobId');
+  if ((state.deploy_report_silent || 0) > (j.silent || 0)) { j.silent = (j.silent || 0) + 1; fs.writeFileSync(jobsFile, JSON.stringify(jobs)); out(null, 1, 'ETIMEDOUT: the org did not answer', 'RequestTimeout'); }
+  const status = j.statuses[Math.min(j.polls, j.statuses.length - 1)];
+  j.polls += 1;
+  if ((status === 'Succeeded' || status === 'SucceededPartial') && !j.applied) {
+    j.applied = true;
+    const list = status === 'SucceededPartial' ? j.files.slice(0, 1) : j.files;
+    for (const [from, inner] of list) { fs.mkdirSync(path.dirname(path.join(orgDir, inner)), { recursive: true }); fs.copyFileSync(from, path.join(orgDir, inner)); if (state.readback_differs && !inner.endsWith('-meta.xml')) fs.appendFileSync(path.join(orgDir, inner), '\n// changed in the org after the deploy\n'); }
+  }
+  fs.writeFileSync(jobsFile, JSON.stringify(jobs));
+  const done = ['Succeeded', 'SucceededPartial', 'Failed', 'Canceled', 'FinalizingFailed', 'FinalizingDeployFailed'].includes(status);
+  const failed = ['Failed', 'SucceededPartial'].includes(status) ? [{ fullName: 'CaseService', componentType: 'ApexClass', problem: 'Variable does not exist: foo' }] : [];
+  out({ id, status, done, success: status === 'Succeeded', checkOnly: false, numberComponentErrors: failed.length, numberComponentsDeployed: status === 'Succeeded' ? j.files.length : 0, numberComponentsTotal: j.files.length, details: { componentFailures: failed, componentSuccesses: [] }, files: [] }, status === 'Failed' ? 1 : 0, status === 'Failed' ? 'Deploy failed.' : undefined);
+}
+if (topic.startsWith('project deploy start') && args.includes('--async')) {
+  const jobs = readJobs();
+  const id = `0Af${String(Object.keys(jobs).length + 1).padStart(12, '0')}AAA`;
+  jobs[id] = { alias, files: deployFiles(), statuses: state.deploy_job_statuses || ['InProgress', 'Succeeded'], polls: 0 };
+  fs.writeFileSync(jobsFile, JSON.stringify(jobs));
+  out({ id, status: 'Queued', done: false, files: [] });
+}
 if (topic.startsWith('project deploy start')) {
   if (state.deploy_fails) out({ status: 'Failed', details: { componentFailures: [{ fullName: 'CaseService', componentType: 'ApexClass', problem: 'Variable does not exist: foo' }] } }, 1, 'Deploy failed.');
   const copied = [];

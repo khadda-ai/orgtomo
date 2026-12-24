@@ -55,6 +55,10 @@ discover:
           Queue, Role, PermissionSetGroup, CustomApplication, CustomTab, QuickAction, FlexiPage, Layout, CustomMetadata,
           NamedCredential, ConnectedApp, InstalledPackage]
 
+deploy:                      # deploys to the build org: validated first, sent as a job, watched, then read back
+  poll_seconds: 5            # time between two status requests of a deploy job
+  max_polls: 360             # after this many requests without an end, the job is "uncertain" and nothing is sent again
+
 baseline:
   max_test_classes: 40       # a longer regression list is a human decision before it is run
 

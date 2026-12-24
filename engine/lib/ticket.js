@@ -23,6 +23,7 @@ import { markInterrupted, listEffects } from './effects.js';
 import { reconcileJobs } from './leases.js';
 import { reconcileReceipts } from './receipts.js';
 import { recordIntent, currentIntent } from './acceptance.js';
+import { recordBase } from './behavior.js';
 import { recordDecision, endDecisions, fileDigest, mayApprove, observedActor } from './decisions.js';
 import { routeOf, stagesFor, nextStageId, reproModeFor, NEVER_LITE, ROUTES } from './routes.js';
 import { exists, readJson, writeJson, writeText, readText, appendLine, nowIso, fail, formatFrontmatter, listFiles, sha256, uniq } from './util.js';
@@ -389,6 +390,8 @@ function finishStage(root, cfg, t, def) {
     } catch { /* no Brain yet: the pack stays as it is */ }
   }
   t.stage = nextStageId(root, t, def.id);
+  // Before the first file is edited: remember what the source looked like, so that the build can be compared with it.
+  if (t.stage === 'build') { try { recordBase(root, cfg, key); } catch { /* no source folder yet: the build gate says so */ } }
   if (t.stage === 'handoff') return enterHandoff(root, cfg, t);
   if (t.stage === 'done') {
     t.status = 'done';

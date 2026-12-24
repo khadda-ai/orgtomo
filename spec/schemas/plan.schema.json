@@ -120,6 +120,10 @@
           "description": {
             "type": "string",
             "minLength": 5
+          },
+          "class": {
+            "type": "string",
+            "minLength": 2
           }
         }
       }
@@ -223,6 +227,68 @@
     },
     "explain": {
       "$ref": "_defs#/$defs/explain"
+    },
+    "effects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "why"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "email",
+              "recipient-change",
+              "notification",
+              "callout",
+              "async",
+              "platform-event",
+              "grant",
+              "access-removal",
+              "elevated-access",
+              "record-delete",
+              "removal",
+              "rule-deactivated",
+              "api-version",
+              "transaction"
+            ]
+          },
+          "component": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string",
+            "minLength": 10
+          },
+          "covers": {
+            "type": "array",
+            "items": {
+              "$ref": "_defs#/$defs/acId"
+            }
+          }
+        }
+      }
+    },
+    "platform": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "access": {
+          "type": "string"
+        },
+        "bulk": {
+          "type": "string"
+        },
+        "errors": {
+          "type": "string"
+        }
+      }
+    },
+    "confirms_cause": {
+      "type": "string"
     }
   }
 }

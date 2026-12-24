@@ -83,6 +83,25 @@ These rest on vendor documentation read on 2026-11-19, and need one confirming r
 | Granola MCP endpoint and tool names | Granola documentation | `/mcp` after enabling meetings |
 | Salesforce plugin environment switches (`DO_NOT_TRACK`, `SF_DISABLE_TELEMETRY`, `SF_PLUGIN_SKILLS_FIRST`) | forcedotcom/sf-skills at the pinned commit | Plugin start-up output |
 
+### Added for 0.4.0 (2026-12-24): platform facts the build and deploy checks rest on
+
+Read from the official documentation or from the installed Salesforce CLI (2.159.7). None of this was run against a real org in this release.
+
+| Fact | Source | Used by |
+|---|---|---|
+| "In API version 67.0 and later, Apex runs in user context by default ... In API version 66.0 and earlier, system mode is the default." | Apex Developer Guide, "Set an Access Mode for Database Operations" and "Enforce Object and Field Permissions" (developer.salesforce.com, Winter '27 / API 68.0 edition) | `engine/lib/sfchecks.js` (access checks by API version) |
+| `DeployResult.status`: Pending, InProgress, FinalizingDeploy, FinalizingDeployFailed, Succeeded, SucceededPartial, Failed, Canceling, Canceled | Metadata API Developer Guide, "DeployResult" | `deployJobKind` in `engine/lib/org.js` |
+| The CLI names the two finalizing states `Finalizing` and `FinalizingFailed` | `@salesforce/source-deploy-retrieve` `RequestStatus` in the installed CLI | the same; both spellings are read |
+| `sf project deploy start` has `--async` and `--dry-run`; `sf project deploy report` has `--job-id` | the command manifest of the installed CLI | the guarded deploy |
+| `sf org display --json` returns `username`, `id` and also `accessToken` | `OrgDisplayReturn` in the installed CLI | `identify` in `engine/lib/binding.js` keeps the user name and the org id and drops the rest |
+| The CLI keeps its logins under the home folder (`os.homedir()`) | `@salesforce/core` `Global` in the installed CLI | per-org login folders (`credentials.isolation: per-org`) |
+| MetadataComponentDependency is a Beta feature and returns "No more than 2000 records in a single query" | Tooling API Developer Guide, "MetadataComponentDependency" | the dependency witness is experimental and off by default |
+
+Not verified, and treated conservatively:
+
+- Whether `WITH SECURITY_ENFORCED` still works in a class of API 67.0 or later. Its page is gone from the current Apex guide. The check reports it for the Reviewer and recommends `WITH USER_MODE`; it does not claim the clause fails.
+- The guarded deploy (validate, job, status requests, read-back) and the identity check before a write were run against the stand-in CLI only.
+
 ## Not yet verified
 
 | Item | Why it matters | Status |

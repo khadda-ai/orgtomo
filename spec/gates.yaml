@@ -23,6 +23,11 @@ gates:
   plan-coverage:         { type: lint,     impl: planCoverage,         why: "Every acceptance criterion is covered by at least one planned test." }
   naming-plan:           { type: lint,     impl: namingPlan,           why: "New component names in the plan follow conventions.yaml." }
   scope-check:           { type: diff,     impl: scopeCheck,           why: "Built components equal planned components; anything else is a declared deviation." }
+  behavior-scope:        { type: diff,     impl: behaviorScope,        why: "The built files are compared with the version from before the ticket: every changed file belongs to a declared component, and a change of behaviour of a sensitive kind (an e-mail, a recipient, a grant, an elevation, a removal ...) is an effect the approved plan lists or a human accepted." }
+  conventions-check:     { type: lint,     impl: conventionsCheck,     why: "The positive rules of the project hold: what must be there (logging through the project's logger, one write of the log at the edge, the correlation id, errors passed on) is there." }
+  platform-checks:       { type: lint,     impl: platformChecks,       why: "Salesforce rules read from the files with the API version of each class: object, field and record access, queries and DML in loops, partial results, fault paths in flows, error handling in components." }
+  plan-platform:         { type: lint,     impl: planPlatform,         why: "A plan that changes automation says how access, 200 records in one save and failures are handled, and plans a bulk test." }
+  review-findings:       { type: lint,     impl: reviewFindings,       why: "Every point the engine left for the Reviewer is answered in the review." }
   backup-check:          { type: org-check, impl: backupCheck,         why: "Every modified or deleted component was backed up before the change." }
   naming-lint:           { type: lint,     impl: namingLint,           why: "Component and element names follow conventions.yaml." }
   comment-lint:          { type: lint,     impl: commentLint,          why: "Headers, change lines and Flow descriptions follow conventions.yaml." }

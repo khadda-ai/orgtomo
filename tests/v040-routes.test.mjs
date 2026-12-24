@@ -284,7 +284,8 @@ test('repair meter: failed test, then two failures after a human deploy: repair 
     assert.equal(meter.left, 0);
     assert.match(fs.readFileSync(path.join(ws.L.ticketDir('RPM-1'), 'escalation.md'), 'utf8'), /Repairs used: 2 of 2[\s\S]*the team does not build again by itself/);
     // exactly three builds, all in the build org; the target was never deployed to by the team
-    assert.equal(mutating(ws, 't-dev').filter((x) => x.endsWith('project deploy start')).length, 3);
+    // each build is validated (a check-only run) and then sent once as a job
+    assert.equal(readSfJournal(ws.stateFile).filter((e) => e.scope.org === 't-dev' && e.op === 'project deploy start' && e.scope.async).length, 3);
     assert.deepEqual(mutating(ws, 't-uat').filter((x) => /deploy/.test(x)), []);
     // nothing brings back a build: not a resume, not a new line without a changed requirement
     assert.throws(() => T.human.resume(root, cfg, 'RPM-1', { note: 'Try once more with another approach.' }), code('REPAIR_LIMIT'));

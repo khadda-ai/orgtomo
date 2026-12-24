@@ -65,6 +65,16 @@ export function intend(root, e) {
   });
 }
 
+/** Add facts to the record of an action while it runs (for example the id of the job the org gave back). */
+export function noteEffect(root, id, patch) {
+  const s = db(root);
+  return s.tx(() => {
+    const e = getEffect(root, id) || fail(`No effect ${id}.`, 'NO_EFFECT');
+    s.run('UPDATE effects SET intent = ?, updated_at = ? WHERE id = ?', JSON.stringify({ ...e.intent, ...patch }), nowIso(), e.id);
+    return getEffect(root, e.id);
+  });
+}
+
 /** Write down how an action ended. */
 export function settle(root, id, state, { result = null, evidence = null } = {}) {
   if (!['committed', 'failed', 'uncertain'].includes(state)) fail('An action ends as committed, failed or uncertain.', 'INTERNAL');

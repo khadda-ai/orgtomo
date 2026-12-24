@@ -57,6 +57,7 @@ Actions that only a person may take and that have no slash command of their own.
 
 | Action | Purpose |
 |---|---|
+| `orgtomo human accept-change <KEY> "<change id>" <why>` | Accept one change of behaviour that the approved plan did not list (an added e-mail, a changed recipient, a grant, a removal ...). The change id is shown in the gate report of the build. The decision holds for exactly the files as they are now |
 | `orgtomo human reroute <KEY> <question\|bug\|feature\|config> <why>` | Move a ticket to another route. The work starts again at the first stage of the new route; earlier approvals and checks do not carry over |
 | `orgtomo human new-line <KEY> <what changed>` | Open a new line of work after an adopted change of the requirement. Its repair count starts at zero; the old line and its repairs stay on record. Refused when the requirement has not changed |
 
@@ -104,6 +105,11 @@ Before the engine deploys, runs or clicks something that cannot be taken back, i
 `orgtomo effects list [--ticket <KEY>] [--open]` shows the actions and their state: `intended`, `committed`, `failed`, `uncertain`, `absent`. `orgtomo effects show <id>` shows one.  
 `orgtomo effects interrupted` marks actions that were cut off (still `intended` after a restart) as `uncertain`.  
 `orgtomo effects reconcile <id> --observed committed|absent --evidence <E###>` records what a look at the target showed. The evidence must be newer than the action. Only `absent` allows the action to be tried again. An action whose end is not known is never repeated without that look.
+
+### Deploy to the build org (0.4)
+
+`orgtomo org deploy <KEY> <paths>` now does, in this order: check that the backups are unchanged; write the deploy down (an effect, keyed by the exact files); validate with a check-only run; send the deploy as a job; ask for its status until it ended; read the components back from the org and compare them with what was sent. The evidence carries the job id, the statuses and the digests of the files.  
+It stops with `DEPLOY_UNCERTAIN` (no known end), `DEPLOY_PARTIAL` (some components landed), `READBACK_MISMATCH` (the org holds something else) or `BACKUP_MISMATCH`, and blocks the ticket. Running the same command again looks at the job that exists first and sends nothing new while its end is unknown. The same files are never deployed twice.
 
 ### Repairs and target failures (0.4)
 

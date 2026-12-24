@@ -7,6 +7,7 @@ import { org as getOrg, buildOrg, isProduction } from './config.js';
 import { packageXml, parseRef } from './metadata.js';
 import { loadTicket, markPackReady } from './ticket.js';
 import { productionAccess } from './binding.js';
+import { behaviourCheck } from './behavior.js';
 import { exists, readJson, writeJson, writeText, readText, listFiles, fail, formatFrontmatter, nowIso } from './util.js';
 
 function apiVersion(root, cfg) {
@@ -56,6 +57,9 @@ export function buildPack(root, cfg, key) {
   const build = readJson(path.join(dir, '04-build.json'));
   const plan = { manual_steps: [], rollback: '', data_changes: [], ...readJson(path.join(dir, '03-plan.json'), {}) };
   const qa = readJson(path.join(dir, '05-qa.json'), { results: [] });
+  // What goes into the pack is the build that was checked: no undeclared file, no change of behaviour nobody approved.
+  const scope = behaviourCheck(root, cfg, key, { build, plan: readJson(path.join(dir, '03-plan.json'), null) });
+  if (!scope.ok) fail(`No deploy pack is made for ${key}: the build no longer matches what was approved.\n- ${scope.problems.join('\n- ')}`, 'SCOPE_CHANGED');
   const out = path.join(dir, '07-deploy-pack', target.org);
   fs.rmSync(out, { recursive: true, force: true });
 

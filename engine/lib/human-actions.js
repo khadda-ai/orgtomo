@@ -10,7 +10,12 @@
 //   fn.summary   one line for the help and the repository self-check
 //   fn.usage     the arguments, as text
 
-import { human } from './ticket.js';
+import path from 'node:path';
+import { human, loadTicket } from './ticket.js';
+import { layout } from './paths.js';
+import { behaviourFacts, componentDigest } from './behavior.js';
+import { recordDecision } from './decisions.js';
+import { readJson } from './util.js';
 import { fail } from './util.js';
 
 const KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
@@ -33,7 +38,26 @@ function newLine(root, cfg, words, { source }) {
 newLine.summary = 'Open a new line of work on a ticket after an adopted change of its requirement. The repair count of the new line starts at zero; the old line stays on record.';
 newLine.usage = '<KEY> <what changed in the requirement>';
 
+/** orgtomo human accept-change <KEY> "<change id>" <why> */
+function acceptChange(root, cfg, words, { source }) {
+  const key = keyOf(words);
+  const id = words.find((w) => w.includes('#')) || fail('Name the change exactly as the gate report shows it (for example "Flow:Case_After_Save#action:Notify+").');
+  const why = restOf(words, [id]);
+  if (why.trim().length < 15) fail('Say why this change is accepted although the plan did not list it.');
+  const dir = layout(root).ticketDir(key);
+  const build = readJson(path.join(dir, '04-build.json'), null) || fail(`${key} has no build to accept a change in.`);
+  const facts = behaviourFacts(root, cfg, key, build.components);
+  const f = facts.find((x) => x.id === id) || fail(`The build of ${key} holds no change "${id}". Changes it holds: ${facts.filter((x) => x.sensitive).map((x) => x.id).join(', ') || '(none of a kind that needs a decision)'}`);
+  const digest = componentDigest(root, build.components.find((c) => c.ref === f.ref));
+  const t = loadTicket(root, key);
+  const d = recordDecision(root, { ticket: key, verb: 'accept-change', stage: 'build', target: f.id, digest, intent_rev: t.intent?.rev, intent_digest: t.intent?.digest, ticket_rev: t.rev, source, note: why });
+  return { ticket: key, accepted: f.id, kind: f.kind, detail: f.detail, decision: d.id, holds_for: 'exactly these files; if the component changes again the decision no longer covers it', next: `orgtomo next ${key}` };
+}
+acceptChange.summary = 'Accept one change of behaviour that the approved plan did not list (an added e-mail, a changed recipient, a grant ...), for exactly the files as they are now.';
+acceptChange.usage = '<KEY> "<change id>" <why>';
+
 export const HUMAN_ACTIONS = {
+  'accept-change': acceptChange,
   reroute,
   'new-line': newLine,
 };

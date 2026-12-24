@@ -7,6 +7,7 @@ import { exists, readText, writeText, merge, fail } from './util.js';
 import { SPEC_DIR, layout } from './paths.js';
 import { shippedCatalogue, resolveModel, effortsFor } from './models.js';
 import { hostListProblems } from './hosts/index.js';
+import { ruleProblems } from './conventions.js';
 
 export const CONFIG_FILES = ['orgs', 'pipeline', 'safety', 'agents', 'features', 'conventions', 'capabilities'];
 export const MODELS = ['sonnet', 'opus', 'haiku', 'fable', 'inherit'];
@@ -137,6 +138,7 @@ export function validateConfig(cfg) {
   for (const f of cfg.conventions.forbidden || []) {
     try { new RegExp(f.pattern); } catch { errors.push(`conventions.yaml: forbidden.${f.id} is not a valid pattern.`); }
   }
+  errors.push(...ruleProblems(cfg.conventions || {}));
   const m = cfg.features.meetings || {};
   if (m.enabled && !['granola', 'zoom', 'google-meet', 'file'].includes(m.provider)) errors.push('features.yaml: meetings.provider must be granola, zoom, google-meet or file.');
   // Hosts: the coding tools whose files sync writes. A workspace without the key gets the default (Claude Code only).

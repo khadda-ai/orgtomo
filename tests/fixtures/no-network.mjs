@@ -68,3 +68,5 @@ syncBuiltinESMExports();
 
 if (!process.env.ORGTOMO_HOME) process.env.ORGTOMO_HOME = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'orgtomo-home-')), '.orgtomo');
 process.env.ORGTOMO_OFFLINE = '1';
+// The engine waits between two status requests of a deploy job. The stand-in answers at once, so tests do not wait.
+if (process.env.ORGTOMO_POLL_MS === undefined) process.env.ORGTOMO_POLL_MS = '0';

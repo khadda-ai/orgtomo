@@ -16,6 +16,9 @@ import { layout } from './paths.js';
 import { verifyReceipt } from './receipts.js';
 import { listClaims, acceptanceStatus, freshness } from './claims.js';
 import { routeOf, reproModeFor } from './routes.js';
+import { behaviourCheck } from './behavior.js';
+import { checkConventions } from './conventions.js';
+import { platformChecks, planPlatformProblems } from './sfchecks.js';
 
 const pass = (details = []) => ({ ok: true, details });
 const failG = (details, extra = {}) => ({ ok: false, details: [].concat(details), ...extra });
@@ -54,6 +57,8 @@ function changedLines(ctx, comp) {
   const before = new Set(readText(path.join(bdir, old)).split('\n').map((l) => l.trim()));
   return lines.map((text, i) => ({ n: i + 1, text })).filter((l) => !before.has(l.text.trim()));
 }
+/** The version of a component file from before the ticket (its backup), or null when the component is new. */
+const beforeOf = (ctx) => (comp, file) => { if (comp.change === 'new') return null; const b = backupFile(ctx, comp, path.basename(file)); return b ? readText(b) : null; };
 const filesOf = (ctx, comp) => {
   const abs = path.resolve(ctx.root, comp.path);
   if (!exists(abs)) return [];
@@ -288,6 +293,48 @@ export const GATES = {
       else if (c.change !== 'delete' && refFromPath(c.path) && refFromPath(c.path) !== c.ref && !filesOf(ctx, c).some((f) => refFromPath(f) === c.ref)) problems.push(`${c.ref}: path ${c.path} belongs to ${refFromPath(c.path)}`);
     }
     return problems.length ? failG(problems) : pass(declared.size ? [`${declared.size} declared deviation(s) for the Lead to read`] : []);
+  },
+
+  behaviorScope(ctx) {
+    const r = behaviourCheck(ctx.root, ctx.cfg, ctx.key, { build: ctx.contract, plan: ctx.read('03-plan') });
+    const notes = [`${r.facts.length} change(s) of behaviour read from the files`];
+    if (r.accepted.length) notes.push(`accepted by a human: ${r.accepted.join(', ')}`);
+    return r.ok ? pass(notes) : failG(r.problems);
+  },
+
+  conventionsCheck(ctx) {
+    const tests = ctx.evidence.filter((e) => e.kind === 'apex-test').flatMap((e) => { try { return readJson(path.join(ctx.dir, 'evidence', `${e.id}.json`)).payload?.methods || []; } catch { return []; } });
+    const r = checkConventions(ctx.root, ctx.cfg, { components: ctx.contract.components, before: beforeOf(ctx), testResults: tests });
+    if (!r.rules) return pass(['no positive rules are set in conventions.yaml']);
+    const notes = [`${r.rules} rule(s), ${r.checked} file check(s)`, ...r.excused.map((e) => `${e.ref} is excused from ${e.rule} until ${e.expires}: ${e.reason}`), ...r.expired.map((e) => `the exception of ${e.ref} from ${e.rule} ended on ${e.expired}`)];
+    return r.problems.length ? failG([...new Set(r.problems.map((p) => `${p.ref}${p.line ? ` line ${p.line}` : ''}: ${p.rule}. ${p.text}`))]) : pass(notes);
+  },
+
+  platformChecks(ctx) {
+    const plan = ctx.read('03-plan');
+    const r = platformChecks(ctx.root, { components: ctx.contract.components, before: beforeOf(ctx), effects: plan?.effects || [] });
+    const review = r.findings.filter((x) => x.severity === 'review');
+    // What the Reviewer has to answer is kept next to the build.
+    fs.writeFileSync(path.join(ctx.dir, 'platform-findings.json'), JSON.stringify({ versions: r.versions, findings: r.findings }, null, 2) + '\n');
+    const block = r.findings.filter((x) => x.severity === 'block');
+    const v = Object.entries(r.versions).map(([ref, n]) => `${ref} API ${n ?? 'unknown'}`);
+    return block.length ? failG(block.map((x) => `${x.ref}${x.line ? ` line ${x.line}` : ''}: ${x.rule}. ${x.text}`)) : pass([...(v.length ? [v.join('; ')] : []), ...(review.length ? [`${review.length} point(s) for the Reviewer: ${review.map((x) => x.id).join(', ')}`] : [])]);
+  },
+
+  planPlatform(ctx) {
+    const problems = planPlatformProblems(ctx.contract);
+    const repro = ctx.read('02-repro');
+    if (repro?.root_cause?.confirmed === false && String(ctx.contract.confirms_cause || '').trim().length < 15) problems.push('the cause of the bug is not confirmed yet: say in confirms_cause which step of this plan confirms it, before the fix is built on it');
+    return problems.length ? failG(problems) : pass();
+  },
+
+  reviewFindings(ctx) {
+    const f = path.join(ctx.dir, 'platform-findings.json');
+    const open = (exists(f) ? readJson(f).findings : []).filter((x) => x.severity === 'review');
+    if (!open.length) return pass(['the engine left no point for the Reviewer']);
+    const said = new Map((ctx.contract.engine_findings || []).map((x) => [x.id, x]));
+    const problems = open.filter((x) => !said.has(x.id)).map((x) => `${x.id}: the engine found this and the review does not answer it (engine_findings: fixed, accepted or not-applicable, with a note). ${x.text}`);
+    return problems.length ? failG(problems) : pass([`${open.length} point(s) of the engine answered`]);
   },
 
   backupCheck(ctx) {

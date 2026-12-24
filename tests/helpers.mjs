@@ -11,6 +11,9 @@ import { closeStore } from '../engine/lib/store.js';
 import { assertClaim } from '../engine/lib/claims.js';
 import { observeRecord } from '../engine/lib/org.js';
 
+/** What a plan says about the platform when it changes automation (since 0.4), and the bulk test that goes with it. */
+export const PLAN_PLATFORM = { access: 'The class is declared with sharing; its query and update respect the permissions of the user.', bulk: 'The method takes the whole list of the save and updates it once.', errors: 'A failed update throws, and the save fails with the message of the error.' };
+export const BULK_TEST = { id: 'T9', covers: [], kind: 'bulk', description: '200 cases of mixed priority in one save: only the High ones get the reason' };
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const FIXTURE_ORG = path.join(HERE, 'fixtures', 'org');
 
@@ -64,7 +67,12 @@ export function makeWorkspace({ overrides = {}, production = 'masked-read', comp
 /** Point the process at one of several test workspaces (each has its own stand-in orgs). */
 export const use = (ws) => { process.env.FAKE_SF_STATE = ws.stateFile; process.env.ORGTOMO_WORKSPACE = ws.root; process.env.ORGTOMO_HOME = ws.home; return ws; };
 export const fakeState = (ws, patch) => fs.writeFileSync(ws.stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(ws.stateFile, 'utf8')), ...patch }));
-export const writeOut = (ws, key, name, contract, md) => {
+/** Write a stage output exactly as given. */
+export const writeRaw = (ws, key, name, contract, md) => writeOut(ws, key, name, contract, md, { raw: true });
+export const writeOut = (ws, key, name, contract, md, { raw = false } = {}) => {
+  // Since 0.4 a plan that changes automation says how the platform rules are met and plans a bulk test. The fixtures of
+  // the older suites get that default here; a test about that gate itself writes its plan with writeRaw.
+  if (!raw && name === '03-plan' && Array.isArray(contract.components) && Array.isArray(contract.tests)) contract = { ...contract, platform: contract.platform || PLAN_PLATFORM, tests: contract.tests.some((t) => t.kind === 'bulk') ? contract.tests : [...contract.tests, BULK_TEST] };
   const dir = ws.L.ticketDir(key);
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(contract, null, 2));

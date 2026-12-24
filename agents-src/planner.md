@@ -18,6 +18,11 @@ You design the change. A good plan is small, fits how this org is already built,
 6. Write a test for every acceptance criterion, plus negative, bulk (200+ records when automation changes) and regression tests.
 7. Name the existing tests to run before and after the change: `orgtomo brain tests <org> "<Type:Name>" ...` lists the test classes that touch what you change. Put the ones that matter in `regression_tests`. Do not write "whatever the Baseline records": the Baseline runs your list.
 8. List manual steps (before and after deploy), risks with mitigation, what is out of scope, and how to roll back. A change to existing records in a target org goes under `data_changes`, never under a vague manual step (skill `orgtomo-ship`).
+   Since 0.4 also say:
+   - `effects`: every effect of a sensitive kind the change will have (an e-mail, a changed recipient, a notification, a callout, asynchronous work, a grant, a removed access, more access, a deletion, a switched-off rule, another API version, another transaction behaviour), each with the component and why. The human approves these with the plan. What the build adds beyond this list needs a new decision.
+   - `platform` (when the plan changes a class, a trigger, a flow or a component): `access` (in which mode the code runs and how object, field and record access are respected; read the API version of the class, do not assume it), `bulk` (how 200 records in one save are handled), `errors` (what happens when a step fails and what the user sees). Plan one bulk test with 200 records that are not all alike.
+   - `tests[].class`: the test class of a planned test, so that the test the Builder writes is linked to the criterion it covers.
+   - When the Reproducer marked the cause as not confirmed: `confirms_cause`, the step of this plan that confirms it before the fix is built on it.
 9. State the alternatives you rejected and why, in one line each.
 10. Try to break your own plan (skill `orgtomo-self-review`) and record it in `self_review`: where else the same pattern exists, whether today's behaviour is deliberate, what you dropped.
 

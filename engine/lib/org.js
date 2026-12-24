@@ -14,7 +14,7 @@ import { addEvidence, listEvidence, verifyReceipt } from './evidence.js';
 import { maskRecords, redactInside, redactDeep } from './mask.js';
 import { scanText, describeFindings } from './guards/data.js';
 import { emailGate, recordCanary } from './canary.js';
-import { exists, readJson, readText, writeText, listFiles, sha256File, now, fail, uniq, SOURCE_IGNORE } from './util.js';
+import { exists, readJson, readText, writeText, listFiles, sha256File, sha256, now, nowIso, appendLine, fail, uniq, SOURCE_IGNORE } from './util.js';
 import { newFindings } from './backups.js';
 import { refFromPath, parseRef, sourceGlobsFor } from './metadata.js';
 import { spawnSync } from 'node:child_process';
@@ -24,6 +24,8 @@ import { productionGate } from './prodread.js';
 import { withOrgWriter } from './leases.js';
 import { readTickets, readTicket, writeTicket } from './ticketstore.js';
 import { routeAllowsMutation } from './routes.js';
+import { intend, settle, noteEffect, reconcile as reconcileEffect, getEffect } from './effects.js';
+import { recordBase } from './behavior.js';
 
 /** Run the Salesforce CLI and return its parsed JSON result (see sfcli.js). */
 export const runSf = (args, opts) => runCli(args, opts);
@@ -152,6 +154,7 @@ export function sfdxProjectDir(root, cfg) {
 /** Back up the current org version of components before they are changed. */
 export function backup(root, cfg, { key, refs, actor }) {
   notForQuestion(root, key, 'prepare a change');
+  recordBase(root, cfg, key); // the first backup of a ticket is before its first edit: the source as it is now is the base
   const o = buildOrg(cfg);
   const outDir = path.join(layout(root).ticketDir(key), 'backup', o.name);
   const done = new Set(listEvidence(root, key).filter((e) => e.kind === 'backup').flatMap((e) => e.meta.refs || []));
@@ -186,7 +189,7 @@ export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], a
     const r = rel(root, abs);
     if (!r.startsWith(srcRoot + '/') && r !== srcRoot) fail(`Only files under ${srcRoot}/ can be deployed (got ${p}).`);
     if (!exists(abs)) fail(`Path not found: ${p}`);
-    if (fs.statSync(abs).isDirectory()) files.push(...listFiles(abs).map((f) => `${r}/${f}`)); else files.push(r);
+    if (fs.statSync(abs).isDirectory()) files.push(...listFiles(abs).map((f) => `${r}/${f}`)); else { files.push(r); if (exists(`${abs}-meta.xml`)) files.push(`${r}-meta.xml`); }
   }
   const refs = uniq(files.map((f) => refFromPath(f)).filter(Boolean));
   const backedUp = new Set(listEvidence(root, key).filter((e) => e.kind === 'backup').flatMap((e) => e.meta.refs || []));
@@ -196,21 +199,154 @@ export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], a
   const dataHits = files.flatMap((f) => newFindings(root, cfg, key, path.join(root, f)));
   if (dataHits.length) fail(`Data guard: ${describeFindings(dataHits)}`, 'DATA_GUARD');
 
-  const args = ['project', 'deploy', 'start', '--target-org', o.alias, '--wait', '30'];
-  for (const p of paths) args.push('--source-dir', path.resolve(root, p));
-  if (checkOnly) args.push('--dry-run');
-  if (tests.length) { args.push('--test-level', 'RunSpecifiedTests'); for (const t of tests) args.push('--tests', t); }
-  const r = withOrgWriter(root, receipt.org_id, () => sf(root, cfg, o, args, { cwd: sfdxProjectDir(root, cfg) }));
-  const failures = (r.result?.details?.componentFailures || r.result?.files?.filter?.((f) => f.state === 'Failed') || []).map((f) => ({ name: f.fullName, type: f.componentType || f.type, problem: f.problem || f.error }));
-  const ev = addEvidence(root, key, {
-    kind: 'deploy', org: o.name, actor, ok: r.ok, command: `deploy ${paths.join(' ')}${checkOnly ? ' (check only)' : ''}`,
-    summary: r.ok ? `${checkOnly ? 'Check-only deploy' : 'Deploy'} of ${refs.length} component(s) to ${o.name} succeeded` : `Deploy to ${o.name} failed: ${failures.length} failure(s)`,
-    payload: { refs, failures, message: r.message, status: r.result?.status, tests },
-    meta: { check_only: checkOnly, refs, files: files.map((f) => ({ file: f, sha256: sha256File(path.join(root, f)) })) },
-    scope: scopeOf(receipt),
+  // The backups are the base this change is measured against. They must still be what was taken.
+  const tampered = backupProblems(root, key);
+  if (tampered.length) fail(`The backup of this ticket is not what was recorded (${tampered.slice(0, 3).join('; ')}). Nothing was deployed. A backup that changed cannot be the way back; a human looks at it first.`, 'BACKUP_MISMATCH');
+
+  const fileList = files.map((x) => ({ file: x, sha256: sha256File(path.join(root, x)) }));
+  const digest = sha256(fileList.map((x) => `${x.file}:${x.sha256}`).join('\n')).slice(0, 16);
+  const base = ['--target-org', o.alias, ...paths.flatMap((p) => ['--source-dir', path.resolve(root, p)]), ...(tests.length ? ['--test-level', 'RunSpecifiedTests', ...tests.flatMap((t) => ['--tests', t])] : [])];
+  const cwd = sfdxProjectDir(root, cfg);
+  const failuresOf = (r) => (r.result?.details?.componentFailures || r.result?.files?.filter?.((x) => x.state === 'Failed') || []).map((x) => ({ name: x.fullName, type: x.componentType || x.type, problem: x.problem || x.error }));
+  const record = (ok, summary, payload, meta = {}) => addEvidence(root, key, { kind: 'deploy', org: o.name, actor, ok, command: `deploy ${paths.join(' ')}${checkOnly ? ' (check only)' : ''}`, summary, payload: { refs, tests, ...payload }, meta: { check_only: checkOnly, refs, files: fileList, digest, ...meta }, scope: scopeOf(receipt) });
+
+  if (checkOnly) {
+    const r = withOrgWriter(root, receipt.org_id, () => sf(root, cfg, o, ['project', 'deploy', 'start', ...base, '--dry-run', '--wait', '30'], { cwd }));
+    const failures = failuresOf(r);
+    const ev = record(r.ok, r.ok ? `Check-only deploy of ${refs.length} component(s) to ${o.name} succeeded` : `Check-only deploy to ${o.name} failed: ${failures.length} failure(s)`, { failures, message: r.message, status: r.result?.status });
+    return { ok: r.ok, org: o.name, check_only: true, components: refs, failures, message: r.ok ? undefined : r.message, evidence: ev.id };
+  }
+
+  // 1. Write the deploy down before it is sent. The key is the exact set of files: the same files are the same deploy.
+  const fx = intend(root, { key: `deploy:${key}:${digest}`, kind: 'deploy', target: o.name, ticket: key, intent: { refs, files: fileList.length, digest } });
+  if (!fx.proceed && fx.effect.state === 'committed') return { ok: true, org: o.name, check_only: false, components: refs, failures: [], evidence: fx.effect.evidence, already_deployed: true, note: 'These exact files were deployed before. Nothing was sent again.' };
+  let job = null;
+  if (!fx.proceed) {
+    // The same deploy was started before and nobody saw it end. The job that exists is looked at first; nothing new is sent meanwhile.
+    job = fx.effect.intent.job || null;
+    if (!job) fail(`A deploy of these files was started before and its job is not known. ${fx.why}`, 'DEPLOY_UNCERTAIN');
+  }
+  const statuses = [];
+  const finish = (state, ok, summary, payload, meta = {}) => {
+    const ev = record(ok, summary, { ...payload, job, statuses }, { job, statuses, ...meta });
+    const cur = getEffect(root, fx.effect.id);
+    if (cur.state === 'intended') settle(root, fx.effect.id, state, { result: { job, status: statuses.at(-1) || null }, evidence: ev.id });
+    else if (state !== 'uncertain') reconcileEffect(root, fx.effect.id, { observed: state === 'committed' ? 'committed' : 'absent', evidence: ev.id, result: { job, status: statuses.at(-1) || null } });
+    return ev;
+  };
+  return withOrgWriter(root, receipt.org_id, () => {
+    if (!job) {
+      // 2. Validate first (a check-only run). A change that does not validate is never sent.
+      const dry = sf(root, cfg, o, ['project', 'deploy', 'start', ...base, '--dry-run', '--wait', '30'], { cwd });
+      if (!dry.ok) {
+        const failures = failuresOf(dry);
+        const ev = finish('failed', false, `Deploy to ${o.name} failed: the validation found ${failures.length} failure(s), so nothing was sent`, { failures, message: dry.message, status: dry.result?.status, validated: false }, { validated: false });
+        return { ok: false, org: o.name, check_only: false, validated: false, components: refs, failures, message: dry.message, evidence: ev.id };
+      }
+      // 3. Send it as a job, and keep the job id with the record of the action.
+      const sent = sf(root, cfg, o, ['project', 'deploy', 'start', ...base, '--async'], { cwd });
+      job = sent.result?.id || null;
+      if (!sent.ok || !job) {
+        const ev = finish('failed', false, `Deploy to ${o.name} failed: the job could not be started`, { failures: failuresOf(sent), message: sent.message, validated: true }, { validated: true });
+        return { ok: false, org: o.name, check_only: false, components: refs, failures: failuresOf(sent), message: sent.message, evidence: ev.id };
+      }
+      noteEffect(root, fx.effect.id, { job });
+    }
+    // 4. Watch the job until the org says how it ended.
+    const end = watchDeploy(root, cfg, o, job, statuses);
+    const failures = failuresOf(end.report || {});
+    if (end.kind === 'pending' || end.kind === 'unknown') {
+      const ev = finish('uncertain', false, `Deploy job ${job} on ${o.name} did not reach an end that Orgtomo could read (${end.why})`, { failures, message: end.why }, { uncertain: true });
+      fail(`The deploy job ${job} on "${o.name}" has no known end yet (${end.why}). Nothing is sent again. When the org answers, run the same deploy command once more: it looks at this job first. (${ev.id})`, 'DEPLOY_UNCERTAIN');
+    }
+    if (end.kind === 'partial') {
+      const ev = finish('uncertain', false, `Deploy job ${job} on ${o.name} ended as a partial success: some components are in the org, some are not`, { failures, message: end.why }, { partial: true });
+      fail(`The deploy job ${job} on "${o.name}" succeeded only in part (${failures.length} component(s) failed). The org is in a state nobody planned. A human looks at it before anything else is deployed. (${ev.id})`, 'DEPLOY_PARTIAL');
+    }
+    if (end.kind === 'failed') {
+      const ev = finish('failed', false, `Deploy to ${o.name} failed: ${failures.length} failure(s)`, { failures, message: end.report?.message || end.why, status: statuses.at(-1), validated: true });
+      return { ok: false, org: o.name, check_only: false, components: refs, failures, message: end.report?.message || end.why, evidence: ev.id, job };
+    }
+    // 5. Read back what the org now holds and compare it with what was sent.
+    const back = readBack(root, cfg, o, refs, fileList);
+    const ok = back.different.length === 0 && back.missing.length === 0;
+    const ev = finish('committed', ok, ok ? `Deploy of ${refs.length} component(s) to ${o.name} succeeded and the org holds what was sent` : `Deploy to ${o.name} ended as Succeeded, but the org does not hold what was sent (${[...back.different, ...back.missing].slice(0, 3).join(', ')})`, { failures: [], status: 'Succeeded', readback: back, validated: true }, { validated: true, readback: { same: back.same.length, different: back.different, missing: back.missing } });
+    const t = readTicket(root, key);
+    if (t) { ((t.stages ||= {}).build ||= { status: 'pending', attempts: 0 }).deploys = (t.stages.build.deploys || 0) + 1; writeTicket(root, t); }
+    // 6. What was known about these components in this org is older than the org now.
+    appendLine(path.join(layout(root).state, 'org-changes.jsonl'), JSON.stringify({ at: nowIso(), org: o.name, org_id: receipt.org_id, kind: 'deploy-ended', ticket: key, job, refs, evidence: ev.id }));
+    if (!ok) fail(`The deploy job ${job} ended as Succeeded, but "${o.name}" does not hold what was sent: ${[...back.different.map((x) => `${x} differs`), ...back.missing.map((x) => `${x} is missing`)].join(', ')}. Tests against this org would test something else than the build. (${ev.id})`, 'READBACK_MISMATCH');
+    return { ok: true, org: o.name, check_only: false, components: refs, failures: [], evidence: ev.id, job, statuses, readback: { same: back.same.length } };
   });
-  if (!checkOnly) { const t = readTicket(root, key); if (t) { ((t.stages ||= {}).build ||= { status: 'pending', attempts: 0 }).deploys = (t.stages.build.deploys || 0) + 1; writeTicket(root, t); } }
-  return { ok: r.ok, org: o.name, check_only: checkOnly, components: refs, failures, message: r.ok ? undefined : r.message, evidence: ev.id };
+}
+
+/** How a deploy job stands, from the status the org reports (Metadata API DeployResult.status; the CLI spells the finalizing ones a little differently). */
+export function deployJobKind(status) {
+  const st = String(status || '');
+  if (st === 'Succeeded') return 'succeeded';
+  if (st === 'SucceededPartial') return 'partial';
+  if (/^Finalizing.*Failed$/.test(st)) return 'unknown'; // the deploy itself may have landed; only a look at the org tells
+  if (['Pending', 'InProgress', 'Queued', 'Canceling'].includes(st) || /^Finalizing/.test(st)) return 'pending';
+  if (['Failed', 'Canceled'].includes(st)) return 'failed';
+  return 'unknown';
+}
+
+/** Ask the org about a deploy job until it ended, or until the time allowed is over. */
+function watchDeploy(root, cfg, o, job, statuses) {
+  const pollMs = process.env.ORGTOMO_POLL_MS !== undefined ? Number(process.env.ORGTOMO_POLL_MS) : Number(cfg.pipeline.deploy?.poll_seconds ?? 5) * 1000;
+  const maxPolls = Math.max(1, Number(cfg.pipeline.deploy?.max_polls ?? 360));
+  let silent = 0;
+  for (let i = 0; i < maxPolls; i++) {
+    const r = sf(root, cfg, o, ['project', 'deploy', 'report', '--target-org', o.alias, '--job-id', job]);
+    const status = r.result?.status;
+    if (!status) {
+      // The org did not answer the question. That says nothing about the job.
+      silent += 1;
+      if (silent >= 3) return { kind: 'unknown', why: `the org did not answer ${silent} status requests in a row: ${String(r.message || '').slice(0, 160)}` };
+    } else {
+      silent = 0;
+      if (statuses.at(-1) !== status) statuses.push(status);
+      const kind = deployJobKind(status);
+      if (kind === 'succeeded') return { kind, report: r };
+      if (kind === 'partial') return { kind, report: r, why: 'SucceededPartial' };
+      if (kind === 'failed') return { kind, report: r, why: status };
+      if (kind === 'unknown') return { kind, report: r, why: `the org reported the status "${status}"` };
+    }
+    if (pollMs > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pollMs);
+  }
+  return { kind: 'pending', why: `the job was still "${statuses.at(-1) || 'not reported'}" after ${maxPolls} status requests` };
+}
+
+/** Retrieve the deployed components again and compare them with the files that were sent. */
+function readBack(root, cfg, o, refs, fileList) {
+  const outDir = path.join(layout(root).state, 'tmp', 'readback', `${now().getTime()}-${process.pid}`);
+  const out = { same: [], different: [], missing: [] };
+  try {
+    const r = retrieve(root, cfg, { org: o.name, refs, outDir, key: null });
+    for (const x of fileList) {
+      const ref = refFromPath(x.file);
+      const got = r.files.find((y) => refFromPath(y.file) === ref && path.basename(y.file) === path.basename(x.file));
+      if (!got) out.missing.push(x.file);
+      else if (normalise(readText(path.join(root, x.file))) === normalise(readText(path.join(outDir, got.file)))) out.same.push(x.file);
+      else out.different.push(x.file);
+    }
+  } finally { fs.rmSync(outDir, { recursive: true, force: true }); }
+  return out;
+}
+
+/** Backups whose files are no longer the ones that were recorded. */
+export function backupProblems(root, key) {
+  const problems = [];
+  for (const e of listEvidence(root, key).filter((x) => x.kind === 'backup')) {
+    const v = verifyReceipt(root, key, e.id);
+    if (!v.ok) { problems.push(`${e.id}: ${v.reason}`); continue; }
+    for (const x of v.payload?.files || []) {
+      const abs = path.join(root, v.payload.dir, x.file);
+      if (!exists(abs)) problems.push(`${x.file} is gone from the backup (${e.id})`);
+      else if (sha256File(abs) !== x.sha256) problems.push(`${x.file} was changed after it was backed up (${e.id})`);
+    }
+  }
+  return problems;
 }
 
 /** Run anonymous Apex from a file in an org where test data is allowed. */

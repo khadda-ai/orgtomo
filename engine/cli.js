@@ -250,7 +250,12 @@ async function run() {
       if (sub === 'backup') { const k = need(pos[0], 'ticket key'); return print(forTicket(root, cfg, k, 'org backup', () => O.backup(root, cfg, { key: k, refs: pos.slice(1), actor }))); }
       if (sub === 'deploy') {
         if (actor && !['builder', 'human'].includes(actor)) fail('Only the Builder deploys to the build org.', 'WRONG_ACTOR');
-        return print(O.deploy(root, cfg, { key: need(pos[0], 'ticket key'), paths: pos.slice(1), checkOnly: Boolean(opt.check), tests: list(opt.test), actor, ticket: ticketOf(root, pos[0]) }));
+        try { return print(O.deploy(root, cfg, { key: need(pos[0], 'ticket key'), paths: pos.slice(1), checkOnly: Boolean(opt.check), tests: list(opt.test), actor, ticket: ticketOf(root, pos[0]) })); } catch (e) {
+          // A deploy whose end is not known, that landed in part, or that left the org different from what was sent is not something an
+          // agent retries: the ticket waits for a human at once.
+          if (e instanceof OrgtomoError && ['DEPLOY_UNCERTAIN', 'DEPLOY_PARTIAL', 'READBACK_MISMATCH', 'BACKUP_MISMATCH'].includes(e.code)) { try { T.block(root, cfg, pos[0], { reason: e.message, actor, source: 'engine', kind: 'infra' }); } catch { /* already blocked */ } }
+          throw e;
+        }
       }
       if (sub === 'apex-run') return print(O.apexRun(root, cfg, { org: need(pos[0], 'org'), file: need(opt.file, '--file'), key, actor }));
       if (sub === 'test') return print(O.apexTest(root, cfg, { org: need(pos[0], 'org'), classes: list(opt.class), tests: list(opt.test), key, actor }));

@@ -52,7 +52,7 @@ stages:
     owner: planner
     output: 03-plan
     contract: plan
-    gates: [contract, evidence, plan-grounding, plan-coverage, naming-plan, self-review]
+    gates: [contract, evidence, plan-grounding, plan-coverage, plan-platform, naming-plan, self-review]
     lead_verify: true
 
   - id: build
@@ -60,7 +60,7 @@ stages:
     before: [baseline]
     output: 04-build
     contract: build
-    gates: [contract, scope-check, backup-check, naming-lint, comment-lint, format-lint, forbidden-lint, data-safe, deploy-check]
+    gates: [contract, scope-check, behavior-scope, backup-check, naming-lint, comment-lint, format-lint, forbidden-lint, conventions-check, platform-checks, data-safe, deploy-check]
     lead_verify: true
 
   - id: test
@@ -78,7 +78,7 @@ stages:
     owner: reviewer
     output: 06-review
     contract: review
-    gates: [contract, evidence, review-rubric, reviewer-independence]
+    gates: [contract, evidence, review-rubric, review-findings, reviewer-independence]
     lead_verify: false
     lite: light
     on_verdict:

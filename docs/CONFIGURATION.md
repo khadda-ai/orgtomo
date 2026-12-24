@@ -135,6 +135,61 @@ forbidden:
 - Existing components are never renamed to fit a rule; lints look at new names and changed lines.
 - `forbidden` entries: `pattern` (regular expression), `files` and optional `except` (globs on the file name), `why`.
 
+### Positive rules (0.4)
+
+`forbidden` says what code must not contain. `rules` says what it must do. Nothing is set by default, because the logger and its calls are yours.
+
+```yaml
+logging:
+  apex:
+    error: [Logger.error]                  # the calls that count as "logged"
+    info: [Logger.info]
+    persist: [Logger.saveLog]              # the call that writes the log
+    persist_in: [trigger, aura, invocable, rest, queueable, batch, schedulable]   # where it belongs: entry points
+    correlation: [Logger.setCorrelationId] # required where work leaves the transaction
+    forbidden: [System.debug]              # named in the message when it is used instead
+    sensitive: ["*email*", "*phone*", "password", "token"]   # names that must not appear in a log call
+  lwc:
+    import: "c/logger"
+    forbidden: [console.log, console.error]
+rules:
+  - id: apex-catch-logs
+    applies_to: { types: [ApexClass, ApexTrigger], names: ["Case*"] }   # names is optional
+    require: logged-catch
+    prohibit: ["System\\.debug\\("]        # alternatives this rule refuses (patterns)
+    proof: static                          # or { test: "LoggerTest.*" }: a recorded test run must have passed
+    owner: platform team
+    exceptions:
+      - { component: "ApexClass:OldThing", reason: "rewritten next quarter", expires: "2027-06-30" }
+```
+
+| `require` | What must be true in the code this build wrote |
+|---|---|
+| `logged-catch` | Every catch block logs through `logging.apex.error` or passes the error on |
+| `sanitized-log` | A log call passes no name from `sensitive` and no whole serialized record |
+| `single-persist` | The log is written once, in an entry point, never in a loop; an entry point that logs also writes |
+| `correlation` | Where work leaves the transaction (a queued job, a batch, a callout, a platform event) the correlation id is set |
+| `propagate` | A catch block in inner code throws; an entry point throws a message for the caller or logs |
+| `client-logger` | A component uses the client logger, not the browser console |
+| `{ pattern: "..." }` | The file contains the pattern |
+
+A rule needs an owner. An exception needs a reason and an end date; after that date it excuses nothing and the gate says so. Only lines this build wrote are judged (compared with the backup).
+
+### Approvers and deploys (0.4, `pipeline.yaml`)
+
+```yaml
+approvers:               # optional. Without it, whoever works at this machine may approve
+  plan: [alex]
+  review: [alex, sam]
+deploy:
+  poll_seconds: 5        # time between two status requests of a deploy job
+  max_polls: 360         # after that the job is "uncertain"; nothing is sent again
+loop:
+  max: 2                 # repairs per ticket: 0, 1 or 2
+```
+
+A name in `approvers` is the operating-system user (or `ORGTOMO_USER`). An approval by somebody who is not on the list any more does not stand.
+
 ## capabilities.yaml
 
 ```yaml

@@ -89,12 +89,16 @@ export function driver(ws, key, { type = 'bug', reportedAs = null } = {}) {
       if (approveIt) approve('plan');
       return r;
     },
-    /** Change the class (each build adds its own change line), back up, deploy, submit. */
-    build({ more = {} } = {}) {
+    /**
+     * Change the class (each build adds its own change line), back up, deploy, submit.
+     * edit: more changes to the source before the deploy; paths: more paths to deploy; refs: more components to back up first;
+     * expectPass false: return the gate result instead of failing the test.
+     */
+    build({ more = {}, edit = null, paths = [], refs = [], expectPass = true } = {}) {
       builds += 1;
       if (!fs.existsSync(path.join(dir(), '00-baseline.json'))) {
         failing(false);
-        const bk = O.backup(root, cfg(), { key, refs: ['ApexClass:CaseService', 'ApexClass:CaseServiceTest'], actor: 'baseline' });
+        const bk = O.backup(root, cfg(), { key, refs: ['ApexClass:CaseService', 'ApexClass:CaseServiceTest', ...refs], actor: 'baseline' });
         const base = O.apexTest(root, cfg(), { org: 'dev', classes: ['CaseServiceTest'], key, actor: 'baseline' });
         writeOut(ws, key, '00-baseline', { key, backups: bk.backed_up.map((ref) => ({ ref, status: 'backed_up', evidence: bk.evidence })), tests: [{ name: TEST, outcome: 'pass', evidence: base.evidence }] });
       }
@@ -103,9 +107,11 @@ export function driver(ws, key, { type = 'bug', reportedAs = null } = {}) {
         const abs = path.join(root, f);
         fs.writeFileSync(abs, fs.readFileSync(abs, 'utf8').replace(anchor, `// ${day} | ${key} | Orgtomo | build ${builds}\n${anchor.startsWith('@') ? '' : '    '}${anchor}`));
       }
-      const dep = O.deploy(root, cfg(), { key, paths: [CLS, TCLS], actor: 'builder', ticket: ticket() });
+      if (edit) edit(root);
+      const dep = O.deploy(root, cfg(), { key, paths: [CLS, TCLS, ...paths], actor: 'builder', ticket: ticket() });
       writeOut(ws, key, '04-build', { key, components: [{ ref: 'ApexClass:CaseService', path: CLS, change: 'modify' }, { ref: 'ApexClass:CaseServiceTest', path: TCLS, change: 'modify' }], deviations: [], deploy: { org: 'dev', evidence: dep.evidence }, unit_tests_added: ['CaseServiceTest'], claims: [{ id: 'C1', text: 'Both classes were deployed to dev without failures.', proof: [dep.evidence] }], ...more });
-      const r = must('build', 'builder'); lead('build'); approve('build');
+      const r = expectPass ? must('build', 'builder') : submit('build', 'builder');
+      if (r.passed) { lead('build'); approve('build'); }
       return { ...r, deploy: dep.evidence, builds };
     },
     /** fail: the test run really fails, and the report says so. */
