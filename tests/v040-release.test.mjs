@@ -13,6 +13,7 @@ import { discoverTests } from '../scripts/tests-list.mjs';
 import { scanText, scanTree, scanCommits, branchState, branchProblems, packProblems, extraPatterns, preflight, SECRET_PATTERNS } from '../scripts/preflight.mjs';
 import { conformance, LEVELS } from '../engine/lib/hosts/conformance.js';
 import { witnessSettings } from '../engine/lib/graph/witness.js';
+import { parse } from '../engine/lib/yaml.js';
 
 const REPO = path.join(HERE, '..');
 const json = (p) => JSON.parse(fs.readFileSync(path.join(REPO, p), 'utf8'));
@@ -209,6 +210,33 @@ test('release: the verification page calls no gate of the stage machine "not wir
     assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), [], `under "${section.split('\n')[0]}"`);
   }
   assert.ok(rows > 150, `${rows} rows read`);
+});
+
+test('release: no default setting ships whose name nothing but the configuration writers know', () => {
+  const walk = (dir) => fs.readdirSync(path.join(REPO, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'vendor' ? [] : walk(`${dir}/${e.name}`)) : [`${dir}/${e.name}`]));
+  // the code that only writes configuration files does not count as a reader of a setting
+  const writers = ['engine/lib/setup.js', 'engine/lib/onboarding.js', 'engine/lib/demo.js'];
+  const readers = ['engine', 'agents-src', 'skills-src', 'commands'].flatMap(walk).filter((f) => /\.(js|mjs|md|html)$/.test(f) && !writers.includes(f)).map((f) => text(f));
+  // a list a person keeps: the page says that the engine does not run it
+  const forPeople = ['pipeline.drift_check'];
+  assert.match(text('docs/CONFIGURATION.md'), /\| `drift_check` \|[^\n]*The engine does not run the comparison by itself/);
+  const unread = [];
+  let seen = 0;
+  for (const file of ['pipeline', 'safety', 'features', 'conventions', 'agents']) {
+    const leaves = [];
+    const go = (o, at) => { for (const [k, v] of Object.entries(o || {})) { if (v && typeof v === 'object' && !Array.isArray(v)) go(v, [...at, k]); else leaves.push([...at, k]); } };
+    go(parse(text(`spec/defaults/${file}.yaml`)), [file]);
+    for (const key of leaves) {
+      seen += 1;
+      const name = new RegExp(['\\b', key.at(-1).replace(/[^A-Za-z0-9_]/g, '\\$&'), '\\b'].join(''));
+      if (!forPeople.includes(key.join('.')) && !readers.some((t) => name.test(t))) unread.push(key.join('.'));
+    }
+  }
+  assert.ok(seen > 100, `${seen} settings looked at`);
+  assert.deepEqual(unread, []);
+  // the one that was removed for this reason stays out of the default file and of the page
+  assert.doesNotMatch(text('spec/defaults/pipeline.yaml'), /max_test_classes/);
+  assert.doesNotMatch(text('docs/CONFIGURATION.md'), /max_test_classes/);
 });
 
 test('preflight: private words, secrets, a protected branch, a branch behind its base and uncommitted work stop publication', () => {

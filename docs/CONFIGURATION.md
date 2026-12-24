@@ -47,7 +47,6 @@ Two orgs, three or more: add as many entries as you have. Exactly one has role `
 | `brain.snapshots.backoff_minutes` | 15 | Wait after the org refuses for its request limit; twice as long after each further refusal, four hours at most |
 | `discover.org` | empty | The org studied by business discovery |
 | `discover.types` | see file | Extra metadata a discovery run retrieves: process, access and app metadata |
-| `baseline.max_test_classes` | 40 | A longer regression list is a human decision before it is run |
 | `api_version` | empty | Used for deploy packs when `sfdx-project.json` has no `sourceApiVersion` |
 | `keep_going` | true | The Lead does not stop between stages until a human gate |
 

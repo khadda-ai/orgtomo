@@ -46,6 +46,10 @@ Everything in this release was tested offline, against stand-ins for the Salesfo
 - An agent command that sets any `ORGTOMO_*` variable is refused (0.3 refused four of them).
 - The CI job has 30 minutes.
 
+### Removed
+
+- `baseline.max_test_classes` from the default `pipeline.yaml` and from the configuration page. No part of the engine ever read it, in 0.3 or in 0.4, so it limited nothing. A workspace that still has the key loses nothing.
+
 ### Fixed
 
 - `orgtomo hosts`, `orgtomo doctor`, the README and [docs/HOSTS.md](docs/HOSTS.md) no longer say that Claude Code was run on the real host. 0.3 said so. No real session is on record: the files for Claude Code are generated and tested offline, and what was observed on a real install is listed with its date in [docs/VERIFICATION.md](docs/VERIFICATION.md).

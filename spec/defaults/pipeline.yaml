@@ -76,9 +76,6 @@ deploy:                      # deploys to the build org: validated first, sent a
   poll_seconds: 5            # time between two status requests of a deploy job
   max_polls: 360             # after this many requests without an end, the job is "uncertain" and nothing is sent again
 
-baseline:
-  max_test_classes: 40       # a longer regression list is a human decision before it is run
-
 keep_going: true             # the Lead does not stop between stages until a human gate
 
 # Tests that run on this machine (not in an org). "orgtomo qa jest <KEY>" runs this command in the source folder of
