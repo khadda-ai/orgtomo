@@ -31,6 +31,10 @@ connectors:
   ephemeral_minutes: 60            # how long the text of an imported item is kept when no period was approved for its source
   max_retention_days: 30           # the longest period a person can approve for one source (orgtomo human source-retention)
 
+# Reader views (orgtomo views ...): the language a result is shown in when a person has no verified language of their own.
+language:
+  default: en                      # en | hi | hinglish
+
 # Coding tools Orgtomo writes files for: claude-code | codex | cursor | copilot | antigravity.
 # Change it with: orgtomo hosts add <id> / orgtomo hosts remove <id>. See docs/HOSTS.md.
 # Only Claude Code has been run on the real host. The others are built from the vendors' documentation.

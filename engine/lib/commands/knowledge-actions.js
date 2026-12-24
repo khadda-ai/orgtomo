@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as C from '../connectors/index.js';
 import * as I from '../intent.js';
+import { setPerson } from '../people.js';
 import { assertInside } from '../scope.js';
 import { sha256, fail } from '../util.js';
 import { parseWords } from './words.js';
@@ -78,6 +79,21 @@ export function intentDismiss(root, cfg, words, { source } = {}) {
 intentDismiss.summary = 'Dismiss a proposed change, with the reason.';
 intentDismiss.usage = '<IP-id> <reason>';
 
+// ------------------------------------------------------------------ reader preferences
+
+const PREF_WORDS = { role: 'view_role', language: 'language', detail: 'detail_level', glossary: 'glossary' };
+
+export function personPrefs(root, cfg, words, { source } = {}) {
+  const { pos, kv } = parseWords(words, { source });
+  const name = need(pos.join(' ').trim(), 'the name of the person');
+  const unknown = Object.keys(kv).filter((k) => !Object.hasOwn(PREF_WORDS, k));
+  if (unknown.length) fail(`"${unknown[0]}" is not a reader preference. Use: ${Object.keys(PREF_WORDS).join(', ')}.`, 'BAD_PREFERENCE');
+  if (!Object.keys(kv).length) fail('Give at least one of: role=<ba|developer|qa|lead|manager> language=<en|hi|hinglish> detail=<short|medium|detailed> glossary="word=>their word;..."', 'MISSING');
+  return setPerson(root, cfg, name, Object.fromEntries(Object.entries(kv).map(([k, v]) => [PREF_WORDS[k], v])), { source: 'human' });
+}
+personPrefs.summary = 'Set how results are shown to one person: the role they read as, language, detail and their own words for things.';
+personPrefs.usage = '<Name> [role=ba|developer|qa|lead|manager] [language=en|hi|hinglish] [detail=short|medium|detailed] [glossary="word=>their word;..."]';
+
 export const KNOWLEDGE_ACTIONS = {
   'source-bind': sourceBind,
   'source-revoke': sourceRevoke,
@@ -86,4 +102,5 @@ export const KNOWLEDGE_ACTIONS = {
   'import-file': importFile,
   'intent-adopt': intentAdopt,
   'intent-dismiss': intentDismiss,
+  'person-prefs': personPrefs,
 };

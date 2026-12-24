@@ -64,6 +64,7 @@ Actions that only a person may take and that have no slash command of their own.
 | `orgtomo human import-file <source id> <file>` | Bring a hand-over file into a source yourself (files and trackers without a read tool) |
 | `orgtomo human intent-adopt <IP-id> [final] [note]` | Adopt a proposed change of acceptance criteria or of who receives something. The checks of the changed criteria are withdrawn and the affected work is planned again. `final`: a tentative note has become a decision |
 | `orgtomo human intent-dismiss <IP-id> <reason>` | Dismiss a proposed change, with the reason |
+| `orgtomo human person-prefs <Name> [role=...] [language=...] [detail=...] [glossary="word=>their word;..."]` | Set how results are shown to one person: the role they read as (`ba`, `developer`, `qa`, `lead`, `manager`), language (`en`, `hi`, `hinglish`), detail and their own words for things |
 
 ## Engine commands (agents)
 
@@ -186,6 +187,15 @@ Read-only. The engine has no network client: a read tool of the host, or a file 
 `orgtomo meetings propose --file <proposal.json>` (`--file -` reads standard input; contract `intent-proposal`) turns what a note says about a ticket into a proposal: a link and a before/after difference of the acceptance criteria. The engine reads the "before" from the ticket itself and answers `REVIEW` (waits for the owner), `PRESERVE_NEW` (the note is older than the approval in force; it cannot be adopted) or `DATA_ONLY` (the note asks for an action; it is kept as information). `orgtomo meetings ingest` makes the same proposals from the links of a meeting.  
 `orgtomo intent list [KEY] [--status review]`, `orgtomo intent show <IP-id>`, `orgtomo intent criteria <KEY>` (the criteria in force, with every adopted decision applied), `orgtomo intent check --text "<text>"` (does a text read like an instruction).  
 Only a person adopts or dismisses a proposal: see the human actions above.
+
+### Reader views and languages (0.4)
+
+`orgtomo views fact <KEY>` builds the result of a ticket from the ticket's own records (contract `result`); what is not on record is marked unknown with the reason.  
+`orgtomo views render <KEY> --for "<Name>"` shows it to one person, in the role, language, detail and words that were verified for them. `--lang` and `--detail` can be chosen for one call; a view of another role under a person's name is refused. `orgtomo views render <KEY> --role <ba|developer|qa|lead|manager> [--lang en|hi|hinglish] [--detail short|medium|detailed]` shows it by role. `orgtomo views all <KEY>` gives all five. Add `--file <result.json>` to show a result that was written by hand.  
+`orgtomo views check <KEY> (--for "<Name>" | --role <role>) --draft <file>` checks a text somebody wrote for that reader: identifiers exact, numbers unchanged, unknowns named, nothing of another role in it.  
+`orgtomo views draft <KEY> (--for "<Name>" | --role <role>) [--draft <file>] [--channel tracker|chat|email]` stores the view, or a checked text, as a local draft file. Nothing is sent.  
+`orgtomo views langs` lists the languages and how many words each one still lacks.  
+`orgtomo people prefer --person "<Name>" --field <view_role|language|detail_level|glossary> --value <value> --basis "<where>"` proposes a reader preference; it counts only after a person confirmed it (`/orgtomo:people confirm <P-id>`).
 
 ### Workspace and project
 

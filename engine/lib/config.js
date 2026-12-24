@@ -142,6 +142,7 @@ export function validateConfig(cfg) {
   const cn = cfg.features.connectors || {};
   for (const k of ['ephemeral_minutes', 'max_retention_days']) if (cn[k] !== undefined && !(Number.isInteger(cn[k]) && cn[k] >= 1)) errors.push(`features.yaml: connectors.${k} must be a whole number of 1 or more.`);
   if (cn.enabled !== undefined && typeof cn.enabled !== 'boolean') errors.push('features.yaml: connectors.enabled must be true or false.');
+  if (cfg.features.language?.default !== undefined && !['en', 'hi', 'hinglish'].includes(cfg.features.language.default)) errors.push('features.yaml: language.default must be en, hi or hinglish.');
   // Hosts: the coding tools whose files sync writes. A workspace without the key gets the default (Claude Code only).
   for (const p of hostListProblems(cfg.features.hosts)) errors.push(`features.yaml: ${p}`);
   return { errors, warnings };

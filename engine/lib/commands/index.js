@@ -11,6 +11,8 @@ import effects from './effects.js';
 import connectors from './connectors.js';
 import intent from './intent.js';
 import meetingsPropose from './meetings-propose.js';
+import views from './views.js';
+import peoplePrefer from './people-prefer.js';
 
 export const COMMANDS = {
   migrate,
@@ -22,4 +24,6 @@ export const COMMANDS = {
   connectors,
   intent,
   'meetings propose': meetingsPropose,
+  views,
+  'people prefer': peoplePrefer,
 };

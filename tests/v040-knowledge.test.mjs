@@ -13,6 +13,9 @@ import { SLACK, JIRA, MAIL, NOTES, TRACKER, FILES, item, batch, sign } from './f
 import * as C from '../engine/lib/connectors/index.js';
 import * as M from '../engine/lib/meetings.js';
 import * as I from '../engine/lib/intent.js';
+import * as P from '../engine/lib/people.js';
+import * as V from '../engine/lib/views.js';
+import { LANGS, LANGUAGES, t, tr, missing, extra, keys, resolveLang, createTranslator } from '../engine/lib/i18n/index.js';
 import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
 import { handle } from '../engine/lib/hook.js';
@@ -750,4 +753,304 @@ test('decisions: proposals are made and read through commands, and a note that n
     assert.deepEqual(gone.diff, [], 'its text is gone too');
     assert.throws(() => I.adopt(root, cfg, 'IP-0001', { by: 'human', source: 'terminal' }), code('NOT_OPEN'));
   } finally { done(ws); }
+});
+
+// ------------------------------------------------------------------ language and reader views
+
+/** One result, the way a QA failure looks when the test org runs an earlier version of an automation. Invented ids. */
+const FACT = {
+  ticket: 'CS-41', title: 'Reason on escalated cases', outcome: 'FAIL', org: 'uat',
+  counts: { criteria: 3, passed: 2, failed: 1, on_hold: 0, not_checked: 0 },
+  business: {
+    summary: { en: 'Urgent cases still do not get the reason in the test org.', hi: 'जाँच वाले org में Urgent cases को अभी भी reason नहीं मिल रहा है।' },
+    example: { given: 'an Urgent case of a partner account', when: 'the agent saves it', then: 'the reason must be Auto, and today it stays empty' },
+    exception: 'Urgent cases are treated like High cases for partner accounts only.',
+    impact: 'Support still sets the reason by hand for about 37 cases a week.',
+  },
+  technical: {
+    components: ['Flow:Case_Before_Save', 'ApexClass:CaseService'],
+    active_version: '301Fx0000001AAAIA2', expected_version: '301Fx0000002BBBIA2',
+    source: { path: 'force-app/main/default/flows/Case_Before_Save.flow-meta.xml', line: 118 },
+    build_digest: 'sha256:9f2c4e7a11b0',
+    assertion: { subject: '500Fx00000KQ7ZZIA1', field: 'Escalation_Reason__c', operator: 'equals', expected: 'Auto', actual: null, evidence: 'E014' },
+  },
+  testing: {
+    fixture: 'One Urgent case on the test account of the project',
+    actor: 'Support_Agent_Persona',
+    expectation: 'High and Urgent priority cases get the reason Auto.',
+    observed: 'The reason stayed empty after the save.',
+    steps: ['Log in as the support agent persona.', 'Create an Urgent case.', 'Save and read the reason back.'],
+    evidence: ['E014', 'E015'],
+  },
+  risk: { level: 'high', items: ['The test org runs the earlier version of the automation.'], blocked_by: 'The approved version is not active in uat.', safe_next: 'Ask the release owner to activate the approved version, then run the retest.' },
+  decision: { question: 'UAT is on the earlier automation. Should the release owner activate the approved revision before the retest?', options: ['Activate the approved revision, then retest.', 'Keep the earlier revision and move the retest.'], owner: 'Release owner', needed_by: { unknown: true, why: 'no date was given' }, impact: 'The retest cannot pass until the approved revision is active.' },
+};
+/** Things only one role is shown. If one of them turns up in another role's view, data leaked. */
+const ONLY = {
+  ba: ['an Urgent case of a partner account', 'for partner accounts only', 'by hand for about'],
+  developer: ['Flow:Case_Before_Save', 'ApexClass:CaseService', '301Fx0000001AAAIA2', '301Fx0000002BBBIA2', 'Case_Before_Save.flow-meta.xml', 'sha256:9f2c4e7a11b0', '500Fx00000KQ7ZZIA1', 'Escalation_Reason__c'],
+  qa: ['Support_Agent_Persona', 'E015', 'One Urgent case on the test account', 'Save and read the reason back'],
+  lead: ['The test org runs the earlier version', 'Ask the release owner to activate'],
+  manager: ['Should the release owner activate the approved revision', 'Keep the earlier revision and move the retest', 'Release owner'],
+};
+const DETAILS = ['short', 'medium', 'detailed'];
+/** Numbers that stand alone in a text: not part of an id, a date or a list marker. */
+const numbersIn = (text) => (text.replace(/^\s*\d+[.)]\s/gm, '').match(/(?<![\w.#/:`-])\d+(?:\.\d+)?(?![\w/:`-])/g) || []).sort();
+const peopleOn = (ws) => setConfigValue(ws.root, 'features', 'people_profiles.enabled', true);
+
+test('views: one result is shown as a business example, a developer path, QA steps, a lead\'s risk note and a manager\'s decision draft', () => {
+  const view = Object.fromEntries(V.ROLES.map((role) => [role, V.render(FACT, { role, lang: 'en', detail: 'detailed' })]));
+  assert.deepEqual(V.ROLES, ['ba', 'developer', 'qa', 'lead', 'manager']);
+  // every reader gets the same head: the ticket, the result, the same numbers
+  for (const role of V.ROLES) {
+    assert.match(view[role].text, /^# CS-41: Reason on escalated cases\n\nResult: a check failed in `uat`\.\nAcceptance criteria: 3\. Passed: 2\. Failed: 1\. On hold: 0\. Not checked: 0\./, role);
+    assert.equal(view[role].sent, false);
+  }
+  assert.match(view.ba.text, /## Example for the business[\s\S]*Given: an Urgent case of a partner account[\s\S]*When: the agent saves it[\s\S]*Then: the reason must be Auto, and today it stays empty[\s\S]*Exception agreed with the customer:\*\* Urgent cases are treated like High cases for partner accounts only\./);
+  assert.match(view.developer.text, /## Path for the developer[\s\S]*`Flow:Case_Before_Save`, `ApexClass:CaseService`[\s\S]*Active version in the org:\*\* `301Fx0000001AAAIA2`[\s\S]*Approved version:\*\* `301Fx0000002BBBIA2`[\s\S]*`force-app\/main\/default\/flows\/Case_Before_Save\.flow-meta\.xml` line 118[\s\S]*`sha256:9f2c4e7a11b0`[\s\S]*Failing assertion[\s\S]*`500Fx00000KQ7ZZIA1`[\s\S]*`Escalation_Reason__c`[\s\S]*`equals`[\s\S]*Expected: `Auto`[\s\S]*Actual: `null`[\s\S]*`E014`/);
+  assert.match(view.qa.text, /## Steps for QA[\s\S]*Test data:\*\* One Urgent case on the test account[\s\S]*Acting user:\*\* `Support_Agent_Persona`[\s\S]*Original expectation:\*\* High and Urgent priority cases get the reason Auto\.[\s\S]*1\. Log in as the support agent persona\.\n\s*2\. Create an Urgent case\.\n\s*3\. Save and read the reason back\.[\s\S]*`E014`, `E015`/);
+  assert.match(view.lead.text, /## Risk note for the lead[\s\S]*Risk:\*\* high[\s\S]*The test org runs the earlier version of the automation\.[\s\S]*Blocked by:\*\* The approved version is not active in uat\.[\s\S]*Next safe action:\*\* Ask the release owner to activate the approved version, then run the retest\./);
+  assert.match(view.manager.text, /## Decision draft for the manager[\s\S]*Decision needed:\*\* UAT is on the earlier automation\. Should the release owner activate the approved revision before the retest\?[\s\S]*1\. Activate the approved revision, then retest\.\n\s*2\. Keep the earlier revision and move the retest\.[\s\S]*Who decides:\*\* Release owner[\s\S]*Needed by:\*\* unknown \(no date was given\)/);
+  // nobody is shown what belongs to another role
+  for (const role of V.ROLES) for (const other of V.ROLES.filter((r) => r !== role)) for (const token of ONLY[other]) assert.ok(!view[role].text.includes(token), `the ${role} view shows "${token}", which is for the ${other}`);
+  for (const role of V.ROLES) for (const token of ONLY[role]) assert.ok(view[role].text.includes(token), `the ${role} view lacks "${token}"`);
+  // a result that is not in the agreed shape is refused, not guessed at
+  assert.throws(() => V.render({ ...FACT, outcome: 'GREEN' }, { role: 'ba' }), code('BAD_RESULT'));
+  assert.throws(() => V.render({ ...FACT, secret: { token: 'x' } }, { role: 'ba' }), code('BAD_RESULT'));
+  assert.throws(() => V.render(FACT, { role: 'auditor' }), code('BAD_ROLE'));
+  assert.throws(() => V.render(FACT, { role: 'ba', detail: 'everything' }), code('BAD_DETAIL'));
+});
+
+test('language: Hindi and Hinglish keep API names, ids and numbers exactly, and what is unknown stays unknown', () => {
+  assert.deepEqual(LANGS, ['en', 'hi', 'hinglish']);
+  assert.deepEqual(Object.keys(LANGUAGES), LANGS);
+  // the shipped languages are complete; a gap would show here as a list of keys, not as a silent English word
+  assert.deepEqual([missing('hi'), missing('hinglish'), extra('hi'), extra('hinglish')], [[], [], [], []]);
+  assert.ok(keys().length > 100);
+  for (const k of ['status.awaiting_human', 'status.blocked', 'stage.plan', 'stage.review', 'state.stale', 'state.unknown', 'ui.waiting_for_you', 'ui.next_safe_action', 'ui.blocked', 'ui.evidence_age', 'outcome.HOLD', 'role.manager']) {
+    for (const lang of LANGS) assert.ok(t(lang, k).length > 1 && !t(lang, k).startsWith('[['), `${lang} ${k}`);
+    assert.notEqual(t('hi', k), t('en', k), `${k} has its own Hindi wording`);
+  }
+  assert.equal(t('hi', 'ui.next_safe_action'), 'अगला सुरक्षित कदम');
+  assert.equal(t('hinglish', 'ui.waiting_for_you'), 'Aapka wait ho raha hai');
+  for (const lang of ['hi', 'hinglish']) for (const k of keys()) assert.ok(!/[०-९]/.test(t(lang, k)), `${lang} ${k} uses the digits 0-9`);
+  // falling back to English is visible
+  assert.deepEqual(tr('fr', 'status.blocked'), { text: 'Blocked', lang: 'en', requested: 'fr', fallback: true, missing: false, unfilled: [] });
+  assert.equal(tr('hi', 'status.blocked').fallback, false);
+  const partial = createTranslator({ en: { hello: 'Hello {name}', bye: 'Goodbye' }, hi: { hello: 'नमस्ते {name}' } });
+  assert.deepEqual(partial.tr('hi', 'bye'), { text: 'Goodbye', lang: 'en', requested: 'hi', fallback: true, missing: false, unfilled: [] });
+  assert.deepEqual(partial.missing('hi'), ['bye']);
+  assert.equal(partial.t('hi', 'hello', { name: 'Case_Before_Save' }), 'नमस्ते Case_Before_Save');
+  assert.deepEqual(partial.tr('hi', 'hello').unfilled, ['name']);
+  assert.deepEqual(partial.tr('en', 'nope'), { text: '[[nope]]', lang: 'en', requested: 'en', fallback: false, missing: true, unfilled: [] });
+  assert.deepEqual([resolveLang('Hindi'), resolveLang('hi-Latn'), resolveLang('English'), resolveLang('Klingon')], [{ lang: 'hi', known: true }, { lang: 'hinglish', known: true }, { lang: 'en', known: true }, { lang: 'en', known: false }]);
+
+  const en = Object.fromEntries(V.ROLES.map((role) => [role, V.render(FACT, { role, lang: 'en', detail: 'detailed' })]));
+  for (const lang of ['hi', 'hinglish']) {
+    for (const role of V.ROLES) {
+      const v = V.render(FACT, { role, lang, detail: 'detailed' });
+      for (const token of ONLY[role].filter((x) => /[_:]|^\d|^E\d/.test(x))) assert.ok(v.text.includes(token), `${lang} ${role}: ${token} is kept exactly`);
+      assert.ok(v.text.includes('`uat`') && v.text.includes('CS-41'));
+      assert.deepEqual(v.identifiers, en[role].identifiers, `${lang} ${role}: the same identifiers as in English`);
+      assert.deepEqual(numbersIn(v.text), numbersIn(en[role].text), `${lang} ${role}: the same numbers as in English`);
+      assert.deepEqual(v.unknowns, en[role].unknowns);
+      assert.ok(!/[०-९]/.test(v.text));
+    }
+  }
+  assert.deepEqual(numbersIn(en.developer.text), ['0', '0', '1', '118', '2', '3']);
+  assert.deepEqual(numbersIn(en.ba.text), ['0', '0', '1', '2', '3', '37']);
+  // labels are in the reader's language, values are not touched
+  const devHi = V.render(FACT, { role: 'developer', lang: 'hi', detail: 'detailed' });
+  assert.match(devHi.text, /## डेवलपर के लिए रास्ता[\s\S]*कंपोनेंट:\*\* `Flow:Case_Before_Save`, `ApexClass:CaseService`[\s\S]*अपेक्षित: `Auto`[\s\S]*असल में: `null`/);
+  assert.match(V.render(FACT, { role: 'qa', lang: 'hinglish' }).text, /## QA ke liye steps[\s\S]*Kis user ke roop mein:\*\* `Support_Agent_Persona`/);
+  // unknown is unknown in every language, with its reason, and it is counted
+  assert.match(V.render(FACT, { role: 'manager', lang: 'en' }).text, /Needed by:\*\* unknown \(no date was given\)/);
+  assert.match(V.render(FACT, { role: 'manager', lang: 'hi' }).text, /कब तक चाहिए:\*\* अज्ञात \(no date was given\)/);
+  assert.match(V.render(FACT, { role: 'manager', lang: 'hinglish' }).text, /Kab tak chahiye:\*\* pata nahi \(unknown: no date was given\)/);
+  assert.deepEqual(en.manager.unknowns, ['decision.needed_by']);
+  // a value that is not stated is unknown, never left out; "none" is only said when the record says none
+  const thin = V.render({ ...FACT, technical: { components: FACT.technical.components, assertion: FACT.technical.assertion }, business: { ...FACT.business, exception: { none: true } } }, { role: 'developer', lang: 'hi', detail: 'detailed' });
+  assert.deepEqual(thin.unknowns, ['technical.active_version', 'technical.expected_version', 'technical.source', 'technical.build_digest']);
+  assert.match(thin.text, /Build digest:\*\* अज्ञात/);
+  assert.match(thin.text, /जो पता नहीं है:\*\* org में सक्रिय version, मंज़ूर किया गया version, स्रोत, Build digest\. ये मान पता नहीं हैं। ये शून्य नहीं हैं और "कुछ नहीं मिला" भी नहीं हैं।/);
+  assert.match(V.render({ ...FACT, business: { ...FACT.business, exception: { none: true } } }, { role: 'ba' }).text, /Exception agreed with the customer:\*\* none recorded in Orgtomo/);
+  // text the team wrote is shown in the reader's language when it exists, and in English, said out loud, when it does not
+  const baHi = V.render(FACT, { role: 'ba', lang: 'hi' });
+  assert.match(baHi.text, /संक्षेप में:\*\* जाँच वाले org में Urgent cases को अभी भी reason नहीं मिल रहा है।/);
+  assert.ok(baHi.fallbacks.includes('business.example') && !baHi.fallbacks.includes('business.summary'));
+  assert.match(baHi.text, /टीम का लिखा हुआ पाठ वैसा ही दिखाया गया है जैसा लिखा गया था, अंग्रेज़ी में।/);
+  assert.deepEqual(V.render(FACT, { role: 'ba', lang: 'en' }).fallbacks, []);
+});
+
+test('people: role, language, detail and glossary are kept per person once a person confirmed them', () => {
+  const ws = makeWorkspace();
+  const { root } = ws;
+  try {
+    assert.throws(() => HUMAN_ACTIONS['person-prefs'](root, ws.cfg, ['Dana', 'Lee', 'role=manager'], { source: 'terminal' }), /switched off/);
+    const cfg = peopleOn(ws);
+    at('2026-03-05T09:00:00.000Z');
+    const dana = HUMAN_ACTIONS['person-prefs'](root, cfg, ['Dana', 'Lee', 'role=manager', 'language=Hindi', 'detail=short', 'glossary=deploy=>release;org=>system'], { source: 'terminal' });
+    assert.deepEqual([dana.view_role, dana.language, dana.detail_level, dana.glossary], ['manager', 'hi', 'short', [{ term: 'deploy', say: 'release' }, { term: 'org', say: 'system' }]]);
+    assert.deepEqual(Object.keys(dana.verified).sort(), ['detail_level', 'glossary', 'language', 'view_role']);
+    assert.deepEqual(dana.verified.view_role, { at: '2026-03-05T09:00:00.000Z', by: 'human' });
+    typed(root, '/orgtomo:do person-prefs Sam Roe role=developer language=hinglish detail=detailed');
+    assert.deepEqual(V.audienceOf(root, cfg, 'Sam Roe'), { name: 'Sam Roe', known: true, role: 'developer', lang: 'hinglish', detail: 'detailed', glossary: [], unverified: [] });
+    assert.deepEqual(V.audienceOf(root, cfg, 'Dana Lee'), { name: 'Dana Lee', known: true, role: 'manager', lang: 'hi', detail: 'short', glossary: [{ term: 'deploy', say: 'release' }, { term: 'org', say: 'system' }], unverified: [] });
+    assert.match(fs.readFileSync(path.join(root, 'vault/people/dana-lee.md'), 'utf8'), /\*\*Reads as:\*\* manager[\s\S]*\*\*Language:\*\* hi[\s\S]*deploy → release/);
+    // what does not fit is refused
+    assert.throws(() => HUMAN_ACTIONS['person-prefs'](root, cfg, ['Dana', 'Lee', 'role=king'], { source: 'terminal' }), /must be one of/);
+    assert.throws(() => HUMAN_ACTIONS['person-prefs'](root, cfg, ['Dana', 'Lee', 'glossary=Escalation_Reason__c=>reason'], { source: 'terminal' }), code('BAD_GLOSSARY'));
+    assert.throws(() => HUMAN_ACTIONS['person-prefs'](root, cfg, ['Dana', 'Lee', 'shoe_size=42'], { source: 'terminal' }), code('BAD_PREFERENCE'));
+    // an agent only proposes; the stored preference moves when a person confirms
+    const prop = P.proposePreference(root, cfg, { person: 'Dana Lee', field: 'language', value: 'English', basis: 'meeting m-300', actor: 'notetaker' });
+    assert.equal(V.audienceOf(root, cfg, 'Dana Lee').lang, 'hi');
+    assert.throws(() => P.proposePreference(root, cfg, { person: 'Dana Lee', field: 'salary', value: '1', basis: 'meeting m-300', actor: 'notetaker' }), code('BAD_PREFERENCE'));
+    assert.throws(() => P.proposePreference(root, cfg, { person: 'Dana Lee', field: 'view_role', value: 'emperor', basis: 'meeting m-300', actor: 'notetaker' }), /must be one of/);
+    at('2026-03-06T09:00:00.000Z');
+    P.confirmProposal(root, cfg, prop.id);
+    assert.equal(V.audienceOf(root, cfg, 'Dana Lee').lang, 'en');
+    assert.deepEqual(P.findPerson(root, 'Dana Lee').verified.language, { at: '2026-03-06T09:00:00.000Z', by: 'human', basis: 'meeting m-300' });
+    const cli = (args, env = {}) => spawnSync('node', [CLI, ...args], { encoding: 'utf8', cwd: root, env: { ...process.env, ORGTOMO_WORKSPACE: root, ...env } });
+    assert.equal(JSON.parse(cli(['people', 'prefer', '--person', 'Dana Lee', '--field', 'detail_level', '--value', 'detailed', '--basis', 'ticket CS-41'], { ORGTOMO_ACTOR: 'scribe' }).stdout).status, 'pending');
+    assert.equal(V.audienceOf(root, cfg, 'Dana Lee').detail, 'short', 'a proposal changes nothing');
+    assert.equal(JSON.parse(cli(['human', 'person-prefs', 'Dana', 'Lee', 'role=developer'], { ORGTOMO_ACTOR: 'scribe' }).stderr).code, 'HUMAN_ONLY');
+    // a person nobody described, a role nobody confirmed, a language Orgtomo does not have
+    assert.deepEqual(V.audienceOf(root, cfg, 'Nobody Known'), { name: 'Nobody Known', known: false, role: null, lang: 'en', detail: 'medium', glossary: [], unverified: [] });
+    P.setPerson(root, cfg, 'Pat Kim', { side: 'internal', language: 'Tamil' });
+    const pat = V.audienceOf(root, cfg, 'Pat Kim');
+    assert.deepEqual([pat.role, pat.lang, pat.language_fallback], [null, 'en', 'Tamil']);
+    assert.throws(() => V.renderFor(root, cfg, FACT, 'Pat Kim'), code('ROLE_NOT_VERIFIED'));
+    // a profile written before 0.4 by the person themself still counts for language and detail
+    const file = path.join(root, '.orgtomo', 'state', 'people.json');
+    const db = JSON.parse(fs.readFileSync(file, 'utf8'));
+    db.people['old-timer'] = { name: 'Old Timer', side: 'client', language: 'Hindi', detail_level: 'detailed', updated_at: '2026-01-01T00:00:00.000Z', sources: ['human'] };
+    fs.writeFileSync(file, JSON.stringify(db));
+    const old = V.audienceOf(root, cfg, 'Old Timer');
+    assert.deepEqual([old.role, old.lang, old.detail, old.unverified], [null, 'hi', 'detailed', []]);
+  } finally { done(ws); }
+});
+
+test('views: a change of presentation shows no other role\'s data, changes no number and sends nothing', () => {
+  const ws = makeWorkspace();
+  const { root } = ws;
+  try {
+    const cfg = peopleOn(ws);
+    HUMAN_ACTIONS['person-prefs'](root, cfg, ['Dana', 'Lee', 'role=manager', 'language=hi', 'detail=short', 'glossary=uat=>test system;retest=>second test'], { source: 'terminal' });
+    HUMAN_ACTIONS['person-prefs'](root, cfg, ['Pat', 'Kim', 'role=qa', 'language=en', 'detail=detailed', 'glossary=case=>ticket'], { source: 'terminal' });
+    // every language and every level of detail, for one person: always her role, never more
+    const outsiders = V.ROLES.filter((r) => r !== 'manager').flatMap((r) => ONLY[r]);
+    for (const lang of LANGS) {
+      for (const detail of DETAILS) {
+        const v = V.renderFor(root, cfg, FACT, 'Dana Lee', { lang, detail });
+        assert.equal(v.role, 'manager');
+        for (const token of outsiders) assert.ok(!v.text.includes(token), `${lang}/${detail}: "${token}" is not for a manager`);
+        assert.deepEqual(numbersIn(v.text), ['0', '0', '1', '2', '3'], `${lang}/${detail}: the numbers of the result, and only those`);
+        assert.equal(v.sent, false);
+      }
+    }
+    assert.equal(V.renderFor(root, cfg, FACT, 'Dana Lee').lang, 'hi', 'without a wish, her own language and detail are used');
+    assert.equal(V.renderFor(root, cfg, FACT, 'Dana Lee').detail, 'short');
+    assert.throws(() => V.renderFor(root, cfg, FACT, 'Dana Lee', { role: 'developer' }), code('ROLE_MISMATCH'));
+    assert.throws(() => V.renderFor(root, cfg, FACT, 'Dana Lee', { lang: 'elvish' }), code('BAD_LANGUAGE'));
+    // numbers are the same for every role and language, at every level of detail
+    for (const role of V.ROLES) for (const detail of DETAILS) { const all = LANGS.map((lang) => numbersIn(V.render(FACT, { role, lang, detail }).text).join(',')); assert.equal(new Set(all).size, 1, `${role}/${detail}`); }
+    // her own words for things: applied to prose, never to an identifier
+    const mgr = V.renderFor(root, cfg, FACT, 'Dana Lee', { lang: 'en', detail: 'detailed' });
+    assert.match(mgr.text, /a check failed in `uat`/, 'the org name is an identifier and stays');
+    assert.match(mgr.text, /before the second test\?/);
+    assert.match(mgr.text, /Activate the approved revision, then second test\./);
+    const qa = V.renderFor(root, cfg, FACT, 'Pat Kim');
+    assert.match(qa.text, /2\. Create an Urgent ticket\./);
+    assert.match(qa.text, /`Support_Agent_Persona`/);
+    assert.match(qa.text, /priority cases get the reason Auto/, 'only the whole word is replaced');
+    const dev = V.render(FACT, { role: 'developer', glossary: [{ term: 'case', say: 'ticket' }, { term: 'auto', say: 'automatic' }] });
+    for (const token of ['Flow:Case_Before_Save', 'ApexClass:CaseService', 'Case_Before_Save.flow-meta.xml', 'Expected: `Auto`']) assert.ok(dev.text.includes(token), token);
+
+    // a draft is a local file; nothing leaves the machine
+    const d = V.writeDraft(root, cfg, FACT, { person: 'Dana Lee' });
+    assert.equal(d.sent, false);
+    assert.equal(d.draft, 'vault/tickets/CS-41/drafts/chat-dana-lee-manager-hi.md');
+    assert.match(fs.readFileSync(path.join(root, d.draft), 'utf8'), /never_posted: true\nsent: false[\s\S]*फ़ैसला चाहिए[\s\S]*स्थानीय मसौदा। भेजा नहीं गया।/);
+    assert.deepEqual(Object.keys(V).filter((k) => /send|post|publish|deliver|mail|notify/i.test(k)), []);
+
+    // a draft an agent wrote in the reader's language is checked against the result
+    const check = (role, lang, text) => V.checkDraft(FACT, { role, lang, detail: 'medium' }, text);
+    const good = 'CS-41: uat में एक जाँच फ़ेल हुई। शर्तें 3, पास 2, फ़ेल 1, रुकी हुई 0, जाँच नहीं हुई 0। Flow:Case_Before_Save और ApexClass:CaseService देखें। सक्रिय version 301Fx0000001AAAIA2 है, मंज़ूर version 301Fx0000002BBBIA2 है। स्रोत force-app/main/default/flows/Case_Before_Save.flow-meta.xml पंक्ति 118, digest sha256:9f2c4e7a11b0। 500Fx00000KQ7ZZIA1 पर Escalation_Reason__c equals Auto होना था, असल में null मिला (E014)।';
+    assert.deepEqual(check('developer', 'hi', good), { ok: true, problems: [] });
+    assert.deepEqual(check('developer', 'hi', good.replace('Flow:Case_Before_Save', 'Flow:case_before_save')).problems, ['An identifier was changed: wrote "Flow:case_before_save", it must be exactly "Flow:Case_Before_Save".']);
+    assert.deepEqual(check('developer', 'hi', good.replace('Escalation_Reason__c', 'Escalation Reason')).problems, ['An identifier is missing: "Escalation_Reason__c".']);
+    assert.deepEqual(check('developer', 'hi', good.replace('पंक्ति 118', 'पंक्ति 119')).problems, ['A number of the result is missing: 118.', 'A number is not in the result: 119.']);
+    assert.deepEqual(check('developer', 'hi', good.replace('पास 2', 'पास २')).problems, ['Numbers must be written with the digits 0-9.', 'A number of the result is missing: 2.']);
+    assert.deepEqual(check('developer', 'hi', `${good} Support_Agent_Persona ने जाँच की।`).problems, ['The draft shows something that is for another role: "Support_Agent_Persona".']);
+    const mgrDraft = 'CS-41: `uat` mein ek check fail hua. Criteria 3, pass 2, fail 1, hold 0, check nahi hua 0. Release owner ko approved revision activate karna hai.';
+    assert.deepEqual(check('manager', 'hinglish', mgrDraft).problems, ['The result has 1 value(s) marked unknown. The draft must say so with the word "unknown" (in Hinglish: "pata nahi (unknown)").']);
+    assert.equal(check('manager', 'hinglish', `${mgrDraft} Kab tak chahiye: pata nahi (unknown).`).ok, true);
+    // the checked text becomes a local draft, and a failing one is not written
+    fs.mkdirSync(path.join(root, 'work'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'work', 'dana.md'), `${mgrDraft} Support_Agent_Persona`);
+    assert.throws(() => V.writeDraft(root, cfg, FACT, { person: 'Dana Lee', lang: 'hinglish', file: 'work/dana.md' }), code('DRAFT_CHECK'));
+    fs.writeFileSync(path.join(root, 'work', 'dana.md'), `${mgrDraft} Kab tak chahiye: pata nahi (unknown).`);
+    assert.equal(V.writeDraft(root, cfg, FACT, { person: 'Dana Lee', lang: 'hinglish', file: 'work/dana.md' }).sent, false);
+    assert.throws(() => V.writeDraft(root, cfg, FACT, { person: 'Dana Lee', file: '../elsewhere.md' }), code('OUTSIDE_ROOT'));
+  } finally { done(ws); }
+});
+
+test('views: the engine builds the result from the ticket\'s own records, and commands show it per reader', () => {
+  const ws = makeWorkspace();
+  const { root } = ws;
+  try {
+    const cfg = peopleOn(ws);
+    runStoryTicket(ws, 'CS-42', { until: 'test' });
+    const fact = V.factFor(root, cfg, 'CS-42');
+    assert.deepEqual([fact.ticket, fact.outcome, fact.org], ['CS-42', 'PASS', 'dev']);
+    assert.deepEqual(fact.counts, { criteria: 1, passed: 1, failed: 0, on_hold: 0, not_checked: 0 });
+    assert.deepEqual(fact.technical.components, ['ApexClass:CaseService', 'ApexClass:CaseServiceTest']);
+    assert.match(fact.technical.build_digest, /^sha256:[0-9a-f]{64}$/);
+    assert.deepEqual(fact.technical.assertion, { none: true }, 'no check failed, and the record says so');
+    assert.equal(fact.business.example.given, 'a Medium priority case');
+    assert.deepEqual(fact.business.exception, { none: true });
+    assert.equal(fact.risk.level, 'medium');
+    assert.equal(fact.testing.actor.unknown, true, 'nobody recorded which test user ran the check');
+    assert.deepEqual(fact.decision.question, { none: true });
+    for (const role of V.ROLES) for (const lang of LANGS) assert.ok(V.render(fact, { role, lang }).text.includes('CS-42'));
+    // a ticket that waits for a person: the manager's view carries the decision, in the three languages
+    runStoryTicket(ws, 'CS-43', { until: 'plan' });
+    const waiting = V.factFor(root, cfg, 'CS-43');
+    assert.deepEqual(waiting.decision.question, { en: 'Approve the stage "plan" of CS-43?', hi: 'CS-43 के चरण "plan" को मंज़ूर करें?', hinglish: 'CS-43 ke stage "plan" ko approve karein?' });
+    assert.equal(waiting.decision.owner.unknown, true);
+    assert.equal(waiting.outcome, 'NONE');
+    assert.match(V.render(waiting, { role: 'manager', lang: 'hi' }).text, /फ़ैसला चाहिए:\*\* CS-43 के चरण "plan" को मंज़ूर करें\?[\s\S]*1\. मंज़ूर करें।[\s\S]*फ़ैसला कौन करेगा:\*\* अज्ञात \(Orgtomo को नहीं पता कि आपकी टीम में फ़ैसला कौन करता है\)/);
+    assert.deepEqual(V.render(waiting, { role: 'manager', lang: 'hi', detail: 'short' }).fallbacks, [], 'what the engine writes itself needs no English');
+    assert.deepEqual(V.render(waiting, { role: 'manager', lang: 'hi', detail: 'medium' }).fallbacks, ['decision.impact'], 'what the team wrote in English is shown in English, and that is said');
+    HUMAN_ACTIONS['person-prefs'](root, cfg, ['Dana', 'Lee', 'role=manager', 'language=hinglish', 'detail=short'], { source: 'terminal' });
+    const cli = (args, env = {}) => spawnSync('node', [CLI, ...args], { encoding: 'utf8', cwd: root, env: { ...process.env, ORGTOMO_WORKSPACE: root, ...env } });
+    const out = JSON.parse(cli(['views', 'render', 'CS-42', '--for', 'Dana Lee'], { ORGTOMO_ACTOR: 'scribe' }).stdout);
+    assert.deepEqual([out.role, out.lang, out.detail, out.sent], ['manager', 'hinglish', 'short', false]);
+    assert.match(out.text, /Result: `dev` mein har check pass hua\./);
+    assert.equal(JSON.parse(cli(['views', 'render', 'CS-42', '--for', 'Dana Lee', '--role', 'developer'], { ORGTOMO_ACTOR: 'scribe' }).stderr).code, 'ROLE_MISMATCH');
+    assert.match(JSON.parse(cli(['views', 'render', 'CS-42', '--role', 'developer', '--lang', 'hi']).stdout).text, /`ApexClass:CaseService`/);
+    assert.deepEqual(Object.keys(JSON.parse(cli(['views', 'all', 'CS-42']).stdout).views), V.ROLES);
+    assert.deepEqual(JSON.parse(cli(['views', 'langs']).stdout).languages.map((l) => [l.id, l.missing]), [['en', 0], ['hi', 0], ['hinglish', 0]]);
+    fs.mkdirSync(path.join(root, 'work'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'work', 'fact.json'), JSON.stringify(FACT));
+    assert.match(JSON.parse(cli(['views', 'render', 'CS-41', '--role', 'manager', '--lang', 'hinglish', '--file', 'work/fact.json']).stdout).text, /Decision chahiye/);
+    const drafted = JSON.parse(cli(['views', 'draft', 'CS-42', '--for', 'Dana Lee'], { ORGTOMO_ACTOR: 'scribe' }).stdout);
+    assert.equal(drafted.sent, false);
+    assert.ok(fs.existsSync(path.join(root, drafted.draft)));
+    fs.writeFileSync(path.join(root, 'work', 'bad.md'), 'CS-42 dev: 1 criteria, 1 pass, 0 fail, 0 hold, 0 not checked, and 99 more.');
+    assert.equal(JSON.parse(cli(['views', 'check', 'CS-42', '--role', 'manager', '--draft', 'work/bad.md']).stdout).ok, false);
+  } finally { done(ws); }
+});
+
+// ------------------------------------------------------------------ the engine stays offline
+
+test('knowledge: the adapters, the decisions, the views and the words carry no network client and start no process', () => {
+  const lib = path.join(HERE, '..', 'engine', 'lib');
+  const mine = [...listFiles(path.join(lib, 'connectors')).map((f) => `connectors/${f}`), ...listFiles(path.join(lib, 'i18n')).map((f) => `i18n/${f}`), 'intent.js', 'views.js', 'meetings.js', 'people.js', 'learning.js',
+    ...['connectors', 'intent', 'views', 'meetings-propose', 'people-prefer', 'knowledge-actions', 'words'].map((f) => `commands/${f}.js`)];
+  assert.ok(mine.length > 25);
+  for (const f of mine) {
+    const text = fs.readFileSync(path.join(lib, f), 'utf8');
+    assert.ok(!/node:(http|https|http2|net|tls|dgram|dns|child_process|worker_threads)|\bfetch\s*\(|XMLHttpRequest|WebSocket|\bimport\s*\(/.test(text), `${f} must not reach the network, start a process or load code at run time`);
+  }
 });
