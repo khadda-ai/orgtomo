@@ -2,11 +2,11 @@
 
 Orgtomo's own rule is that nothing is claimed without proof. This page applies that rule to Orgtomo itself. It is updated with every release.
 
-Version 0.3.0, 2026-12-06.
+Version 0.4.0, 2026-12-24. Nothing that 0.4.0 adds was run against a real Salesforce org, a real browser, a real host client or an outside service. Each part below says what it was tested with.
 
 ## Verified by the automated test suite (offline)
 
-Run with `npm test`: 82 tests. The suite uses a stand-in Salesforce CLI that keeps each "org" as a folder of metadata and answers with the same JSON shape as the real CLI. Since 0.2.0 the stand-in also applies the real CLI's rules for where a retrieve may write and where a default org may be set, with the real error names, because version 0.1.0 passed its tests while breaking both rules.
+Run with `npm test`: 421 tests in 27 files (0.3.0 had 82 in 10). The suite uses a stand-in Salesforce CLI that keeps each "org" as a folder of metadata and answers with the same JSON shape as the real CLI. Since 0.2.0 the stand-in also applies the real CLI's rules for where a retrieve may write and where a default org may be set, with the real error names, because version 0.1.0 passed its tests while breaking both rules.
 
 | Area | What the tests prove |
 |---|---|

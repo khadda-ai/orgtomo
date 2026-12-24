@@ -1,6 +1,6 @@
 {
   "name": "orgtomo",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A team of AI coding agents that takes a Salesforce ticket from understanding to a verified deploy pack, with proof at every step and a typed map of the whole org. Runs in Claude Code; also writes the files for Codex, Cursor, GitHub Copilot and Antigravity.",
   "type": "module",
   "license": "MIT",

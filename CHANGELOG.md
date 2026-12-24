@@ -4,6 +4,53 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
+The engine now checks claims itself instead of reading reports, knows which org it is talking to before every call, keeps what it knows about an org as dated snapshots, and holds the hand-over to a target org to the same standard as the work in the build org. A workspace of 0.3 has to be upgraded once (`orgtomo migrate plan`, then `apply`); see [docs/MIGRATION.md](docs/MIGRATION.md).
+
+Everything in this release was tested offline, against stand-ins for the Salesforce CLI, the browser and the hosts. No real org, browser, host client or outside service was used. What that means for each part is listed in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+
+### Added
+
+- **A workspace store and an upgrade** (`engine/lib/store.js`, `migrate.js`). Ticket state, evidence, claims, decisions and effects live in one local database per workspace. `orgtomo migrate plan | apply | status | rollback` upgrades a 0.3 workspace with a backup and one switch at the end, and takes it back.
+- **The engine knows the org before every call** (`binding.js`, `sfcli.js`, `prodread.js`, `leases.js`). An org name is bound to the org id and user the org itself answers with; a changed org stops work until a human confirms it. Optional login folders per project and org (`credentials.isolation: per-org`). One writer per org at a time. `orgtomo scope`, `orgtomo project`, `orgtomo jobs`.
+- **Actions are written down before they are taken** (`effects.js`, `orgtomo effects`). An action whose end is not known is never repeated without a look at the org.
+- **Claims the engine checks itself** (`claims.js`, `orgtomo claim assert | list | show`). A claim names a subject, a field, an expectation and a receipt; the engine reads the value from the stored result and answers PASS, FAIL or HOLD. A claim rests on the build, the requirement and the org it was made for and is withdrawn when one of them changes. Gate `claim-proof`.
+- **Routes** (`routes.js`): a question is answered and closed (`ask` stage); a bug must be reproduced with a failing check of the engine; a feature or a configuration change records today's behaviour. `orgtomo human reroute`, `new-line`.
+- **One repair count per ticket** (`repair.js`, `orgtomo repair status`): at most two repairs, shared by the test stage, the review and the retest in a target org. A failure that is not a failed expectation is a hold and costs nothing.
+- **A changed requirement** ends the approvals and withdraws the checks that rested on the old text (`acceptance.js`, `decisions.js`). An approval is bound to the text it was given for.
+- **The build is compared with what was approved** (`behavior.js`, gate `behavior-scope`, `orgtomo human accept-change`): an added e-mail, callout, deletion, grant, or a weakened test needs a decision. Positive rules of the project (`conventions.js`, gate `conventions-check`) and platform rules by API version (`sfchecks.js`, gates `platform-checks`, `plan-platform`, `review-findings`).
+- **A guarded deploy to the build org** (`org.js`): unchanged backups, a check-only run, a job, status until it ended, then a read-back compared with what was sent.
+- **A test matrix from the ticket** (`qamatrix.js`, `orgtomo qa matrix | coverage | delta | jest`, gates `qa-matrix`, `false-green`): one check of the engine per case, the kind of probe each kind of change needs, a second look at what the reproduction showed failing, every planned test reported. `orgtomo human settle-flake`. Component (Jest) tests run through the engine (`localtests.js`).
+- **The hand-over** (`deploypack.js`, `orgtomo handoff status`): a pack is made only from work that still stands and carries a manifest with file hashes, the source commit and what a person must look at. A human's deploy is recorded with who, the reference of their tool and the pack digest. After it the engine reads the target, including which version of each flow is active; a target that is not ready gives `PARITY_HOLD`. `orgtomo human confirm-delivery`.
+- **Org map: labelled links, exact answers, access and snapshots** (`engine/lib/graph/`, `snapshots.js`, [docs/ORG-MAP.md](docs/ORG-MAP.md)). Every link says what was really seen. `orgtomo brain explain | consumers | trace | access | behaviour | semantics | versions | freshness | timeline`. What the org said is kept as generations with a change inbox (`orgtomo snapshot ...`, `orgtomo human changed | checked`).
+- **Questions without a ticket** (`answers.js`, `orgtomo ask`, MCP tool `orgtomo_ask`, [docs/ANSWERS.md](docs/ANSWERS.md)): facts with their sources, candidates when a name fits several components, UNKNOWN where the map cannot see, a refusal for a request to change something.
+- **Browser journeys** (`engine/lib/browser/`, `orgtomo journey ...`, [docs/BROWSER.md](docs/BROWSER.md)): one browser identity per project, org and user; pinned journeys with role-and-name locators; a read of the saved record as the proof; recovery from a lost answer without a second click; a filter that keeps login links and cookies out of every file.
+- **Salesforce skills and hosts** (`skills*.js`, `engine/lib/hosts/`, [docs/HOSTS.md](docs/HOSTS.md)): an inventory of the Salesforce plugins that are really installed, eight typed read tools on the MCP server, a strict MCP mode, a fixture per host, and recorded levels of how far a host was really tried (`orgtomo hosts conformance`, `orgtomo human host-verified`). More shell guards.
+- **Sources, decisions, readers and rules** (`connectors/`, `intent.js`, `views.js`, `i18n/`, `learning.js`, [docs/KNOWLEDGE.md](docs/KNOWLEDGE.md)): read-only source adapters with bindings and removal; decisions from meeting notes that only the owner adopts; one result shown per reader in English, Hindi and Hinglish; rules that are tried, approved by a person, versioned and taken back (gates `lesson-rules`, `adopted-criteria`).
+- **Measuring, cost and the end of a project** (`usage.js`, `budget.js`, `retention.js`, `export.js`, `engine/lib/evals/`, [docs/OPERATIONS.md](docs/OPERATIONS.md)): usage counters, a budget per ticket that never buys a weaker check, `orgtomo eval journeys | hosts | release | rank | grounding`, retention, `orgtomo project export | verify-export | orphans`, and human actions to revoke access and delete the data of a project.
+- `npm run preflight`: checks a branch before it is pushed for review. Release tests for versions, package contents and a tarball run outside the checkout.
+
+### Changed
+
+- **A workspace of 0.3 must be upgraded once.** Until then every command that writes stops with `MIGRATION_NEEDED` and changes nothing.
+- **Production is not connected by default** (`safety.production.access: disconnected`). 0.3 read it masked. Set `read-parity` or `masked-read` to allow reads again. It is never written, in any mode.
+- The loop limit is at most 2 whatever `loop.max` says.
+- Contracts: a passing QA report names the engine's checks (`checks`) and maps the test matrix (`matrix`); a reproduction of a bug names its failing checks; a plan for automation says how the platform rules are met and plans a bulk test.
+- A flow whose newest version is not the active one in a target org now holds the ticket. 0.3 reported it as a warning.
+- `/orgtomo:deployed` takes the reference of your deploy tool and is refused for a pack that changed or whose approvals no longer stand.
+- An agent command that sets any `ORGTOMO_*` variable is refused (0.3 refused four of them).
+- The CI job has 30 minutes.
+
+### Fixed
+
+- The contract check no longer accepts an unknown field that is named like a built-in (`constructor`, `toString`).
+- A store file that is not a database and a configuration file that cannot be read are reported in words, not as an internal error.
+
+### Not changed
+
+- The pinned Salesforce plugins (`sf-skills.lock`). A newer pair was read and compared and is described next to the pin; it is not in force.
+
 ## [0.3.0] - 2026-12-22
 
 The org is read into a typed map before any ticket is touched, every stage result becomes a page a person can read, and the same team can be set up on four more hosts. The agents, the stages and the rule that a human deploys are unchanged.
@@ -126,7 +173,8 @@ First version.
 - Local control panel (`orgtomo ui`), doctor and setup wizard.
 - Offline test suite with a stand-in Salesforce CLI, a complete ticket and adversarial guard cases.
 
-[Unreleased]: https://github.com/khadda-ai/orgtomo/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/khadda-ai/orgtomo/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/khadda-ai/orgtomo/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/khadda-ai/orgtomo/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/khadda-ai/orgtomo/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/khadda-ai/orgtomo/releases/tag/v0.1.0

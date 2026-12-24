@@ -44,8 +44,18 @@ flowchart TB
 
 | Block | Where | Job |
 |---|---|---|
+| Store | `engine/lib/store.js`, `ticketstore.js`, `migrate.js`, `scope.js` | One local database per workspace (ticket state, receipts, claims, decisions, effects, usage); the upgrade from 0.3 and the way back; which project a workspace is ([MIGRATION.md](MIGRATION.md)) |
+| Org boundary | `engine/lib/binding.js`, `sfcli.js`, `prodread.js`, `leases.js`, `effects.js` | Which real org and user an org name is; a check of that before every call; production access; one writer per org; actions written down before they are taken |
+| Claims | `engine/lib/receipts.js`, `claims.js`, `acceptance.js`, `decisions.js` | Receipts with their stored results; checks the engine makes itself (PASS, FAIL, HOLD) and what each rests on; versions of the requirement; decisions of people, bound to the text they were given for |
+| Routes and repair | `engine/lib/routes.js`, `repair.js` | Which stages a question, a bug, a feature and a configuration change take; one repair count per ticket |
+| Build checks | `engine/lib/behavior.js`, `conventions.js`, `sfchecks.js`, `apexscan.js` | The build compared with what was approved; the project's own rules; platform rules by API version |
+| Test matrix | `engine/lib/qamatrix.js`, `localtests.js` | The cases a change has to be tested with, the probes it needs, the record of each test run, component tests on this machine |
+| Snapshots | `engine/lib/snapshots.js`, `snapshot-store.js`, `snapshot-inbox.js` | What an org said, as generations; changes reported since; how fresh a fact is ([ORG-MAP.md](ORG-MAP.md)) |
+| Answers | `engine/lib/answers.js` | Read-only questions about an org, answered with facts that have a source ([ANSWERS.md](ANSWERS.md)) |
+| Browser journeys | `engine/lib/browser/` | Checked browser sessions, pinned journeys, recovery, the proof filter ([BROWSER.md](BROWSER.md)) |
+| Sources and readers | `engine/lib/connectors/`, `intent.js`, `views.js`, `i18n/` | Read-only source adapters, decisions from notes, one result per reader in three languages ([KNOWLEDGE.md](KNOWLEDGE.md)) |
 | Runner | `engine/lib/ticket.js` | Ticket state, `next`, `submit`, Lead verification, loops, escalation, handoff, human actions |
-| Gates | `engine/lib/gates.js` | Twenty-five checks that read contracts, evidence, source files and the Brain index |
+| Gates | `engine/lib/gates.js` | Thirty-six checks that read contracts, evidence, claims, source files and the Brain index |
 | Evidence | `engine/lib/evidence.js` | Append-only ledger per ticket |
 | Org access | `engine/lib/org.js` | Query (masked), retrieve, backup, deploy, Apex, tests, canary, parity, sandbox check |
 | Guards | `engine/lib/guards/` | Shell policy, write guard, data guard, MCP guard |

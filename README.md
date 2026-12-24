@@ -19,11 +19,13 @@ It is built for Salesforce developers, admins and consultants who already do thi
 
 **You see what was done.** Every stage result becomes a page built by the engine from the stage's own record: plain words, one worked example, pictures, and a table of every claim next to its evidence. One story page per ticket shows the whole journey ([docs/PAGES.md](docs/PAGES.md)).
 
-**The Lead does not trust reports.** After a stage passes its gates, the Lead re-runs the proof of one claim and compares.
+**The engine checks claims itself.** Since 0.4 a statement like "the reason stays empty" is checked by the engine against the result it stored: PASS, FAIL or HOLD. A passing test report needs one such check for every case of a test matrix the engine derived from the ticket, and a second look at what the reproduction showed failing. After a stage passes its gates, the Lead still re-runs the proof of one claim and compares.
 
-**Production is read-only.** Reads are masked. There is no setting that changes this.
+**Production is never written.** By default it is not even contacted: after your deploy you get a checklist, and the ticket says "delivered to you, not verified by Orgtomo". With a setting, production can be read, masked, to compare it with the build. There is no setting that allows a write.
 
-**Humans deploy.** Agents build and test in your dev sandbox. For every other org, Orgtomo prepares a deploy pack for your tool (Blue Canvas, change sets, Git and the CLI, or a generic checklist), waits for you, then checks that the org matches what was built.
+**Humans deploy.** Agents build and test in your dev sandbox. For every other org, Orgtomo prepares a deploy pack for your tool (Blue Canvas, change sets, Git and the CLI, or a generic checklist) with a manifest of every file and its hash, waits for you, records your deploy, then reads the org: do the files match, and is the right version of each flow the active one. If the org is not ready the ticket waits; nothing is rebuilt.
+
+**You can just ask.** `orgtomo ask "Who can change Case.Escalation_Reason__c?"` answers from the org map without a ticket: facts with the file and line behind each, and what the map cannot show ([docs/ANSWERS.md](docs/ANSWERS.md)).
 
 **Test data is safe.** Only the e-mail addresses and phone numbers you allow may appear in test records, scripts, browser input and drafts. In the default mode, agents write data only while the sandbox cannot send e-mail.
 
@@ -167,7 +169,7 @@ Knowledge is kept as Markdown in `vault/`, which opens as an Obsidian vault:
 
 ## Status
 
-Version 0.3.0. Every released version keeps its own branch (`release/v0.1.0`, `release/v0.2.0`, `release/v0.3.0`), so any of them can be installed by name. The engine, guards and gates are covered by an offline test suite that includes a complete ticket and adversarial cases. What has and has not yet been exercised against live orgs and a live Claude Code session is listed plainly in [docs/VERIFICATION.md](docs/VERIFICATION.md). Read it before relying on Orgtomo for real work.
+Version 0.4.0. Coming from 0.3: upgrade the workspace once, see [docs/MIGRATION.md](docs/MIGRATION.md). Every released version keeps its own branch (`release/v0.1.0`, `release/v0.2.0`, `release/v0.3.0`), so any of them can be installed by name. The engine, guards and gates are covered by an offline test suite that includes a complete ticket and adversarial cases. What has and has not yet been exercised against live orgs and a live Claude Code session is listed plainly in [docs/VERIFICATION.md](docs/VERIFICATION.md). Read it before relying on Orgtomo for real work.
 
 ## Documentation
 
@@ -178,7 +180,11 @@ Version 0.3.0. Every released version keeps its own branch (`release/v0.1.0`, `r
 - [The org map](docs/ORG-MAP.md)
 - [Hosts: Claude Code, Codex, Cursor, Copilot, Antigravity](docs/HOSTS.md)
 - [Pages: what the human sees](docs/PAGES.md)
-- [Knowledge: learning, meetings, people](docs/KNOWLEDGE.md)
+- [Knowledge: learning, meetings, people, sources, reader views](docs/KNOWLEDGE.md)
+- [Answers without a ticket](docs/ANSWERS.md)
+- [Browser journeys](docs/BROWSER.md)
+- [Operations: measuring, cost, retention, export](docs/OPERATIONS.md)
+- [Upgrading from 0.3](docs/MIGRATION.md)
 - [Configuration](docs/CONFIGURATION.md)
 - [Commands](docs/COMMANDS.md)
 - [Verification status](docs/VERIFICATION.md)
