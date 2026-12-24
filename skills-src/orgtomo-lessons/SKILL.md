@@ -62,17 +62,18 @@ When the omission can be seen in a stage result, propose a rule (contract `rule`
 ```
 
 - `when`: the rule applies when every condition holds. `require`: what must be there. `exceptions`: cases where it does not apply, each with the reason.
-- Conditions read the stage's contract: `exists`, `equals`, `matches`, `includes`, `count_gte`, with `"not": true` to turn one round. A path walks into lists with `[]`.
+- Conditions read the stage's contract: `exists`, `equals`, `matches`, `includes`, `count_gte`. A path walks into lists with `[]`. `"not": true` turns a condition round in `when` and in an exception. Never in `require`: a rule asks for something to be there, not for something to be missing.
 - Samples are real shapes of the contract: at least one that must pass and one that must be caught. Fill them in; an empty sample proves nothing.
 - `orgtomo learn rule propose --file <rule.json>`. Read the backtest in the answer: `samples.wrong` must be empty, and `history.holds_unexpected` lists stages that passed and that the rule would have stopped. Explain each of those to the human, or fix the rule.
-- A rule is never approved by a count. The human approves it (`/orgtomo:do rule-approve <RL-id>`), can let it watch first (`shadow`), and can take it back (`/orgtomo:do rule-rollback <RL-id> <reason>`).
+- A rule is never approved by a count. The human approves the version they read (`/orgtomo:do rule-approve <RL-id> v<n>`), can let it watch first (`shadow`), and can take it back (`/orgtomo:do rule-rollback <RL-id> <reason>`). Tell the human the version number.
+- Cite only observations that are about the omission. A report you or another agent filed does not make a hold "expected" in the backtest, and running `orgtomo learn check` again is not new evidence.
 
 ## What happens next
 
 `orgtomo learn propose <KEY>` stores the lessons.
 
-- A lesson about working practice, backed by at least two records the engine made itself for that agent and kind of mistake, applies at once.
-- A lesson about safety or policy (deploys, approvals, permissions, e-mail, backups, reviews, production), a lesson worded from a person's feedback, and a lesson backed only by reports wait for the human (`/orgtomo:lessons approve <id>`).
+- A lesson that tells the agent to add something to its work ("Add ...", "List ...", "Name ..."), and that cites at least two records the engine made itself about that agent and the same kind of mistake, applies at once.
+- Everything else waits for the human (`/orgtomo:lessons approve <id>`): a lesson about safety or policy (deploys, approvals, permissions, tools, e-mail, backups, reviews, production), a lesson that makes less of something ("shorter", "only when", "without"), a lesson worded from a person's feedback, and a lesson backed only by reports.
 - The human's own rule (`/orgtomo:rule`) applies at once.
 
 If a mistake recurs after its lesson was applied, the lesson shows a repeat count; sharpen it, or make it a rule the engine can check. Nothing you write here leaves this project.

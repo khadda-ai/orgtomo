@@ -132,6 +132,17 @@ export function currentCriteria(root, key) {
   return { ticket: key, requirement_rev: t.requirement_rev || 1, criteria: [...byId.values()].sort((x, y) => order(x.id) - order(y.id)), recipients: [...who.values()], drift };
 }
 
+/**
+ * The same comparison in the shape of a gate ({ ok, details }), for a stage's
+ * gate list: the file the gates read must word every criterion as the adopted
+ * decisions do. It fails when somebody wrote the old wording back, or left an
+ * adopted criterion out. ctx: root, key.
+ */
+export function criteriaGate(ctx) {
+  const cur = currentCriteria(ctx.root, ctx.key);
+  return { ok: cur.drift.length === 0, details: cur.drift.map((ac) => `${ac}: the criteria file words it differently from the decision a person adopted, or leaves it out. Use the wording in force: orgtomo intent criteria ${ctx.key}`) };
+}
+
 /** Every criterion id this ticket ever had, so that a removed id is never given out again. */
 function usedIds(root, key, cur) {
   const led = hasStore(root) ? db(root).all('SELECT DISTINCT ac FROM intent_criteria WHERE ticket = ?', key).map((r) => r.ac) : [];

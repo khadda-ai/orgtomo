@@ -90,18 +90,20 @@ Three layers.
 | A lesson applies when | |
 |---|---|
 | You stated it | `/orgtomo:rule <agent> <rule>` |
-| It is about working practice, and the engine itself saw the mistake often enough | at least `self_learning.auto_apply_min_observations` (default 2) records of a gate, of the Lead's check or of the runner, for that agent and kind of mistake. `0` switches this off. `1` is read as 2 |
+| It tells the agent to add something to its work, and the engine itself saw the mistake often enough | at least `self_learning.auto_apply_min_observations` (default 2) records of a gate, of the Lead's check or of the runner that the lesson cites, about that agent and the same kind of mistake. `0` switches this off. `1` is read as 2 |
 | You approve it | `/orgtomo:lessons approve L-0003` or the control panel |
 
 Everything else waits for you:
 
-- a lesson about safety or policy (deploys, approvals, permissions, e-mail, backups, reviews, production and the like), however many records back it;
+- a lesson about safety or policy (deploys, approvals, permissions, tools, e-mail, backups, reviews, production and the like), however many records back it;
+- a lesson that makes less of anything ("shorter", "only when", "without", "can", "later"), or that does not plainly ask for something to be added;
 - a lesson the Coach worded from your feedback. Feedback is evidence. It is not a rule until you say so;
-- a lesson backed only by what agents or notes reported, however often it was repeated.
+- a lesson backed only by what agents or notes reported, however often it was repeated. Such reports also never raise the repeat count of a lesson;
+- a lesson backed by records it does not cite, by records of good runs (for a lesson about a mistake), or by holds of a rule check, which anybody can cause by running the check again.
 
 **What learning cannot do.** A lesson or a rule that grants a tool, a permission or access, that waives or skips a check, a gate, a review, an approval or a backup, or that declares something proven, is refused. That also holds when you type it yourself: change `capabilities.yaml` or `pipeline.yaml` if that is what you want. A sentence that forbids such a thing ("Never skip the backup") is fine.
 
-The check on wording is a filter, not the safety boundary. Gates, guards and the human doors do not read lessons: a lesson that slipped through could only mislead an agent, and the engine would still refuse the action.
+The check on wording is a filter, not the safety boundary. It reads sentences with patterns, so it can miss a waiver that is worded in a new way, and it can refuse a harmless sentence (reword it). Gates, guards and the human doors do not read lessons: a lesson that slipped through could only mislead an agent, and the engine would still refuse the action.
 
 Applied lessons are written into the agent's `lessons-<agent>` skill, which it loads in full at the start of every run. If the same mistake is observed again after its lesson was applied, the lesson's repeat count goes up and the skill says so; that is the signal to sharpen or replace it. Retire a lesson with `/orgtomo:lessons retire <id>`.
 
@@ -124,16 +126,16 @@ A lesson is advice. A **rule** is a lesson the engine can check by itself on the
 }
 ```
 
-A rule can only ask for something to be there. It has no field that allows, skips or grants anything. Conditions: `exists`, `equals`, `matches`, `includes`, `count_gte`, each with an optional `"not": true`.
+A rule can only ask for something to be there. It has no field that allows, skips or grants anything. Conditions: `exists`, `equals`, `matches`, `includes`, `count_gte`. `"not": true` turns a condition round in `when` and in an exception; in `require` it is refused, because asking for something to be missing would be a waiver in disguise.
 
 | Step | What happens |
 |---|---|
 | Propose | `orgtomo learn rule propose --file rule.json`. The same agent, stage, intent and root cause is the same rule: the same definition again only adds its observations; another definition is a new version that waits next to the one in force |
-| Backtest | Done at once and again at approval. The rule is tried on its own samples (a passing sample must pass, a failing one must be caught) and on every result of that stage the project holds. The answer lists holds on tickets where the mistake was observed (expected), holds on stages that had passed (a person looks), and holds on open work |
-| Approve | `/orgtomo:do rule-approve <RL-id>`. Refused when the rule fails its own samples. Refused when it would have stopped a stage that passed, unless you add `anyway`. Add `shadow` to let it watch first: it records what it would have held and holds nothing. `rule-approve <RL-id> enforce` ends the watching |
-| Check | `orgtomo learn check <KEY> <stage>` checks a stage result against the rules in force. A hold names the rule and what is missing. The rule is also shown in the agent's lessons skill |
-| Take back | `/orgtomo:do rule-rollback <RL-id> <reason>` takes back the version in force. The version before it applies again; if there is none, the rule holds nothing. Other rules are not touched |
-| Wrong holds | `/orgtomo:do rule-false-positive <hold number> <reason>` (numbers: `orgtomo learn rule hits <RL-id>`). When `self_learning.false_positive_limit` holds of one version were marked wrong, that version is taken back |
+| Backtest | Done at once and again at every approval. The rule is tried on its own samples (a passing sample must pass, a failing one must be caught) and on every result of that stage the project holds. The answer lists holds on tickets where the engine, a person or the Reviewer saw the mistake (expected), holds on stages that had passed (a person looks), and holds on open work. What an agent reported about a ticket does not make a hold "expected" |
+| Approve | `/orgtomo:do rule-approve <RL-id> v<n>`. Name the version you read; if a newer one was proposed meanwhile, the approval is refused. Refused when the rule fails its own samples. Refused when it would have stopped a stage that passed, unless you add `anyway`. Add `shadow` to let it watch first: it records what it would have held and holds nothing, and a version that already holds keeps holding next to it. `rule-approve <RL-id> enforce` lets the watching version hold; it is tried again first |
+| Check | `orgtomo learn check <KEY> <stage>` checks a stage result against the rules in force. A hold names the rule and what is missing. The same result checked again is recorded once. The rule is also shown in the agent's lessons skill |
+| Take back | `/orgtomo:do rule-rollback <RL-id> <reason>` takes back the version in force. The last version before it that you had let hold applies again, unless its own holds were marked wrong up to the limit; if there is none, the rule holds nothing. Other rules are not touched |
+| Wrong holds | `/orgtomo:do rule-false-positive <hold number> <reason>` (numbers: `orgtomo learn rule hits <RL-id>`). When `self_learning.false_positive_limit` holds of the version that holds were marked wrong, that version is taken back |
 
 A passing rule check proves nothing about the org. It writes no receipt and backs no claim; the gates and the engine's own checks still decide.
 
@@ -145,10 +147,10 @@ A **private preference** is how you like the work done: `/orgtomo:do preference 
 
 A **policy** is a rule meant for more than one project. It is a separate decision:
 
-1. The rule is proposed with `"scope": "policy"`. It must not tell where it came from: no ticket key, no company or org name, no id of this workspace, no address. It needs at least one record of the engine itself or your own feedback behind it.
+1. The rule is proposed with `"scope": "policy"`. It must not tell where it came from: no ticket key, no company or org name, no id of this workspace or of a record, no link or host name, no address. The engine looks for these; it cannot know every name that matters to you, so read a policy before you export it. It needs at least one record of the engine itself or your own feedback behind it.
 2. `/orgtomo:do policy-approve <RL-id>` approves it here (`rule-approve` refuses a policy).
 3. `/orgtomo:do policy-export <RL-id>` writes it to `vault/learning/policy/<intent>.json`, without owner and without observations. Nothing is sent.
-4. A person carries the file into another workspace and runs `/orgtomo:do policy-adopt <file> owner=<name>` there. It arrives as a proposal, is tried on that project's own results, and is in force only after `policy-approve` there.
+4. A person carries the file into another workspace and runs `/orgtomo:do policy-adopt <file> owner=<name>` there. It arrives as a proposal, is tried on that project's own results, and is in force only after `policy-approve` there. The file carries a digest that catches a damaged file. It does not prove who wrote the file; that is why a policy never arrives in force.
 
 Everything is readable in `vault/learning/`: `Lessons.md`, `Rules.md`, one note per lesson with its evidence, and observations per ticket.
 
@@ -196,7 +198,7 @@ Only a person adopts: `/orgtomo:do intent-adopt <IP-id> [final-decision] [note]`
 
 An adoption that is cut off (the process stops in the middle) is finished or undone by the next try. A criterion id that was removed is never given to another criterion.
 
-`tickets/<KEY>/requirement.md` shows the criteria in force, every proposal and what was decided. `orgtomo intent list | show | criteria` gives the same as JSON.
+`tickets/<KEY>/requirement.md` shows the criteria in force, every proposal and what was decided. `orgtomo intent list | show | criteria` gives the same as JSON. `orgtomo intent criteria <KEY>` also says when the criteria file was changed back afterwards (`drift`): the adopted wording stays the one in force. **Limit:** no stage checks this by itself yet; the comparison exists as a function a gate can call.
 
 **Limit.** The engine knows one person: whoever sits at the human door. It cannot tell two people apart.
 

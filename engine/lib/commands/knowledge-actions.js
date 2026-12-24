@@ -107,16 +107,23 @@ function decide(root, cfg, words, source, admin) {
   const { pos } = parseWords(words, { source, keys: [] });
   const id = need(pos[0], 'the rule id (RL-...)');
   const flags = new Set();
+  let version;
   let i = 1;
-  while (i < pos.length && FLAGS.includes(pos[i].toLowerCase())) { flags.add(pos[i].toLowerCase()); i += 1; }
-  const out = L.approveRule(root, cfg, id, { ...who(source), admin, mode: flags.has('shadow') ? 'shadow' : flags.has('enforce') ? 'enforce' : undefined, anyway: flags.has('anyway'), note: pos.slice(i).join(' ') });
+  // After the id: the version the person read (v2), then shadow, enforce or anyway in any order. Everything after that is the remark.
+  for (; i < pos.length; i += 1) {
+    const w = pos[i].toLowerCase();
+    if (/^v[0-9]+$/.test(w) && version === undefined) version = Number(w.slice(1));
+    else if (FLAGS.includes(w)) flags.add(w);
+    else break;
+  }
+  const out = L.approveRule(root, cfg, id, { ...who(source), admin, version, mode: flags.has('shadow') ? 'shadow' : flags.has('enforce') ? 'enforce' : undefined, anyway: flags.has('anyway'), note: pos.slice(i).join(' ') });
   refresh(root);
   return out;
 }
 
 export function ruleApprove(root, cfg, words, { source } = {}) { return decide(root, cfg, words, source, false); }
 ruleApprove.summary = 'Approve a rule the engine checks. It is tried on its samples and on the project first.';
-ruleApprove.usage = '<RL-id> [shadow|enforce] [anyway] [note]   (shadow: watch only; anyway: approve although it would have stopped a stage that passed)';
+ruleApprove.usage = '<RL-id> [v<n>] [shadow|enforce] [anyway] [note]   (v<n>: the version you read; shadow: watch only; anyway: approve although it would have stopped a stage that passed)';
 
 export function ruleReject(root, cfg, words, { source } = {}) {
   const { pos, rest } = parseWords(words, { source, keys: [] });
@@ -145,7 +152,7 @@ ruleFalsePositive.usage = '<hold number> <reason>';
 
 export function policyApprove(root, cfg, words, { source } = {}) { return decide(root, cfg, words, source, true); }
 policyApprove.summary = 'The separate decision for a policy (a rule meant for more than this project).';
-policyApprove.usage = '<RL-id> [shadow|enforce] [anyway] [note]';
+policyApprove.usage = '<RL-id> [v<n>] [shadow|enforce] [anyway] [note]';
 
 export function policyExport(root, cfg, words, { source } = {}) {
   const { pos } = parseWords(words, { source, keys: [] });

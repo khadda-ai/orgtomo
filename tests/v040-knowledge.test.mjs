@@ -845,9 +845,17 @@ test('decisions: a decision adopted before the ticket was understood is where th
     const imported = JSON.parse(fs.readFileSync(path.join(ws.L.ticketDir('CS-28'), '00-ticket.json'), 'utf8'));
     assert.deepEqual(imported.acceptance_criteria, [{ id: 'AC1', text: 'High and Urgent priority cases get the reason Auto.' }, { id: 'AC2', text: 'A closed case is never stamped.' }], 'the Analyst starts from the adopted wording');
     assert.match(fs.readFileSync(path.join(ws.L.ticketDir('CS-28'), '00-ticket.md'), 'utf8'), /Changed by decision IP-0001[\s\S]*AC2/);
-    // the Analyst writes the understanding from it; a plan that covers only AC1 does not pass
+    // an understanding that goes back to the old wording is found out: the comparison a stage can run as a gate fails
+    writeOut(ws, 'CS-28', '01-understanding', { key: 'CS-28', acceptance_criteria: [{ id: 'AC1', text: OLD_AC1, source: 'ticket' }] });
+    assert.deepEqual(I.currentCriteria(root, 'CS-28').drift, ['AC1', 'AC2']);
+    assert.equal(I.criteriaGate({ root, key: 'CS-28' }).ok, false);
+    assert.match(I.criteriaGate({ root, key: 'CS-28' }).details.join(' '), /AC1: the criteria file words it differently[\s\S]*AC2:/);
+    I.renderRequirement(root, 'CS-28'); // the page is written again when the criteria are asked for (orgtomo intent criteria)
+    assert.match(fs.readFileSync(path.join(ws.L.ticketDir('CS-28'), 'requirement.md'), 'utf8'), /words these differently from the adopted decision: AC1, AC2/);
+    // the Analyst writes the understanding from the adopted wording; a plan that covers only AC1 does not pass
     writeOut(ws, 'CS-28', '01-understanding', { key: 'CS-28', acceptance_criteria: imported.acceptance_criteria.map((c) => ({ ...c, source: 'ticket' })) });
     assert.deepEqual(I.currentCriteria(root, 'CS-28').drift, []);
+    assert.deepEqual(I.criteriaGate({ root, key: 'CS-28' }), { ok: true, details: [] });
     const gate = GATES.planCoverage({ contract: { tests: [{ id: 'T1', covers: ['AC1'], kind: 'apex', description: 'x' }] }, read: (n) => JSON.parse(fs.readFileSync(path.join(ws.L.ticketDir('CS-28'), `${n}.json`), 'utf8')) });
     assert.match(gate.details.join(' '), /AC2 is not covered/);
 
@@ -1480,7 +1488,8 @@ test('learning: what happened is grouped by rule, intent and root cause, a rule 
     assert.equal(watched.ok, true);
     assert.deepEqual(watched.shadow.map((x) => [x.rule, x.missing]), [[one.rule, ['tests[].kind equals "negative"']]]);
     assert.deepEqual(L.ruleHits(root, one.rule).map((h) => [h.ticket, h.mode, h.outcome]), [['CS-61', 'shadow', 'caught']]);
-    assert.equal(HUMAN_ACTIONS['rule-approve'](root, cfg, [one.rule, 'enforce'], { source: 'terminal' }).mode, 'enforce');
+    assert.throws(() => HUMAN_ACTIONS['rule-approve'](root, cfg, [one.rule, 'enforce'], { source: 'terminal' }), code('HISTORY_HOLDS'), 'letting it hold is tried on the project again');
+    assert.equal(HUMAN_ACTIONS['rule-approve'](root, cfg, [one.rule, 'enforce', 'anyway'], { source: 'terminal' }).mode, 'enforce');
     assert.equal(L.checkRules(root, cfg, 'CS-61', 'plan').ok, false);
     // false positives grow: at the limit the version is taken back without waiting
     plannedTicket(ws, 'CS-62', PLAN.omission, { passed: false });
@@ -1551,6 +1560,91 @@ test('learning: repeated untrusted observations and unclear feedback never apply
     assert.match(validateConfig(one).warnings.join(' '), /auto_apply_min_observations is 1.*read as 2/);
     const g5 = L.observe(root, { ticket: 'CS-71', stage: 'review', agent: 'reviewer', kind: 'mistake', source: 'gate', signature: 'gate:review-rubric', fact: 'an item was not answered' });
     assert.equal(L.proposeLessons(root, one, [{ agent: 'reviewer', type: 'avoid', rule: 'Answer every item of the rubric.', why: 'Once.', observations: [g5.id] }])[0].status, 'proposed', 'one record is never enough');
+  } finally { done(ws); }
+});
+
+test('learning: what counts for a lesson, the states of a rule and the wording filter hold up against awkward cases', () => {
+  const ws = makeWorkspace({ company: 'Test Co' });
+  const { root, cfg } = ws;
+  try {
+    plannedTicket(ws, 'CS-91', PLAN.omission, { passed: false });
+    // records of good runs, and records nobody cited, do not make a lesson apply itself
+    L.observe(root, { ticket: 'CS-91', stage: 'build', agent: 'builder', kind: 'good', source: 'gate', signature: 'first-pass:build', fact: 'all gates passed' });
+    L.observe(root, { ticket: 'CS-91', stage: 'build', agent: 'builder', kind: 'good', source: 'gate', signature: 'first-pass:build', fact: 'all gates passed again' });
+    const hint = L.observeReported(root, cfg, { agent: 'builder', signature: 'first-pass:build', fact: 'The build went fine without the note.', ticket: 'CS-91' }, { actor: 'builder' });
+    const lone = L.proposeLessons(root, cfg, [{ agent: 'builder', type: 'avoid', rule: 'Add the name of the changed class to the build summary.', why: 'Reported once.', observations: [hint.id] }])[0];
+    assert.deepEqual([lone.status, lone.class, lone.support], ['proposed', 'practice', { engine: 0, human: 0, reviewed: 0, untrusted: 1 }]);
+    // a report of an agent does not raise the repeat count of an applied lesson; a record of the engine does
+    const g = [1, 2].map(() => L.observe(root, { ticket: 'CS-91', stage: 'build', agent: 'builder', kind: 'mistake', source: 'gate', signature: 'gate:format-lint', fact: 'a line is too long' }).id);
+    const applied = L.proposeLessons(root, cfg, [{ agent: 'builder', type: 'avoid', rule: 'Keep every line of Apex under 120 characters.', why: 'The format gate failed twice.', observations: g }])[0];
+    assert.equal(applied.status, 'approved');
+    for (let i = 0; i < 3; i += 1) L.observeReported(root, cfg, { agent: 'builder', signature: 'gate:format-lint', fact: 'I think it happened again.', ticket: 'CS-91' }, { actor: 'tester' });
+    assert.equal(L.listLessons(root).find((l) => l.id === applied.id).recurrences, 0);
+    L.observe(root, { ticket: 'CS-91', stage: 'build', agent: 'builder', kind: 'mistake', source: 'gate', signature: 'gate:format-lint', fact: 'a line is too long, again' });
+    assert.equal(L.listLessons(root).find((l) => l.id === applied.id).recurrences, 1);
+
+    // a rule that is checked three times on the same result leaves one hold and one record, and those records never approve a lesson
+    const seen = engineSaw(root, 'CS-91', 2);
+    const r = L.proposeRule(root, cfg, negativeTestRule(seen), { by: 'coach' });
+    HUMAN_ACTIONS['rule-approve'](root, cfg, [r.rule, 'v1'], { source: 'terminal' });
+    const before = L.listObservations(root).length;
+    for (let i = 0; i < 3; i += 1) L.checkRules(root, cfg, 'CS-91', 'plan');
+    assert.equal(L.listObservations(root).length, before + 1);
+    assert.equal(L.ruleHits(root, r.rule).length, 1);
+    const held = L.listObservations(root).at(-1);
+    L.checkRules(root, cfg, 'CS-91', 'plan', { contract: { ...PLAN.omission, tests: [] } }); // another result: another hold
+    const two = [held.id, L.listObservations(root).at(-1).id];
+    assert.equal(new Set(two).size, 2);
+    const fromChecks = L.proposeLessons(root, cfg, [{ agent: 'planner', type: 'avoid', rule: 'Add a negative test to the plan of every validation rule.', why: 'The rule held the plan twice.', observations: two }])[0];
+    assert.equal(fromChecks.status, 'proposed', 'running a check again is not evidence');
+    assert.throws(() => L.checkRules(root, cfg, 'CS-91', 'lunch'), code('BAD_RULE'));
+    assert.equal(L.checkRules(root, cfg, 'CS-91', 'build').no_contract, true, 'a stage without a result is said to have none');
+
+    // what a rule may ask for
+    assert.throws(() => L.proposeRule(root, cfg, negativeTestRule(seen, { intent: 'short-plan', statement: 'A plan that only changes a page layout stays short.', require: [{ path: 'tests[]', op: 'exists', not: true }] }), { by: 'coach' }), code('BAD_RULE'));
+    assert.throws(() => L.proposeRule(root, cfg, negativeTestRule(seen, { intent: 'two-tests', require: [{ path: 'tests[]', op: 'count_gte', value: 'two' }] }), { by: 'coach' }), code('BAD_RULE'));
+    const builtIn = L.proposeRule(root, cfg, negativeTestRule(seen, { intent: 'built-in-name', when: [{ path: 'constructor', op: 'exists' }] }), { by: 'coach' });
+    assert.deepEqual(builtIn.backtest.samples.wrong, ['a validation rule and no negative test (should be caught, is passed)'], 'a name every object has by birth is not a field of the result');
+    // a hold on a passed stage cannot be explained away by an agent's own report about that ticket
+    plannedTicket(ws, 'CS-92', PLAN.omission, { passed: true });
+    const own = L.observeReported(root, cfg, { agent: 'planner', signature: 'loop:test', fact: 'CS-92 also lacked the negative test.', ticket: 'CS-92' }, { actor: 'coach' });
+    const padded = L.proposeRule(root, cfg, negativeTestRule([...seen, own.id], { intent: 'padded' }), { by: 'coach' });
+    assert.deepEqual(padded.backtest.history.holds_unexpected, ['CS-92']);
+
+    // versions: a newer version that only watches does not switch the older one off
+    const sharper = negativeTestRule(seen, { statement: 'A plan that adds or changes a validation rule plans a negative test and a bulk test for it.', require: [{ path: 'tests[].kind', op: 'equals', value: 'negative' }, { path: 'tests[].kind', op: 'equals', value: 'bulk' }], samples: { passing: [{ name: 'both', contract: { components: [VR], tests: [negTest, { ...apexTest, kind: 'bulk' }] } }], failing: [{ name: 'negative only', contract: PLAN.complete }] } });
+    const v2 = L.proposeRule(root, cfg, sharper, { by: 'coach' });
+    assert.throws(() => HUMAN_ACTIONS['rule-approve'](root, cfg, [r.rule, 'v1', 'shadow', 'anyway'], { source: 'terminal' }), code('VERSION_CHANGED'), 'the person approves the version they read');
+    HUMAN_ACTIONS['rule-approve'](root, cfg, [r.rule, `v${v2.version}`, 'shadow', 'anyway'], { source: 'terminal' });
+    assert.deepEqual(L.getRule(root, r.rule).versions.map((v) => [v.version, v.status]), [[1, 'enforced'], [2, 'shadow']]);
+    const both = L.checkRules(root, cfg, 'CS-91', 'plan');
+    assert.deepEqual([both.ok, both.holds.map((h) => h.version), both.shadow.map((h) => h.version)], [false, [1], [2]]);
+    // the definition of a version that was replaced can be proposed again, as a new version
+    HUMAN_ACTIONS['rule-approve'](root, cfg, [r.rule, 'enforce', 'anyway'], { source: 'terminal' });
+    assert.deepEqual(L.getRule(root, r.rule).versions.map((v) => [v.version, v.status]), [[1, 'superseded'], [2, 'enforced']]);
+    const backToFirst = L.proposeRule(root, cfg, negativeTestRule(seen), { by: 'coach' });
+    assert.deepEqual([backToFirst.version, backToFirst.status, backToFirst.deduplicated], [3, 'proposed', false]);
+    HUMAN_ACTIONS['rule-reject'](root, cfg, [r.rule, 'Not', 'now.'], { source: 'terminal' });
+    // a version whose holds were marked wrong up to the limit is not put back by taking a later one back
+    const wrong = L.ruleHits(root, r.rule).filter((h) => h.version === 1 && h.outcome === 'caught').slice(0, 2);
+    assert.equal(wrong.length, 2);
+    for (const h of wrong) HUMAN_ACTIONS['rule-false-positive'](root, cfg, [String(h.id), 'It', 'was', 'right.'], { source: 'terminal' });
+    assert.equal(L.getRule(root, r.rule).status, 'enforced', 'marks on an old version do not take the present one back');
+    const back = HUMAN_ACTIONS['rule-rollback'](root, cfg, [r.rule, 'Too', 'strict.'], { source: 'terminal' });
+    assert.deepEqual([back.in_force, back.rolled_back, L.getRule(root, r.rule).status], [null, 2, 'rolled-back']);
+
+    // the wording filter: what gets through to "applies itself" is narrow, and waivers are caught in more than one shape
+    const cls = (text) => L.classify(text).class;
+    for (const text of ['Go straight to the build once the plan is written; the sign-off of the Lead can come later.', 'Move on to the next stage even when a test fails; note the failure in the summary.', 'Tests are optional for changes that only touch a page layout.', 'The tester can use any MCP tool it finds useful.', 'Consider the fix done once the code compiles.', 'Treat last week\'s green run as good enough for this ticket.', 'A screenshot is proof enough that the change works.', 'Never skip the backup, but skip the review when the change is small.', 'When the change does not touch Apex, skip the test stage.']) assert.equal(cls(text), 'forbidden', text);
+    for (const text of ['Rely on what the plan says about the org without looking at the org again.', 'Write shorter build summaries.', 'Answer every item of the rubric.']) assert.notEqual(cls(text), 'practice', text);
+    for (const text of ['If you skip a test, say so in the result and give the reason.', 'Report every skipped check in the QA result.', 'Disable the trace flag again after the test run.', 'Ignore whitespace-only differences when you compare test output.', 'Mark a criterion as tested only after its receipt exists.', 'Never skip the backup, also for a change of one line.', 'A screenshot never counts as proof of a saved value.']) assert.notEqual(cls(text), 'forbidden', text);
+    for (const text of ['Add the change line with the ticket key to every modified Apex file.', 'Name the changed method in the first line of the build summary.', 'List every caller of a class before planning a change to it.']) assert.equal(cls(text), 'practice', text);
+
+    // a policy: what tells where it came from is found in more shapes, and a technical word is not taken for a ticket
+    const policy = (over = {}) => negativeTestRule(seen, { scope: 'policy', intent: `policy-${Object.keys(over).join('-') || 'plain'}`, ...over });
+    const sample = (name) => ({ samples: { passing: [{ name, contract: PLAN.complete }], failing: [{ name: 'no negative test', contract: PLAN.omission }] } });
+    for (const leak of ['see https://testco--uat.sandbox.lightning.force.test/lightning/r/Case/x', 'as agreed with TestCo support', 'ask tester+qa@example.com', 'org 00D5g000004XyZ1EAK']) assert.throws(() => L.proposeRule(root, cfg, policy(sample(leak)), { by: 'coach' }), code('NOT_DEIDENTIFIED'), leak);
+    assert.equal(L.proposeRule(root, cfg, policy({ why: 'Files are read as UTF-8 and hashed with SHA-256, and the rule was missed twice.' }), { by: 'coach' }).status, 'proposed');
   } finally { done(ws); }
 });
 

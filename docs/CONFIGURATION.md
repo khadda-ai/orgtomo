@@ -97,7 +97,7 @@ See [AGENTS.md](AGENTS.md#models-and-effort). Also `max_turns.default`.
 |---|---|---|
 | `lite_path` | true | |
 | `self_learning.enabled` | true | |
-| `self_learning.auto_apply_min_observations` | 2 | Records of the engine itself (a gate, the Lead's check, the runner) a lesson about working practice needs to apply itself. `0` = never; `1` is read as 2. Lessons about safety or policy, and rules, always wait for a person |
+| `self_learning.auto_apply_min_observations` | 2 | Records of the engine itself (a gate, the Lead's check, the runner) that a lesson must cite to apply itself, when it tells an agent to add something to its work. `0` = never; `1` is read as 2. Lessons about safety or policy, lessons that make less of something, and rules always wait for a person |
 | `self_learning.false_positive_limit` | 2 | Holds of a rule a person marked as wrong before that version is taken back |
 | `meetings.enabled` / `provider` / `store_transcripts` / `lookback_days` | off / granola / false / 2 | |
 | `people_profiles.enabled` | false | |

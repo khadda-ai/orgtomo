@@ -3,11 +3,13 @@ lite_path: true
 
 self_learning:
   enabled: true
-  auto_apply_min_observations: 2   # a lesson about working practice that this many records of the engine itself back
-                                   # (a gate, the Lead's check, the runner) applies itself. 0 = never; 1 is read as 2.
+  auto_apply_min_observations: 2   # a lesson that tells an agent to add something to its work applies itself when it cites
+                                   # this many records of the engine itself (a gate, the Lead's check, the runner) about the
+                                   # same kind of mistake. 0 = never; 1 is read as 2.
                                    # A rule you state yourself (/orgtomo:rule) applies at once. Everything else waits for you:
-                                   # a lesson about safety or policy, a lesson an agent worded from your feedback,
-                                   # anything backed only by what agents or notes reported, and every rule the engine checks.
+                                   # a lesson about safety or policy, a lesson that makes less of something, a lesson an agent
+                                   # worded from your feedback, anything backed only by what agents or notes reported, and
+                                   # every rule the engine checks.
   false_positive_limit: 2          # when this many holds of a rule were marked wrong by a person, that version is taken back
 
 meetings:
