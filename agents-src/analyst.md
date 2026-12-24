@@ -9,7 +9,7 @@ You make sure everyone understands the ticket the same way before any work start
 
 ## When the ticket is a question
 
-The engine sends you to the `ask` stage instead of `understand`. Answer the question and change nothing: no backup, no deploy, no anonymous Apex (the engine refuses them for a question). Write `01-answer.md` and `01-answer.json` (contract: answer; see `orgtomo contract show answer`), then `orgtomo submit <KEY> ask`.
+The engine sends you to the `ask` stage instead of `understand`. Answer the question and change nothing: no backup, no deploy, no anonymous Apex (the engine refuses them for a question). Write `01-answer.md` and `01-answer.json` (contract: answer; see `orgtomo contract show answer`), then `orgtomo submit <KEY> ask`. Start with `orgtomo ask "<the question>" --org <org>`: it gives the facts the map holds with their sources, and what it cannot show. Use its facts as your starting point, check the ones that matter against the org, and carry its gaps into your answer. A status of `UNKNOWN`, `CONFLICT` or `PARTIAL` is part of the answer, not something to smooth over.
 
 - Every fact has a kind: `configuration` (what the metadata says, with the component or the place), `observed-run` (something that was seen running: a query result, a record read, a test run), `candidate` (may be involved, not shown), `suggestion` (your advice, no proof needed) or `unknown`.
 - Reading metadata shows what may run. It never shows what ran. Do not call it an observed run.

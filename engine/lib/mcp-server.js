@@ -53,7 +53,7 @@ const MAX_CHARS = Number(process.env.ORGTOMO_MCP_MAX_CHARS) || 60_000;
 const REFUSED = ['setup', 'ui', 'start', 'human', 'mcp'];
 /** The caller's role when it names none. No stage belongs to it, so role-bound commands refuse it. */
 const NO_ROLE = 'agent';
-const INSTRUCTIONS = 'Orgtomo engine. Ask orgtomo_next what to do on a ticket and do what it says. To read, use the typed tools (orgtomo_status, orgtomo_work_queue, orgtomo_evidence, orgtomo_claims, orgtomo_scope_health, orgtomo_graph, orgtomo_impact): they take checked arguments and say when an answer was cut. Org access goes only through these tools. Production is read-only. Approvals and deploys belong to the human.';
+const INSTRUCTIONS = 'Orgtomo engine. Ask orgtomo_next what to do on a ticket and do what it says. To read, use the typed tools (orgtomo_status, orgtomo_work_queue, orgtomo_evidence, orgtomo_claims, orgtomo_scope_health, orgtomo_graph, orgtomo_impact, orgtomo_ask): they take checked arguments and say when an answer was cut. Org access goes only through these tools. Production is read-only. Approvals and deploys belong to the human.';
 
 const text = { type: 'string' };
 const words = { type: 'array', items: text };

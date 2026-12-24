@@ -8,6 +8,7 @@
 //   orgtomo_scope_health   which org and user each org name is bound to, and what needs attention
 //   orgtomo_graph          the org map: find, card, links, neighbours, runs-on, tests, unknowns
 //   orgtomo_impact         what a change to one component touches
+//   orgtomo_ask            a question in words about one org, answered with facts that have a source
 //
 // Rules for every tool here:
 //   - It only reads. No tool in this file writes to an org, to a ticket or to a file.
@@ -27,6 +28,7 @@ import { listEffects } from '../effects.js';
 import { credentialIsolation } from '../sfcli.js';
 import { projectOf } from '../scope.js';
 import { hasStore } from '../store.js';
+import { ask as askQuestion } from '../answers.js';
 import { packOrg } from '../brain.js';
 import * as G from '../graph/query.js';
 import { maskAddress } from '../guards/data.js';
@@ -249,6 +251,16 @@ const DEFS = {
       const { items, page } = pageOf(flat, a);
       const cut = r.truncated > 0 ? ` The map itself stopped at 400 components per level: ${r.truncated} more exist.` : '';
       return { org, ref: r.ref, depth: r.depth, total: r.total, by_type: r.by_type, direct_by_kind: r.direct_by_kind, inferred: r.inferred, touched: items, page: cut ? { ...page, truncated: true, note: `${page.note || ''}${cut}`.trim() } : page, tests: r.tests.slice(0, MAX_ITEMS), tests_total: r.tests.length, unknowns: r.unknowns, built_at: r.built_at };
+    },
+  },
+  orgtomo_ask: {
+    description: 'Ask a question in words about one org of this project: who writes or reads a field, who can see or change it, what runs when a record is saved, what a component is. The answer holds facts with the file and line or the org read each one rests on, what it cannot show, candidates when the question is not exact, and a cursor when it was cut. It never changes anything and never says that work is ready. Read-only.',
+    inputSchema: obj({ question: { type: 'string', minLength: 3, maxLength: 600, description: 'The question. Name the component by its API name when you know it (for a field: Object.Field).' }, org: ORG, limit: { type: 'integer', minimum: 1, maximum: 50, description: 'How many facts to return (1 to 50, default 12)' }, cursor: { type: 'string', pattern: '^cur_[A-Za-z0-9]+$', maxLength: 40, description: 'Continue an answer that was cut: the value of next.cursor from the answer before. The question is then taken from the cursor.' } }),
+    outputSchema: OUT({ status: { type: 'string' }, facts: { type: 'array' }, gaps: { type: 'array' }, candidates: { type: 'array' }, next: { type: ['object', 'null'] } }),
+    run(root, cfg, a) {
+      if (!a.question && !a.cursor) throw new OrgtomoError('Give a question or a cursor.', 'BAD_ARGUMENT');
+      if (a.org) orgOf(root, cfg, a.org);
+      return askQuestion(root, cfg, { question: a.question || '', org: a.org || null, limit: a.limit, cursor: a.cursor || null });
     },
   },
 };

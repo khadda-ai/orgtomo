@@ -84,8 +84,9 @@ One tool per question. Each one only reads.
 | `orgtomo_scope_health` | optional `org`, `limit`, `offset` | Which org and user each org name is bound to, and what needs attention. User names are masked. No org is contacted |
 | `orgtomo_graph` | `question` (`find`, `card`, `links`, `neighbors`, `runs-on`, `tests`, `unknowns`, `map`), then `ref`, `words` or `object` as the question needs, optional `org`, `dir`, `kind`, `event`, `limit`, `offset` | The org map |
 | `orgtomo_impact` | `ref`, optional `org`, `depth`, `kinds`, `limit`, `offset` | What a change to one component touches, level by level, the tests that cover it, and what the map cannot see |
+| `orgtomo_ask` | `question`, optional `org`, `limit`, `cursor` | A question in words about one org: facts with the file and line or the org read behind each, what cannot be shown, candidates when the question is not exact. See [ANSWERS.md](ANSWERS.md) |
 
-Rules that hold for all seven:
+Rules that hold for all eight:
 
 - **Arguments are checked.** An argument that is not in the list, has the wrong type or does not look like what it should be stops the call. The message names the argument. Nothing ran.
 - **Arguments are requests.** No tool here takes an `actor`, a role, a path or a file name. A ticket and an org must be ones of this workspace. An org is named by its name from `orgs.yaml`, never by an alias.

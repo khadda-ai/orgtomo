@@ -213,6 +213,12 @@ Exact answers (0.4). Every link has a label from one vocabulary; where there is 
 | `orgtomo brain timeline [org] <Type:Name \| run id>` | What happened to a component or in a run: structural events and observed events on two separate tracks |
 | `orgtomo brain semantics` | The vocabulary of labels, each with its meaning |
 
+### Questions without a ticket (0.4)
+
+`orgtomo ask "<question>" [--org <org>] [--limit n] [--cursor <id>] [--live] [--save]` answers a read-only question about one org of the project: who writes or reads a field, who can see or change it, what runs when a record is saved, what a component is. The answer holds a status (`ANSWERED`, `PARTIAL`, `UNKNOWN`, `CONFLICT`, `NEEDS_SCOPE`, `REFUSED`), facts with the file and line or the org read each one rests on, what it cannot show, candidates when the question is not exact, and a cursor when it was cut. `--live` first asks the org whether something changed (a read; never production). `--save` also writes the answer as a page to `vault/answers/`.  
+`orgtomo ask accept <answer id>` records that an answer was used as it is. `orgtomo ask stats` shows how many answers were given and accepted, and the measured size per accepted answer.  
+A question that asks for a change is refused. See [ANSWERS.md](ANSWERS.md).
+
 ### Snapshots of the org (0.4)
 
 A snapshot is what the org itself said, read into a mirror folder under `.orgtomo/` (never into `source/<org>`), and kept as a generation. See [ORG-MAP.md](ORG-MAP.md).

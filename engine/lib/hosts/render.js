@@ -80,7 +80,7 @@ The engine holds the rules. The roles do the work and prove every claim.
 ## How to call the engine
 
 - Shell: \`orgtomo <command>\`. The list is in \`orgtomo help\`.
-- MCP server \`${MCP_NAME}\`, when your tool lists it: \`orgtomo_next\` says what to do. To read, use the typed tools \`orgtomo_status\`, \`orgtomo_work_queue\`, \`orgtomo_evidence\`, \`orgtomo_claims\`, \`orgtomo_scope_health\`, \`orgtomo_graph\`, \`orgtomo_impact\`. For the rest: \`orgtomo_org_query\`, \`orgtomo_brain\`, \`orgtomo_cli\`; pass your role as \`actor\` there. The engine may decide the role itself and refuse another one.
+- MCP server \`${MCP_NAME}\`, when your tool lists it: \`orgtomo_next\` says what to do. To read, use the typed tools \`orgtomo_status\`, \`orgtomo_work_queue\`, \`orgtomo_evidence\`, \`orgtomo_claims\`, \`orgtomo_scope_health\`, \`orgtomo_graph\`, \`orgtomo_impact\`, \`orgtomo_ask\`. For the rest: \`orgtomo_org_query\`, \`orgtomo_brain\`, \`orgtomo_cli\`; pass your role as \`actor\` there. The engine may decide the role itself and refuse another one.
 
 ## Orgs
 

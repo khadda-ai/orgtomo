@@ -24,8 +24,10 @@ import learnObserve from './learn-observe.js';
 import learnClusters from './learn-clusters.js';
 import snapshot from './snapshot.js';
 import { explainCmd, consumersCmd, traceCmd, accessCmd, behaviourCmd, semanticsCmd, versionsCmd, freshnessCmd, timelineCmd, syncCmd, witnessCmd } from './brain-map.js';
+import ask from './ask.js';
 
 export const COMMANDS = {
+  ask,
   migrate,
   project,
   scope,

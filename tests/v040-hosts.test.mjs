@@ -897,7 +897,7 @@ test('MCP typed tools: arguments are checked, answers are structured and bounded
   const { root, cfg } = ws;
   t.after(() => cleanup(ws));
   const ctx = { root, cfg };
-  assert.deepEqual(TYPED_TOOLS.map((x) => x.name), ['orgtomo_status', 'orgtomo_work_queue', 'orgtomo_evidence', 'orgtomo_claims', 'orgtomo_scope_health', 'orgtomo_graph', 'orgtomo_impact']);
+  assert.deepEqual(TYPED_TOOLS.map((x) => x.name), ['orgtomo_status', 'orgtomo_work_queue', 'orgtomo_evidence', 'orgtomo_claims', 'orgtomo_scope_health', 'orgtomo_graph', 'orgtomo_impact', 'orgtomo_ask']);
   for (const tool of TYPED_TOOLS) {
     assert.deepEqual([tool.inputSchema.type, tool.inputSchema.additionalProperties, tool.outputSchema.type, tool.annotations.readOnlyHint, tool.annotations.destructiveHint], ['object', false, 'object', true, false], tool.name);
     assert.ok(!('actor' in tool.inputSchema.properties) && !('role' in tool.inputSchema.properties) && !('path' in tool.inputSchema.properties) && !('file' in tool.inputSchema.properties), `${tool.name}: a caller says nothing about who it is, and names no path`);
@@ -1025,7 +1025,7 @@ test('MCP server: existing clients keep the four tools; the typed tools are on t
   assert.deepEqual([entry(['.cursor', 'mcp.json']).env, entry(['.agents', 'mcp_config.json']).env, entry(['.mcp.json']).env], [{ ORGTOMO_WORKSPACE: root, ORGTOMO_HOST: 'cursor' }, { ORGTOMO_WORKSPACE: root, ORGTOMO_HOST: 'antigravity' }, { ORGTOMO_WORKSPACE: root, ORGTOMO_HOST: 'copilot' }], 'each registration says which host it is for');
   assert.match(fs.readFileSync(path.join(root, '.codex', 'config.toml'), 'utf8'), /ORGTOMO_HOST = "codex"/);
   assert.equal(mcpMode(loadConfig(root)), 'compatible', 'the default is the behaviour of 0.3');
-  assert.deepEqual([toolPage('compatible').tools.map((x) => x.name), toolPage('compatible').nextCursor, toolPage('compatible', 'typed').tools.length, toolPage('compatible', 'nope'), toolPage('strict').tools.length, toolPage('strict').nextCursor], [TOOLS.map((x) => x.name), 'typed', 7, null, 11, undefined]);
+  assert.deepEqual([toolPage('compatible').tools.map((x) => x.name), toolPage('compatible').nextCursor, toolPage('compatible', 'typed').tools.length, toolPage('compatible', 'nope'), toolPage('strict').tools.length, toolPage('strict').nextCursor], [TOOLS.map((x) => x.name), 'typed', TYPED_TOOLS.length, null, TOOLS.length + TYPED_TOOLS.length, undefined]);
 
   const c = mcpClient(ws);
   t.after(() => c.close());
@@ -1096,7 +1096,7 @@ test('MCP strict mode: the engine decides the role, the generic bridge is cut do
   t.after(() => c.close());
   await c.request('initialize', { protocolVersion: '2025-06-18' });
   const list = (await c.request('tools/list')).result;
-  assert.deepEqual([list.tools.length, list.nextCursor, list.tools.slice(0, 7).map((x) => x.name)], [11, undefined, TYPED_TOOLS.map((x) => x.name)], 'strict: every tool on one page, the typed ones first');
+  assert.deepEqual([list.tools.length, list.nextCursor, list.tools.slice(0, TYPED_TOOLS.length).map((x) => x.name)], [ALL_TOOLS.length, undefined, TYPED_TOOLS.map((x) => x.name)], 'strict: every tool on one page, the typed ones first');
   assert.match(list.tools.find((x) => x.name === 'orgtomo_cli').description, /Strict mode: only commands of the ticket workflow, as the role the engine decides; read-only on a host that was not verified/);
   const call = async (args, actor) => { const r = await c.tool('orgtomo_cli', { args, ...(actor ? { actor } : {}) }); let j = null; try { j = JSON.parse(r.text); } catch { /* plain text */ } return { ...r, json: j }; };
   assert.equal((await call(['version'])).isError, false);
@@ -1169,7 +1169,7 @@ test('hosts: a fixture per host, versioned, replayed offline and labelled as suc
       assert.ok(fx.generated.length && fx.generated.every((f) => f.present), `${id}: the generated files are in place`);
       assert.deepEqual(fx.files, HOSTS[id].files.map((f) => f.path));
       assert.deepEqual(fx.mcp, { server: 'orgtomo', tools: [...ALL_TOOLS].sort() });
-      assert.equal(fx.mcp.tools.length, 11);
+      assert.equal(fx.mcp.tools.length, 12);
       // The samples go through the engine's own hook code, in the payload shape of that host, and give the documented answers.
       assert.deepEqual(fx.offline_replay.map((r) => [r.sample, r.expected, r.got, r.ok]), SAMPLES.map((s) => [s.id, s.expected, s.expected, true]), id);
       assert.match(fx.offline_note, /does not start the client and proves nothing about it/);
