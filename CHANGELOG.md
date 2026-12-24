@@ -33,7 +33,7 @@ Everything in this release was tested offline, against stand-ins for the Salesfo
 
 ### Changed
 
-- **A workspace of 0.3 must be upgraded once.** Until then every command that writes stops with `MIGRATION_NEEDED` and changes nothing.
+- **A workspace of 0.3 must be upgraded once.** Until then `orgtomo status`, `orgtomo evidence list`, the pages and the org map work as before. Any command that would change a ticket, evidence or an org answers `MIGRATION_NEEDED` and changes none of them. A command that only writes generated files again (`orgtomo sync`, `orgtomo story`) still runs.
 - **Production is not connected by default** (`safety.production.access: disconnected`). 0.3 read it masked. Set `read-parity` or `masked-read` to allow reads again. It is never written, in any mode. The agent and skill texts name this setting next to every read of production and say that a refused read is correct. `orgtomo brain drift <base> <production org>` has nothing to compare until a read is allowed.
 - The loop limit is at most 2 whatever `loop.max` says.
 - **A resume no longer resets the repair count.** In 0.3 a resume with a direction set the count back to zero. Now the count belongs to the ticket. After the limit a resume with a direction is refused (`REPAIR_LIMIT`): you take the ticket over, or, when the requirement changed and the change was adopted, you open a new line of work with `orgtomo human new-line <KEY> <what changed>`.

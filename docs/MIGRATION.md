@@ -72,4 +72,4 @@ Three limits:
 
 ## Reading an old workspace without upgrading
 
-`orgtomo status`, `orgtomo evidence list`, the pages and the org map work on a 0.3 workspace as before. Any command that would change a ticket answers `MIGRATION_NEEDED`, before it changes anything.
+`orgtomo status`, `orgtomo evidence list`, the pages and the org map work on a 0.3 workspace as before. Any command that would change a ticket, evidence or an org answers `MIGRATION_NEEDED` and changes none of them. A command that only writes generated files again (`orgtomo sync`, `orgtomo story`) still runs. A command that counts (`orgtomo usage record`) has no store to count in and says so, with `orgtomo migrate plan` as the next step.

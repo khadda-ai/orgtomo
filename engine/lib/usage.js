@@ -19,7 +19,7 @@
 // them. They are stored only when a host reported them, with the name of that
 // source, and the report shows "not reported" where nothing was reported. It
 // never shows zero and never an estimate.
-import { defineSchema, openStore, hasStore } from './store.js';
+import { defineSchema, openStore, hasStore, readLayout } from './store.js';
 import { readTicket, readTickets } from './ticketstore.js';
 import { nowIso, sha256, fail } from './util.js';
 import { assertStoreReadable } from './evals/health.js';
@@ -84,6 +84,11 @@ function add(root, key, { count = 1, total = 0, failed = 0 }) {
   });
 }
 
+/** Nothing can be counted without a store. The next step differs: a workspace of 0.3 is upgraded, a new one is set up. */
+const noStore = (root) => fail(readLayout(root).layout === 3
+  ? 'This workspace was made by Orgtomo 0.3 or older and has no Orgtomo store yet, so nothing can be counted. See what the upgrade will do: orgtomo migrate plan'
+  : 'This workspace has no Orgtomo store, so nothing can be counted. Run: orgtomo setup', 'NO_STORE');
+
 /** Since when this workspace counts a metric, or null when it never did. Without a start, "no row" means "not measured", not zero. */
 export const countedSince = (root, metric) => (hasStore(root) ? openStore(root).meta(`usage_counted_since:${metric}`) : null);
 
@@ -99,7 +104,7 @@ function stageOf(root, ticket) {
  * @param {{ticket?: string, stage?: string, agent?: string, metric: string, source?: string, count?: number, total?: number, failed?: number}} r
  */
 export function record(root, r) {
-  if (!hasStore(root)) fail('This workspace has no Orgtomo store, so nothing can be counted. Run: orgtomo setup', 'NO_STORE');
+  if (!hasStore(root)) noStore(root);
   const ticket = r.ticket || NONE;
   const key = checked({ ticket, stage: r.stage || stageOf(root, ticket), agent: r.agent || NONE, metric: r.metric, source: r.source || ENGINE });
   const count = amount(r.count ?? 1, 'count');
@@ -186,7 +191,7 @@ const TOKEN_FIELDS = { in: 'tokens_in', out: 'tokens_out', cache_read: 'tokens_c
  *   source: where the numbers come from. Without it nothing is stored: a number nobody reported is not a measurement.
  */
 export function recordTokens(root, r = {}) {
-  if (!hasStore(root)) fail('This workspace has no Orgtomo store, so nothing can be counted. Run: orgtomo setup', 'NO_STORE');
+  if (!hasStore(root)) noStore(root);
   if (!r.source) fail('Say where the token numbers come from (--source <name of the host report>). The engine cannot count tokens itself, so it stores only numbers that a host reported.', 'NO_SOURCE');
   if (r.source === ENGINE) fail('"engine" is not a source of token numbers: the engine cannot count tokens. Name the host report the numbers come from.', 'NO_SOURCE');
   if (!TICKET.test(String(r.ticket || ''))) fail('Name the ticket the tokens were used for (ABC-123).', 'BAD_USAGE');
