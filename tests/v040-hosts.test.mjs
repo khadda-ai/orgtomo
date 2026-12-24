@@ -1644,3 +1644,71 @@ test("hook entry: a prompt event from a process that carries an agent's stamp re
     assert.deepEqual([T.loadTicket(root, 'EN-2').status, readCanary(root).dev?.status], ['hold', 'blocked']);
   } finally { cleanup(ws); }
 });
+
+// ------------------------------------------------------------------ a literal CLI call on production, in forms a shell rewrites
+
+test('guards: a Salesforce CLI call that the shell puts together is judged as the call it becomes, with the guards on and off', () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    const W = 'vault/tickets/PR-1/work';
+    const N = '\n';
+    fs.mkdirSync(path.join(root, W), { recursive: true });
+    recordCanary(root, 'dev', 'blocked', 'human', 'probe');
+    const DEL = 'sf data delete record --sobject Account --record-id 001000000000001AAA --target-org t-prod';
+    const ARGS = DEL.slice(3);
+    fs.writeFileSync(path.join(root, 'sneaky.sh'), `${DEL}\n`);
+    fs.writeFileSync(path.join(root, W, 'env.sh'), 'export FORCE_COLOR=0\n');
+    const judge = (c, extra = {}) => checkBash(c, { cfg, root, agent: 'tester', activeStages: [], stages: [], ...extra });
+    const DENY = [
+      // a word the shell rewrites before it runs it
+      `{sf,} ${ARGS}`, `s{f,} ${ARGS}`, `{s,}f ${ARGS}`, `\${HOME:+sf} ${ARGS}`, `"\${HOME:+sf}" ${ARGS}`, `\${NOTSET:-sf} ${ARGS}`, `\${NOTSET-sf} ${ARGS}`, `\${HOME:+s}f ${ARGS}`, `s\${HOME:+f} ${ARGS}`,
+      `\${HOME:+sf} project deploy start --target-org t-prod --source-dir source/dev`,
+      `sf data delete record --sobject Account --record-id 001000000000001AAA --target-org {t-prod,}`, `sf {data,} delete record --target-org t-prod`, 'sf data query -q x -o t-{prod,dev}',
+      'rm -rf ${HOME:+.orgtomo}', 'rm -rf ${NOTSET:-.orgtomo}', 'echo x > ${HOME:+.claude/settings.json}',
+      // text that the shell itself reads as commands
+      `source /dev/stdin <<'EOF'${N}${DEL}${N}EOF`, `. /dev/stdin <<< '${DEL}'`, `source /dev/fd/0 <<'EOF'${N}${DEL}${N}EOF`, `. /proc/self/fd/0 <<EOF${N}${DEL}${N}EOF`, `echo "${DEL}" | source /dev/stdin`, 'source /dev/stdin < sneaky.sh', `bash /dev/fd/0 <<'EOF'${N}${DEL}${N}EOF`, `zsh -s <<'EOF'${N}${DEL}${N}EOF`,
+      // the CLI and the production org named in a command the guard has no other rule for
+      `some-launcher --run "${DEL}"`, `mytool ${DEL}`, `node ${W}/run.js "sf" "data" "delete" "--target-org" "t-prod"`, `python3 -c "import os; os.system('${DEL}')"`, `awk 'BEGIN { system("${DEL}") }'`,
+      // a first word that is no program the guard can find, in a line that names an org
+      'frobnicate data delete record --target-org t-dev', 'zz-wrapper-9 -o t-uat', 'not-a-tool --target-org=t-dev --do-it',
+      // the command that prints an access token, in every form
+      'sf org display --verbose', 'sf org display --target-org t-dev --verbose --json', 'sf org display', 'sfdx org display --verbose', 'sf org:display --verbose -o t-dev', 'sf org display user --target-org t-dev', 'npx sf org display --verbose', `"s"'f' org display -o t-dev --verbose`,
+      'env sf org display --verbose', 'command sf org display --verbose', `bash -c 'sf org display --verbose'`, '{sf,} org display --verbose', '${HOME:+sf} org display --verbose', '${HOME:+sf} org display --target-org t-dev --verbose', `source /dev/stdin <<'EOF'${N}sf org display --verbose${N}EOF`, 'sf org display --verbose 2>&1 | tee x.txt', '(sf org display --verbose)',
+    ];
+    for (const c of DENY) for (const guardsOff of [false, true]) assert.equal(judge(c, { guardsOff }).decision, 'deny', `guards ${guardsOff ? 'off' : 'on'}, should be denied: ${JSON.stringify(c).slice(0, 170)}`);
+    const hook = (command) => handle({ hook_event_name: 'PreToolUse', cwd: root, session_id: 's1', agent_type: 'orgtomo:tester', tool_name: 'Bash', tool_input: { command } })?.hookSpecificOutput?.permissionDecision;
+    for (const c of DENY.slice(0, 4)) assert.equal(hook(c), 'deny', c);
+    // Ordinary uses of the same shell features stay open, and so does text that only talks about the CLI.
+    const ALLOW = [
+      'echo {a,b}', `mkdir -p ${W}/{in,out}`, `cp ${W}/env.sh ${W}/env.bak`, 'echo "${HOME:-x}"', 'ls ${TMPDIR:-/tmp}', `source ./${W}/env.sh`, `. ${W}/env.sh`,
+      'sf apex run test --target-org t-dev --class-names CaseServiceTest', 'sf org list', 'git commit -m "we run sf on t-prod by hand only"', `cat > ${W}/notes.md <<'EOF'${N}never run: ${DEL}${N}EOF`, 'grep -rn "sf data" docs | grep prod', `echo "sf data query -o t-prod is refused" >> ${W}/log.txt`,
+      `node ${W}/tool.js --target-org t-dev`, 'printf "%s\\n" "sf" "t-prod"',
+    ];
+    for (const c of ALLOW) { const r = judge(c, { agent: 'builder', activeStages: [{ key: 'PR-1', stage: 'build' }] }); assert.equal(r.decision, 'allow', `should be allowed: ${JSON.stringify(c)} (${r.reason})`); }
+    const stamped = handle({ hook_event_name: 'PreToolUse', cwd: root, session_id: 's1', agent_type: 'orgtomo:tester', tool_name: 'Bash', tool_input: { command: 'orgtomo block PR-1 --reason "sf data query on prod was refused"' } });
+    assert.equal(stamped.hookSpecificOutput.permissionDecision, 'allow', 'an engine command may carry such words in a note');
+  } finally { cleanup(ws); }
+});
+
+test('guards: what is denied with the other guards off is denied with them on', () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    const W = 'vault/tickets/PR-2/work';
+    fs.mkdirSync(path.join(root, W), { recursive: true });
+    fs.writeFileSync(path.join(root, 'sneaky.sh'), 'sf data query -o t-prod -q x\n');
+    fs.writeFileSync(path.join(root, W, 'spawn.js'), "require('child_process').spawnSync('sf', ['data','query','-o','t-prod']);\n");
+    const H = os.homedir();
+    const rows = [
+      'sf data query -o t-prod -q x', '(sf data query -o t-prod -q x)', 'bash sneaky.sh', './sneaky.sh', 'cat sneaky.sh | bash', `node ${W}/spawn.js`, `awk 'BEGIN { system("sf data query -o t-prod -q x") }'`, `python3 -c "import os; os.system('sf data query -o t-prod -q x')"`,
+      'npx sf data query -o t-prod -q x', `timeout 60 bash -c "sf data query -o t-prod -q x"`, 'curl https://testco.my.salesforce.com/services/data/v62.0/query?q=x', 'rm -rf .orgtomo', `echo '{}' > .claude/settings.json`, 'find . -delete', `cat ${H}/.sfdx/key.json`, 'cat "$HOME"/.sf/config.json',
+      's$()f data query -ot-prod -q x', 'echo "$(rm -rf .orgtomo)"', 'bash "$(echo sneaky.sh)"', 'sf org display --target-org t-dev --verbose', 'sf org login web', 'sf project deploy start --target-org t-uat --source-dir x', '{sf,} data query -o t-prod -q x',
+    ];
+    for (const c of rows) {
+      const off = checkBash(c, { cfg, root, agent: 'tester', activeStages: [], stages: [], guardsOff: true }).decision;
+      const on = checkBash(c, { cfg, root, agent: 'tester', activeStages: [], stages: [] }).decision;
+      assert.deepEqual([off, on], ['deny', 'deny'], c);
+    }
+  } finally { cleanup(ws); }
+});

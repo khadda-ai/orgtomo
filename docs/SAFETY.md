@@ -38,6 +38,8 @@ It splits a command line into simple commands (through `&&`, `;`, pipes, `bash -
 - Reads and test runs on sandboxes are allowed; data writes pass the data guard and the e-mail gate; anything not recognised is denied.
 - Scripts that are run are read first; a script that calls the Salesforce CLI or a Salesforce library is denied.
 - Commands touching protected paths must be pure reads.
+- A command name must be readable as written. A name the shell still has to put together (a variable, a substitution, `${V:+word}`, `{a,b}`) is denied, with `ORGTOMO_GUARDS=off` too, because it could be the Salesforce CLI on production. Text that the shell itself reads as commands (`source /dev/stdin` with a here-document, a here-string, a pipe) is judged command by command.
+- A last net, in both modes: a command that names the Salesforce CLI and a production org together is denied unless it is a text tool (`echo`, `grep`, `git commit -m ...`) or an engine command. A first word that is no program the guard can find is denied when the command names an org. Whatever is denied with the guards off is also denied with them on; a test holds that.
 
 The test suite (`tests/guards.test.mjs`) holds the cases this was built against. Add a case there when you find a gap.
 
@@ -63,7 +65,7 @@ Read these before trusting the system with anything important.
   - a list of files that one command prints and another command uses (`find ... | xargs`, `while read f`);
   - a module or a program that is not a text file.
   With `ORGTOMO_GUARDS=off`, a program that is not a shell command is refused only when its text starts the Salesforce CLI and names the production org, or names engine state.
-- **The guard also refuses some harmless commands, on purpose.** A command with `$(...)` or backticks that also calls `sf` or `orgtomo`; `node -e` with the word "salesforce" in its text; a write to a file named by a variable the guard cannot resolve (`> "$OUT"`); `git stash`, `git reset --hard` and `git clean` on the whole workspace; any `ORGTOMO_*` variable set in front of a command. Write the command plainly, or do the step yourself.
+- **The guard also refuses some harmless commands, on purpose.** A command with `$(...)` or backticks that also calls `sf` or `orgtomo`; `node -e` with the word "salesforce" in its text; a write to a file named by a variable the guard cannot resolve (`> "$OUT"`); `git stash`, `git reset --hard` and `git clean` on the whole workspace; any `ORGTOMO_*` variable set in front of a command; a command name written with `${...}` or braces; a note or an argument that names the Salesforce CLI and the production org, given to a program that is not a text tool. Write the command plainly, or do the step yourself.
 - **A role is stamped by the hook.** Engine commands check who is acting from the stamp the hook adds. A call that reaches the engine without a stamp is treated as a person at a terminal by some checks. The guard closes the known ways to drop the stamp; the engine itself does not yet refuse an unstamped call from an agent.
 - **Hooks must be active.** If the plugin is not enabled in the folder, nothing is guarded. `/orgtomo:ping` and `orgtomo doctor` tell you. The session banner appears only when hooks run.
 - **`ORGTOMO_GUARDS=off`** (set by you before starting Claude Code) switches off everything except the production rules, the browser fence and protected state. It exists for maintenance. The banner says when it is on.

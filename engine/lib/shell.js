@@ -87,6 +87,7 @@ function substitutions(text) {
  * @returns {{ segments: {argv: string[], env: Record<string,string>, redirects: string[], inputs: string[], piped: boolean, wrapped: boolean, background: boolean, scope: number[], feeder: object|null, raw: string}[], dynamic: boolean, opaque: boolean, problems: string[], scripts: string[], sourced: string[], heredocs: object[], text: string }}
  *   inputs: files a command reads on standard input (`< file`). piped: its standard input is the output of `feeder`, the command before it.
  *   wrapped: the command stood behind another command (env, nice, find -exec ...), so its first word is not the first word of the text.
+ *   here: the here-documents and here-strings given to the command on standard input.
  *   scope: the subshells the command runs in, outermost first. A "cd" or a variable set in a subshell or a substitution ends with it.
  *   A substitution ($(..), backticks, <(..)) stays in its word as it was written, and its own commands are listed before the command that uses it.
  */
@@ -113,6 +114,8 @@ export function analyze(command, depth = 0) {
   let piped = false;
   let lastTop = null;
   let pending = null; // the next word is the target of a redirect: 'out', 'in' or 'drop'
+  let here = []; // the here-documents and here-strings of the command being read
+  let nextDoc = 0;
   let gid = 0;
   const scope = [];
   const cuts = [];
@@ -144,11 +147,11 @@ export function analyze(command, depth = 0) {
     if (argv.length || redirects.length) {
       const out = finish(argv, redirects, command.slice(rawStart, i).trim(), result, depth);
       const child = out.length > 1 ? ++gid : 0;
-      const top = { inputs, piped, background, feeder: piped ? lastTop : null, ...out[0], scope: [...scope] };
+      const top = { inputs, piped, background, here, feeder: piped ? lastTop : null, ...out[0], scope: [...scope] };
       result.segments.push(top, ...out.slice(1).map((s) => ({ inputs: [], piped: false, background: false, feeder: null, ...s, scope: [...scope, child, ...(s.scope || [])] })));
       lastTop = top;
     }
-    argv = []; redirects = []; inputs = []; rawStart = i + 1; piped = pipe;
+    argv = []; redirects = []; inputs = []; here = []; rawStart = i + 1; piped = pipe;
   };
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
@@ -220,6 +223,7 @@ export function analyze(command, depth = 0) {
         }
         if (k < 0) { result.problems.push('unterminated quote'); break; }
         result.heredocs.push({ tag: '<<<', quoted: q === "'", body: q === '"' ? body.replace(/\\([\s\S])/g, '$1') : body });
+        here.push(result.heredocs.at(-1));
         if (q !== "'") {
           const found = substitutions(body);
           for (const t of found.out) sub(t);
@@ -229,6 +233,7 @@ export function analyze(command, depth = 0) {
         i = q ? k : k - 1; continue;
       }
       if (/[<>]&$/.test(op) && /[\d-]/.test(command[j] || '')) { while (/[\d-]/.test(command[j] || '')) j++; i = j - 1; continue; } // 2>&1: one descriptor to another, no file
+      if (op.startsWith('<<') && pre.heredocs[nextDoc]) here.push(pre.heredocs[nextDoc++]); // the body that was taken out belongs to this command
       pending = op.startsWith('<<') ? 'drop' : op.includes('>') ? 'out' : 'in';
       i = j - 1; continue;
     }
