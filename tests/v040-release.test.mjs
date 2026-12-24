@@ -185,6 +185,25 @@ test('release: what breaks a habit of 0.3 is named under "Changed" and in the up
   assert.match(readme, /`confirmed`[^\n]*appears only when you switch the experimental dependency witness on/);
 });
 
+test('release: the verification page calls no gate of the stage machine "not wired", and holds no row twice', () => {
+  const ver = text('docs/VERIFICATION.md');
+  const stages = text('spec/stages.yaml');
+  // the two gates that came with 0.4 are in the stage machine, and the page says so
+  for (const gate of ['lesson-rules', 'adopted-criteria']) {
+    assert.match(stages, new RegExp(`gates: \\[[^\\]]*\\b${gate}\\b`), `${gate} is a gate of a stage`);
+    assert.match(ver, new RegExp(`Wired: the gate \`${gate}\``), `the page says that ${gate} is wired`);
+  }
+  assert.doesNotMatch(ver, /Not wired/);
+  // a table row is named by its first cell: the same name twice under one heading is the same row twice
+  let rows = 0;
+  for (const section of ver.split(/^#{2,3} /m)) {
+    const names = section.split('\n').filter((l) => l.startsWith('| ') && !/^\|[\s|-]+$/.test(l)).map((l) => l.split('|')[1].trim());
+    rows += names.length;
+    assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), [], `under "${section.split('\n')[0]}"`);
+  }
+  assert.ok(rows > 150, `${rows} rows read`);
+});
+
 test('preflight: private words, secrets, a protected branch, a branch behind its base and uncommitted work stop publication', () => {
   // the rules, on text
   // (the sample path is put together here, so that this file does not hold one itself)
