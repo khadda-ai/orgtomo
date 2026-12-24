@@ -25,10 +25,13 @@ const has = (detail, right) => String(detail || '').split(',').map((x) => x.trim
 
 /** A persona by name (orgs.yaml: personas) or as an object { name, profile, permission_sets, permission_set_groups, assignments }. */
 export function personaOf(cfg, orgName, persona) {
-  if (persona && typeof persona === 'object') return { assignments: 'partial', permission_sets: [], permission_set_groups: [], ...persona, name: persona.name || 'given' };
+  // one name or a list of names, written by hand: both are taken as a list
+  const list = (v) => [].concat(v ?? []).filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim());
+  const shape = (name, p) => ({ ...p, name: String(name), profile: typeof p.profile === 'string' && p.profile.trim() ? p.profile.trim() : null, permission_sets: list(p.permission_sets), permission_set_groups: list(p.permission_set_groups), assignments: p.assignments === 'complete' ? 'complete' : 'partial' });
+  if (persona && typeof persona === 'object') return shape(persona.name || 'given', persona);
   const o = getOrg(cfg, orgName);
   const p = o.personas?.[persona] || fail(`"${orgName}" has no persona called "${persona}" (orgs.yaml: personas). Describe it there with its profile and permission sets.`, 'NO_PERSONA');
-  return { name: persona, profile: p.profile || null, permission_sets: p.permission_sets || [], permission_set_groups: p.permission_set_groups || [], assignments: p.assignments === 'complete' ? 'complete' : 'partial' };
+  return shape(persona, typeof p === 'object' ? p : {});
 }
 
 /**
@@ -68,7 +71,8 @@ export function fieldAccess(root, cfg, orgName, { field, action = 'read', person
     const builtAt = g.snapshot?.verified_at || g.meta('built_at') || '';
 
     // 2. the org itself refused when it was tried. An observation made after the grants were read outweighs them.
-    const refused = snapshotsAvailable(root) ? snapDb(root).all("SELECT * FROM timeline WHERE org_name = ? AND track = 'observed' AND kind = 'access_refused' AND ref IN (?, ?) AND detail LIKE ? ORDER BY at DESC, id DESC LIMIT 50", orgName, objectRef, fieldRef, `%"persona":"${String(who.name).replace(/["%_\\]/g, '')}"%`)
+    // the name of the persona is compared as it is: a name can hold "_", "%" or a quote
+    const refused = snapshotsAvailable(root) ? snapDb(root).all("SELECT * FROM timeline WHERE org_name = ? AND track = 'observed' AND kind = 'access_refused' AND ref IN (?, ?) AND json_valid(detail) AND json_extract(detail, '$.persona') = ? ORDER BY at DESC, id DESC LIMIT 50", orgName, objectRef, fieldRef, who.name)
       .map((r) => ({ ...r, detail: JSON.parse(r.detail || '{}') })).find((r) => r.detail.persona === who.name && (!r.detail.action || r.detail.action === action || action === 'edit')) : null;
     if (refused && refused.at >= builtAt) {
       reasons.push(`The org refused it when it was tried as "${who.name}" (${refused.receipt || 'observation'} at ${refused.at}): ${refused.detail.what || 'the record was not readable'}.`);

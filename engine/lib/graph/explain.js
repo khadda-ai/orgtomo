@@ -18,10 +18,10 @@ const THROUGH = ['uses', 'includes', 'calls', 'enqueues'];
 /** Places a reader could not follow, by what they can hide. */
 const HIDES = {
   field: ['dynamic_soql', 'dynamic_field', 'dynamic_describe', 'dml_target', 'record_variable', 'child_query', 'column_tokens', 'report_formula', 'ambiguous_field', 'not_read', 'sosl', 'outside_scope', 'flow_version', 'string_mention',
-    'unfollowed_access', 'unfollowed_path', 'soql_bind', 'soql_typeof', 'soql_fields', 'flow_paths'],
-  object: ['dynamic_soql', 'dynamic_describe', 'dml_target', 'child_query', 'not_read', 'sosl', 'outside_scope', 'flow_version', 'string_mention', 'soql_typeof', 'flow_paths'],
-  code: ['dynamic_type', 'unresolved_receiver', 'async_target', 'not_read', 'outside_scope', 'flow_version'],
-  component: ['dynamic_component', 'not_read', 'outside_scope'],
+    'unfollowed_access', 'unfollowed_path', 'soql_bind', 'soql_typeof', 'soql_fields', 'flow_paths', 'cut_off'],
+  object: ['dynamic_soql', 'dynamic_describe', 'dml_target', 'child_query', 'not_read', 'sosl', 'outside_scope', 'flow_version', 'string_mention', 'soql_typeof', 'flow_paths', 'cut_off'],
+  code: ['dynamic_type', 'unresolved_receiver', 'async_target', 'not_read', 'outside_scope', 'flow_version', 'cut_off'],
+  component: ['dynamic_component', 'not_read', 'outside_scope', 'cut_off'],
 };
 /** Places that name what they could not follow: they can only hide a component of that name. */
 const NAMED = new Set(['string_mention', 'unfollowed_access', 'unfollowed_path']);

@@ -94,6 +94,46 @@ test('apex: a save counts for the record it names, not for another variable that
   assert.deepEqual(of(cast, 'writes'), ['writes Case.Status MAY_WRITE', 'writes Case.Origin MAY_WRITE', 'writes Case.Reason MAY_WRITE']);
 });
 
+test('apex: a record in a list is saved with the list; the rest of the list is not saved with the record', () => {
+  const writes = (body, opts) => of(read(inClass(body), opts), 'writes');
+  // two records in one list: a save of one of them does not save the other
+  assert.deepEqual(writes(`void f(Case a, Case b) { List<Case> rows = new List<Case>(); rows.add(a); rows.add(b); a.Status = 'x'; update b; }`), ['writes Case.Status ASSIGNS']);
+  // the records of list b were put into list a: a save of b does not save what else is in a
+  assert.deepEqual(writes(`void f(List<Case> a, List<Case> b) { for (Case c : a) { c.Status = 'x'; } a.addAll(b); update b; }`), ['writes Case.Status ASSIGNS']);
+  // the record joins the list after the list was saved
+  assert.deepEqual(writes(`void f(List<Case> rows) { Case c = new Case(); c.Status = 'x'; update rows; rows.add(c); }`), ['writes Case.Status ASSIGNS']);
+  // a save of one entry of a list, and the reader does not know which
+  assert.deepEqual(writes(`void f(List<Case> rows, Case z) { z.Status = 'x'; rows.add(z); update rows[0]; }`), ['writes Case.Status ASSIGNS']);
+  // one entry taken out of a list: a save of it saves it, not what was set on another entry
+  assert.deepEqual(writes(`void f(List<Case> rows) { Case first = rows[0]; rows[1].Status = 'x'; first.Reason = 'r'; update first; }`), ['writes Case.Status ASSIGNS', 'writes Case.Reason MAY_WRITE']);
+  // saves that do carry the assignment: put into the list before the save; every record of the list saved one by one
+  assert.deepEqual(writes(`void f(Case a) { List<Case> rows = new List<Case>(); a.Status = 'x'; rows.add(a); update rows; }`), ['writes Case.Status MAY_WRITE']);
+  assert.deepEqual(writes(`void f(Case a) { List<Case> rows = new List<Case>(); a.Status = 'x'; rows.add(a); for (Case c : rows) update c; }`), ['writes Case.Status MAY_WRITE']);
+  // records created inside a list that is saved or kept
+  assert.deepEqual(writes(`void f() { insert new List<Case>{ new Case(Status = 'x'), new Case(Origin = 'y') }; }`), ['writes Case.Status MAY_WRITE', 'writes Case.Origin MAY_WRITE']);
+  assert.deepEqual(writes(`void f() { Database.insert(new List<Case>{ new Case(Reason = 'r') }, false); List<Case> rows = new List<Case>{ new Case(Type = 't') }; upsert rows; }`), ['writes Case.Reason MAY_WRITE', 'writes Case.Type MAY_WRITE']);
+  assert.deepEqual(writes(`void f(Boolean t, Case o) { Case c = t ? new Case(Status = 'x') : o; insert c; }`), ['writes Case.Status MAY_WRITE']);
+  // the second name of one declaration is tied to its own value
+  assert.deepEqual(writes(`void f(Case x, Case y) { Case a = x, d = y; d.Status = 's'; update y; }`), ['writes Case.Status MAY_WRITE']);
+  // a variable that is given another record inside a branch may still hold the first one when it is saved
+  assert.deepEqual(writes(`void f(Case other, Boolean t) { Case c = new Case(); c.Status = 'x'; if (t) { c = other; } update c; }`), ['writes Case.Status MAY_WRITE']);
+  // ... and that says nothing about a save of the other record
+  assert.deepEqual(writes(`void f(Case other, Boolean t) { Case c = new Case(); c.Status = 'x'; if (t) { c = other; } update other; }`), ['writes Case.Status ASSIGNS']);
+  // merge saves the master record, not the one that is merged into it; undelete saves no assigned value
+  assert.deepEqual(writes(`void f(Case master, Case dup) { dup.Subject = 's'; master.Status = 'x'; merge master dup; }`), ['writes Case.Subject ASSIGNS', 'writes Case.Status MAY_WRITE']);
+  assert.deepEqual(writes(`void f(Case c) { c.Status = 'x'; undelete c; }`), ['writes Case.Status ASSIGNS']);
+  // the "after" part of a trigger that also runs before: the records are read-only there
+  const both = read(`trigger T on Case (before update, after update) {\n  if (Trigger.isBefore) { for (Case c : Trigger.new) c.Status = 'x'; } else { for (Case c : Trigger.new) c.Origin = 'y'; }\n}`, { self: 'T' });
+  assert.deepEqual(of(both, 'writes'), ['writes Case.Status MAY_WRITE', 'writes Case.Origin ASSIGNS']);
+  // a long method is read in well under a second: 6,000 names for one record, each set and put into one list
+  let long = 'void f(List<Case> rows, Case c0) {\n';
+  for (let k = 1; k <= 6000; k++) long += `Case c${k} = c${k - 1}; c${k}.Status = 'x'; rows.add(c${k});\n`;
+  const t0 = Date.now();
+  const big = read(inClass(`${long}update rows; }`));
+  assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  assert.deepEqual([...new Set(of(big, 'writes'))], ['writes Case.Status MAY_WRITE']);
+});
+
 test('apex: a save is read as the whole expression it names', () => {
   // the children are saved, not the parent
   const kids = read(inClass(`void f() { Account acc = [SELECT Id FROM Account LIMIT 1]; acc.Name = 'x'; update acc.Contacts; }`));
@@ -151,6 +191,30 @@ test('apex: the condition on a link is the one the statement really sits in', ()
     { Reason: 'a', Origin: 'not (a) and b', Status: 'not (a) and not (b)', Subject: '' });
   // catch and finally of a try that is the one statement of an if are inside that if
   assert.deepEqual(conds(`void f(Case c, Boolean a) { if (a) try { c.Reason = 'r'; } catch (Exception e) { c.Status = 's'; } finally { c.Type = 't'; }\n c.Subject = 'after'; }`), { Reason: 'a', Status: 'a', Type: 'a', Subject: '' });
+  // the else of an outer if, after an inner if that has an else of its own: with braces, without, and in a chain
+  assert.deepEqual(conds(`void f(Case c, Boolean a, Boolean b) { if (a) if (b) { c.Reason = 'x'; } else { c.Origin = 'y'; } else { c.Status = 'z'; } }`), { Reason: 'a and b', Origin: 'a and not (b)', Status: 'not (a)' });
+  assert.deepEqual(conds(`void f(Case c, Boolean a, Boolean b) { if (a) if (b) c.Reason = 'x'; else c.Origin = 'y'; else c.Status = 'z'; }`), { Reason: 'a and b', Origin: 'a and not (b)', Status: 'not (a)' });
+  assert.deepEqual(conds(`void f(Case c, Boolean a, Boolean b, Boolean d) { if (a) c.Reason = '1'; else if (b) if (d) c.Origin = '2'; else c.Type = 't'; else c.Status = '3'; }`),
+    { Reason: 'a', Origin: 'not (a) and b and d', Type: 'not (a) and b and not (d)', Status: 'not (a) and not (b)' });
+  // "do { } while (x);" is one statement; the braces of a list of values end no statement
+  assert.deepEqual(conds(`void f(Case c, Boolean a) { if (a) do { c.Reason = 'r'; } while (c.Reason == null); else c.Status = 's'; }`), { Reason: 'a', Status: 'not (a)' });
+  assert.deepEqual(conds(`void f(Case c, Boolean a) { if (a) c.Reason = String.join(new List<String>{ 'x' }, ','); else c.Status = 's';\n c.Subject = 'after'; }`), { Reason: 'a', Status: 'not (a)', Subject: '' });
+  // a condition with "or" or a choice in it is put in brackets before it is joined with another one
+  assert.deepEqual(conds(`void f(Case c, Boolean p, Boolean a, Boolean b) { if (p) { if (a || b) { c.Reason = 'x'; } else { c.Origin = 'y'; } if (a ? b : p) { c.Type = 't'; } } }`),
+    { Reason: 'p and (a || b)', Origin: 'p and not (a || b)', Type: 'p and (a ? b : p)' });
+  // a name of a for header does not live on in the else of an if around the loop
+  const leak = read(inClass(`Account c;\nvoid f(List<Case> rows, Boolean a) { if (a) for (Case c : rows) c.Reason = 'r'; else c.Name = 'n'; update rows; }`));
+  assert.deepEqual(leak.edges.filter((e) => e.kind === 'writes').map((e) => `${short(e)} [${e.condition}]`), ['writes Case.Reason MAY_WRITE [a]', 'writes Account.Name ASSIGNS [not (a)]']);
+});
+
+test('apex: a file that was cut off says so, and what is missing is never read as "nothing"', () => {
+  const kinds = (src) => read(src).unknowns.map((u) => u.kind);
+  assert.deepEqual(kinds(`public class A {\n void f(Case c) { c.Status = 'x';`), ['cut_off']);
+  const query = read(`public class A {\n void f() { List<Case> a = [SELECT Id FROM Case WHERE I`);
+  assert.deepEqual([query.unknowns.map((u) => u.kind), of(query, 'reads', 'queries')], [['cut_off'], []], 'half a query is not read as a query');
+  assert.match(query.unknowns[0].detail, /The file ends inside a query/);
+  assert.deepEqual(kinds(`public class A { void f() { String s = 'never closed; } }`), ['cut_off']);
+  assert.deepEqual(kinds(inClass(`void f(Case c) { c.Status = 'x'; }`)), [], 'a whole file has no such note');
 });
 
 test('apex: words of a query that are not fields give no field link', () => {
@@ -413,6 +477,27 @@ test('flow: a record variable counts as saved only when a save can follow the as
   assert.match(bulk.edges.find((e) => e.kind === 'writes').detail, /a later element saves/);
 });
 
+test('flow: "a save follows" needs the save to be able to hold the value that was assigned', () => {
+  // the record is put into the saved list only after the list was saved
+  const late = afterSave('Set', { assignments: [assign('Set', 'rec.Status__c', 'Save_All'), assign('Add', 'toSave', null, { elementReference: 'rec' }, 'Add')], recordUpdates: [{ name: 'Save_All', inputReference: 'toSave', connector: to('Add') }] });
+  assert.deepEqual(flowLinks(late), ['Status__c ASSIGNS']);
+  // the item of a loop is saved first and set afterwards: behind the loop element it is the next record
+  const loop = (variable) => afterSave('Get', {
+    recordLookups: [{ name: 'Get', object: 'Shipment__c', connector: to('Each') }],
+    loops: [{ name: 'Each', collectionReference: 'Get', nextValueConnector: to('Save_It') }],
+    recordUpdates: [{ name: 'Save_It', inputReference: variable, connector: to('Set') }],
+    assignments: [assign('Set', `${variable}.Status__c`, 'Each')],
+  });
+  assert.deepEqual(flowLinks(loop('Each')), ['Status__c ASSIGNS']);
+  assert.deepEqual(flowLinks(loop('rec')), ['Status__c MAY_WRITE'], 'a plain variable keeps its record: the next pass saves it');
+  // an update of the record that sets fields of its own saves those fields, not what was assigned before
+  const own = afterSave('Set', { assignments: [assign('Set', '$Record.Status__c', 'Upd')], recordUpdates: [{ name: 'Upd', inputReference: '$Record', inputAssignments: [{ field: 'Priority__c', value: { stringValue: 'High' } }] }] });
+  assert.deepEqual(flowLinks(own), ['Status__c ASSIGNS', 'Priority__c MAY_WRITE']);
+  // a start that leads nowhere, in a file that has connectors: no step runs
+  const dead = afterSave(null, { recordUpdates: [setOn('A', 'Depot__c', 'Region__c', 'B'), setOn('B', 'Depot__c', 'Capacity__c')] });
+  assert.deepEqual([flowLinks(dead), flowLinks(dead, 'dml'), flowLinks(dead, 'refers'), dead.facts.not_connected], [[], [], ['Depot__c REFERENCES', 'Region__c REFERENCES', 'Depot__c REFERENCES', 'Capacity__c REFERENCES'], ['A', 'B']]);
+});
+
 test('flow: a step that two ways lead to keeps only what both ways share', () => {
   const where = (r, fieldName) => { const e = r.edges.find((x) => x.kind === 'writes' && x.dst.endsWith(`.${fieldName}`)); return [e.phase, e.condition || '']; };
   // two outcomes of a decision join again: the step after the join runs always
@@ -432,6 +517,10 @@ test('flow: a step that two ways lead to keeps only what both ways share', () =>
   });
   assert.deepEqual([where(nested, 'Region__c')[1], where(nested, 'Capacity__c')[1], where(nested, 'Status__c')[1]], ['inside the loop Inner', 'inside the loop Outer', '']);
   assert.equal(nested.facts.saves_inside_a_loop, 2);
+  // two ways of different length that share a later decision: the step behind that decision keeps its condition
+  const dec = (name, yes, no) => ({ name, rules: [{ name: 'Yes', conditions: [{ leftValueReference: '$Record.Weight__c', operator: 'GreaterThan', rightValue: { numberValue: 100 } }], ...(yes ? { connector: to(yes) } : {}) }], ...(no ? { defaultConnector: to(no) } : {}) });
+  const uneven = afterSave('D1', { decisions: [dec('D1', 'D2', 'B1'), dec('D2', 'X', null)], assignments: [assign('B1', 'rec.Priority__c', 'B2'), assign('B2', 'rec.Priority__c', 'D2')], recordUpdates: [setOn('X', 'Depot__c', 'Region__c')] });
+  assert.deepEqual(where(uneven, 'Region__c'), ['after_save', 'decision D2, outcome Yes: $Record.Weight__c GreaterThan 100']);
   // a long flow is read to its end: no step is called "not connected" because the reader stopped early
   const steps = [];
   for (let d = 0; d < 3; d++) steps.push(assign(`J${d}`, 'rec.Priority__c', d < 2 ? `D${d + 1}` : 'A0'));
@@ -969,6 +1058,16 @@ test('access: "no" is only said on grounds that carry it', () => {
     // a muting set takes away exactly the rights it names: here edit, not read
     assert.equal(can({ action: 'read' }, { permission_set_groups: ['Team'] }).semantic, S.ALLOW);
     assert.equal(can({ action: 'edit' }, { permission_set_groups: ['Team'] }).semantic, S.DENY);
+    // a refusal that was seen counts for the persona it was seen for, whatever characters its name has
+    for (const name of ['depot_clerk', '50%_agent', 'the "night" shift']) {
+      recordObservation(root, cfg, 'dev', { kind: 'access_refused', ref: 'CustomObject:Shipment__c', detail: { persona: name, what: 'the record was not readable as this user' } });
+      const no = fieldAccess(root, cfg, 'dev', { field: 'Shipment__c.Cost__c', action: 'edit', persona: { name, permission_sets: ['Full'] } });
+      assert.deepEqual([no.semantic, no.basis], [S.DENY, 'observed'], name);
+    }
+    assert.equal(fieldAccess(root, cfg, 'dev', { field: 'Shipment__c.Cost__c', action: 'edit', persona: { name: 'depotXclerk', permission_sets: ['Full'] } }).semantic, S.ALLOW, 'and for no other name');
+    // a persona written by hand: one permission set as a word, or none at all
+    assert.equal(fieldAccess(root, cfg, 'dev', { field: 'Shipment__c.Cost__c', persona: { name: 'one', permission_sets: 'Full' } }).semantic, S.ALLOW);
+    assert.equal(fieldAccess(root, cfg, 'dev', { field: 'Shipment__c.Cost__c', persona: { name: 'none', permission_sets: null } }).semantic, S.UNKNOWN);
     // "something in this org changed, nobody said what" holds every answer about access
     recordChange(root, cfg, 'dev', { kind: 'org_refresh' });
     const held = can({}, { permission_sets: ['Full'] });
