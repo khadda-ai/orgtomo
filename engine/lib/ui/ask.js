@@ -8,7 +8,7 @@
 //
 //   { status: 'ANSWERED' | 'PARTIAL' | 'UNKNOWN' | 'CONFLICT' | 'NEEDS_SCOPE' | 'REFUSED',
 //     question, scope: { project, org },
-//     facts: [{ text, kind, sources: [{ type, ref, at, by }], confidence }],
+//     facts: [{ text, kind, sources: [{ type, ref, at, by }], confidence }],   (a fact may also carry id and state; the panel shows both)
 //     gaps: [string], candidates: [{ ref, why }], next: { cursor } | null, cost: {...} }
 //
 // The panel shows the status, every fact with its sources, the gaps and a

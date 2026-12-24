@@ -25,7 +25,7 @@ export function answerNodes(answer, W) {
     answer.scope ? v('p', { class: 'muted small' }, W.tx('ui.project'), ': ', code(answer.scope.project || ''), answer.scope.org ? [' · ', W.tx('wb.context.org'), ': ', code(answer.scope.org)] : null) : null,
     v('h3', {}, W.tx('wb.ask.facts', { count: facts.length })),
     facts.length ? v('ol', { class: 'facts-list' }, facts.map((f) => v('li', {},
-      v('p', {}, f.text, ' ', f.kind ? pill(String(f.kind), 'plain') : null, f.confidence !== undefined && f.confidence !== null ? [' ', v('span', { class: 'muted small' }, W.tx('wb.ask.confidence'), ': ', String(f.confidence))] : null),
+      v('p', {}, f.id ? [code(String(f.id)), ' '] : null, f.text, ' ', f.kind ? pill(String(f.kind), 'plain') : null, f.state ? [' ', pill(String(f.state), 'plain')] : null, f.confidence !== undefined && f.confidence !== null ? [' ', v('span', { class: 'muted small' }, W.tx('wb.ask.confidence'), ': ', String(f.confidence))] : null),
       (f.sources || []).length ? list(f.sources.map((s) => [v('strong', {}, String(s.type || '')), ' ', code(String(s.ref || '')), s.at ? ` ${when(s.at)}` : '', s.by ? ` ${s.by}` : '']), 'sources') : v('p', { class: 'banner warn', role: 'note' }, W.tx('wb.ask.no_source'))))) : v('p', { class: 'muted' }, W.tx('wb.ask.no_facts')),
     v('h3', {}, W.tx('wb.ask.gaps')),
     (answer.gaps || []).length ? list(answer.gaps) : v('p', { class: 'muted' }, W.tx('wb.ask.no_gaps')),

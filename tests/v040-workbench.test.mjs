@@ -971,6 +971,8 @@ test('ask: the route says "not available" with a code until the service is plugg
   const nodes = answerNodes(answer, EN);
   const text = textOf(nodes);
   assert.match(text, /^answered in part PARTIAL is the state of this answer Question : Who writes it\?/);
+  // a fact of the service may carry an id and a state of its own: both are shown, as they are
+  assert.match(textOf(answerNodes({ status: 'ANSWERED', facts: [{ id: 'F1', text: 'It runs.', kind: 'observed', state: 'OBSERVED', sources: [{ type: 'receipt', ref: 'E004' }] }], gaps: [] }, wordsIn('hi'))), /F1 It runs\. observed OBSERVED .*receipt E004/);
   for (const part of ['2 fact(s)', 'CaseService may write it. map confidence : proven', 'file classes/CaseService.cls:9 2026-12-01 10:00 UTC org map', 'Somebody said so. note This fact names no source. Do not rely on it.', 'What is not known Integrations leave no trace in metadata.', 'Did you mean CustomField:Case.Reason__c : a similar name']) assert.ok(text.includes(part), part);
   assert.deepEqual(actionsOf(nodes).map((a) => [a.name, a.action]), [['More', { do: 'ask', cursor: 'page-2' }]]);
   for (const st of ASK_STATUSES) assert.ok(textOf(answerNodes({ status: st, facts: [], gaps: [] }, EN)).includes(EN.t(`wb.ask.status.${st}`)), st);
@@ -1268,6 +1270,24 @@ test('page: the panel loads on Today, opens a ticket and sends a decision with w
     await new Promise((r) => setTimeout(r, 50));
     assert.equal(posts().length, sent, 'feedback without a text is not sent');
     assert.equal(page.document.getElementById('toast').textContent, 'Write the text first. Nothing was sent.');
+
+    // ---- the ticket screen that came with 0.3 sends what it showed too, through the same strict route
+    await page.go('#/ticket/DEMO-4');
+    await page.until(() => page.text().includes('Your turn') && page.find('textarea').length === 1, 'the ticket screen from 0.3');
+    const shownRev = ticketState(root, 'DEMO-4').rev;
+    T.human.hold(root, loadConfig(root), 'DEMO-4', {});
+    page.find('textarea')[0].value = 'logged in again';
+    await page.find('button').find((b) => b.textContent === 'I fixed it: continue').fire('click');
+    await page.until(() => /This tab shows an older state of DEMO-4/.test(page.document.getElementById('toast').textContent), 'the refusal on the screen from 0.3');
+    assert.deepEqual(posts().at(-1), { path: `/api/p/${pid}/human`, body: { verb: 'resume', key: 'DEMO-4', note: 'logged in again', seen: { rev: shownRev, digest: null, pack: null } } });
+    assert.equal(ticketState(root, 'DEMO-4').status, 'hold', 'nothing was resumed from the older screen');
+    await page.until(() => page.find('button').some((b) => b.textContent === 'Resume'), 'the screen from 0.3 as the ticket is now');
+    await page.find('button').find((b) => b.textContent === 'Resume').fire('click');
+    await page.until(() => ticketState(root, 'DEMO-4').status === 'blocked' && page.find('textarea').length === 1, 'the ticket blocked again, and its screen');
+    page.find('textarea')[0].value = 'logged in again';
+    await page.find('button').find((b) => b.textContent === 'I fixed it: continue').fire('click');
+    await page.until(() => ticketState(root, 'DEMO-4').status === 'running', 'the unblocking from the fresh screen');
+    assert.deepEqual([posts().at(-1).path, posts().at(-1).body.seen.rev > shownRev], [`/api/p/${pid}/human`, true]);
 
     // ---- the explorer: the picture is on the page, and Enter on a box opens that component
     const ref = FIELD;
