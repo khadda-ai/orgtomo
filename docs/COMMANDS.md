@@ -48,6 +48,7 @@ Some actions are **human only**: approve, reject, hold, resume, answer, deployed
 | `orgtomo migrate apply` | Upgrade a workspace made by Orgtomo 0.3: back up the old state, build the store, switch over. Safe to run again |
 | `orgtomo migrate rollback` | Put the state from before the upgrade back. The 0.4 history is kept aside; org changes are listed, not undone |
 | `orgtomo project adopt` | Give a copied workspace its own identity |
+| `orgtomo org login <org>` | Log in to one org in the login folder of this project and org (only with `credentials.isolation: per-org`) |
 | `orgtomo project forget <project id>` | Remove a workspace from the registry of this machine (the folder is not touched) |
 
 ## Engine commands (agents)
@@ -147,6 +148,9 @@ See [HOSTS.md](HOSTS.md).
 `orgtomo migrate plan` says what an upgrade from Orgtomo 0.3 will do and changes nothing: tickets, evidence numbers, what blocks the upgrade and what is only a warning.  
 `orgtomo migrate status` shows the layout of the workspace, the backups and any history that was kept.  
 `orgtomo project show` prints the identity of this workspace (an opaque id, never a name). `orgtomo project list` lists the workspaces this machine knows.
+
+`orgtomo scope status` shows, per org name, which org id and which user answered last, whether the org is suspended, how production and logins are set, and the leases in force. `orgtomo scope receipts [org]` lists the last checks, allowed and refused.  
+`orgtomo jobs list [--state <state>] [--ticket <KEY>]` lists work on an org that is running, waiting for a login or a human, done, failed or uncertain. `orgtomo jobs reconcile` marks running work whose lease ran out as uncertain: its effect has to be looked up before anything is tried again.
 
 A workspace of Orgtomo 0.3 can be read before it is upgraded (`status`, `evidence list`, `brain` questions). Anything that changes a ticket answers `MIGRATION_NEEDED` until a human runs `orgtomo migrate apply`. See [MIGRATION.md](MIGRATION.md).
 

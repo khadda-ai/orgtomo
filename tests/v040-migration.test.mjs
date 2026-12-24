@@ -381,7 +381,8 @@ test('stand-ins: the same seed replays to the same events; ids and times are the
   // every entry says who asked, for which scope, and how it ended
   for (const e of a.sim) { assert.ok(e.seq > 0 && e.t && e.adapter && e.op && e.outcome, JSON.stringify(e)); assert.ok(e.scope.actor); }
   assert.deepEqual(a.sim.map((e) => `${e.adapter}:${e.op}:${e.outcome}`), ['tracker:get:ok', 'tracker:comment:denied:READ_ONLY', 'browser:open:ok', 'browser:fill:ok', 'browser:save:ok', 'browser:read:ok']);
-  assert.deepEqual(a.sf.map((e) => `${e.scope.org}:${e.op}:${e.outcome}`), ['t-dev:data query:ok', 't-dev:data query:error:SimulatedFault']);
+  // the first read of an org asks it who it is (the org, then the logged-in user); the answer is then good for further reads
+  assert.deepEqual(a.sf.map((e) => `${e.scope.org}:${e.op}:${e.outcome}`), ['t-dev:data query:ok', 't-dev:org display:ok', 't-dev:data query:ok', 't-dev:data query:error:SimulatedFault']);
   assert.deepEqual(a.sim.map((e) => e.t), [1, 2, 3, 4, 5, 6].map((n) => new Date(Date.parse('2026-01-05T09:00:00.000Z') + n * 1000).toISOString()), 'the clock is logical: one tick per request');
 
   /** One scenario across the three stand-ins, with one planned failure of the Salesforce CLI. Returns the journals. */
@@ -389,7 +390,7 @@ test('stand-ins: the same seed replays to the same events; ids and times are the
     const ws = makeWorkspace();
     try {
       const state = JSON.parse(fs.readFileSync(ws.stateFile, 'utf8'));
-      fs.writeFileSync(ws.stateFile, JSON.stringify({ ...state, faults: [{ op: 'data query', org: 't-dev', skip: 1, times: 1, message: 'sObject type Missing__c is not supported' }] }));
+      fs.writeFileSync(ws.stateFile, JSON.stringify({ ...state, faults: [{ op: 'data query', org: 't-dev', skip: 2, times: 1, message: 'sObject type Missing__c is not supported' }] }));
       const sim = createSim({ seed });
       const tracker = fakeTracker(sim, { project: 'CS', issues: { 'CS-184': { title: 'Reason is set on a Subject-only edit', type: 'bug' } } });
       const browser = fakeBrowser(sim, { records: { 'case-7': { Subject: 'Printer', Reason__c: null } } });

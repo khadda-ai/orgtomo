@@ -2,7 +2,17 @@
 email_mode: blocked          # blocked        = sandbox must have e-mail delivery off (checked by a canary)
                              # allowlist_only = delivery may be on; only addresses below may ever appear
 canary_max_age_minutes: 30
-verify_org_max_age_minutes: 720   # how long "the org itself says it is a sandbox" is trusted before asking again
+verify_org_max_age_minutes: 720   # how long the last answer of an org may be used to SHOW things. A write, a run or a test always asks the org again.
+
+production:
+  access: disconnected       # disconnected = Orgtomo never contacts production; a human checks it by hand (default)
+                             # read-parity  = after your deploy, compare production with the build (read-only)
+                             # masked-read  = also bounded SELECT queries, always masked (as in 0.3)
+                             # No setting makes production writable, runs code there or opens it in the agent browser.
+
+credentials:
+  isolation: shared          # shared  = the Salesforce CLI logins of your own user profile
+                             # per-org = each org of this project has its own login folder; log in with: orgtomo org login <org>
 
 # Only these may appear in test data, scripts, browser input and drafts.
 # Globs are allowed: "you+*@example.com".

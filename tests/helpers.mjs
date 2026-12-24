@@ -24,12 +24,12 @@ export function copyDir(from, to) {
  * Create a workspace with three orgs (dev = build, uat = test, prod = production),
  * each backed by a folder that the stand-in CLI treats as the org.
  */
-export function makeWorkspace({ overrides = {} } = {}) {
+export function makeWorkspace({ overrides = {}, production = 'masked-read', company = 'Test Co', home = null, orgIds = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orgtomo-test-'));
   const orgs = {};
   for (const name of ['dev', 'uat', 'prod']) { orgs[`t-${name}`] = path.join(root, '_orgs', name); copyDir(FIXTURE_ORG, orgs[`t-${name}`]); }
   const stateFile = path.join(root, '_orgs', 'state.json');
-  fs.writeFileSync(stateFile, JSON.stringify({ orgs, production: ['t-prod'], queries: {}, failing_tests: [] }));
+  fs.writeFileSync(stateFile, JSON.stringify({ orgs, production: ['t-prod'], queries: {}, failing_tests: [], ...(orgIds ? { org_ids: orgIds } : {}) }));
   process.env.ORGTOMO_SF_BIN = path.join(HERE, 'fixtures', 'fake-sf.mjs');
   process.env.FAKE_SF_STATE = stateFile;
   process.env.ORGTOMO_WORKSPACE = root;
@@ -37,25 +37,30 @@ export function makeWorkspace({ overrides = {} } = {}) {
   process.env.ORGTOMO_CLAUDE_HOME = path.join(root, '_home', '.claude');
   process.env.ORGTOMO_SF_HOME = path.join(root, '_home', '.sf');
   // Each test workspace has its own machine-level folder, so the project registry of the developer is never touched.
-  process.env.ORGTOMO_HOME = path.join(root, '_home', '.orgtomo');
+  process.env.ORGTOMO_HOME = home || path.join(root, '_home', '.orgtomo');
   delete process.env.ORGTOMO_NOW;
   const cfgDir = path.join(root, 'orgtomo.config');
   fs.mkdirSync(cfgDir, { recursive: true });
   fs.writeFileSync(path.join(cfgDir, 'orgs.yaml'), stringify({
-    company: 'Test Co',
+    company,
     orgs: {
       dev: { alias: 't-dev', role: 'build', host: 'testco--dev.sandbox.my.salesforce.com', data_write: true },
       uat: { alias: 't-uat', role: 'test', host: 'testco--uat.sandbox.my.salesforce.com', data_write: true },
       prod: { alias: 't-prod', role: 'production', host: 'testco.my.salesforce.com' },
     },
   }));
-  for (const [file, value] of Object.entries(overrides)) fs.writeFileSync(path.join(cfgDir, `${file}.yaml`), stringify(value));
+  // Production is not connected by default. The suites that came with 0.3 test the read service, so they open it;
+  // pass production: null to get the default.
+  const all = { ...overrides, ...(production ? { safety: { ...(overrides.safety || {}), production: { access: production, ...(overrides.safety?.production || {}) } } } : {}) };
+  for (const [file, value] of Object.entries(all)) fs.writeFileSync(path.join(cfgDir, `${file}.yaml`), stringify(value));
   setup(root);
   for (const name of ['dev', 'uat']) copyDir(FIXTURE_ORG, path.join(root, 'source', name, 'force-app', 'main', 'default'));
   fs.writeFileSync(path.join(root, 'source', 'dev', 'sfdx-project.json'), JSON.stringify({ packageDirectories: [{ path: 'force-app', default: true }], sourceApiVersion: '62.0' }));
-  return { root, cfg: loadConfig(root), L: layout(root), stateFile, orgDirs: orgs };
+  return { root, cfg: loadConfig(root), L: layout(root), stateFile, orgDirs: orgs, home: process.env.ORGTOMO_HOME };
 }
 
+/** Point the process at one of several test workspaces (each has its own stand-in orgs). */
+export const use = (ws) => { process.env.FAKE_SF_STATE = ws.stateFile; process.env.ORGTOMO_WORKSPACE = ws.root; process.env.ORGTOMO_HOME = ws.home; return ws; };
 export const fakeState = (ws, patch) => fs.writeFileSync(ws.stateFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(ws.stateFile, 'utf8')), ...patch }));
 export const writeOut = (ws, key, name, contract, md) => {
   const dir = ws.L.ticketDir(key);

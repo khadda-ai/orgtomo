@@ -67,6 +67,24 @@ Two orgs, three or more: add as many entries as you have. Exactly one has role `
 | `official_doc_hosts` | Salesforce documentation sites | Accepted documentation sources. Add a practitioner site you trust here if you want it accepted. |
 | `sf_allow_extra` | none | Extra Salesforce CLI commands to allow for sandboxes, as patterns, for example `sf lightning dev *`. Never applies to production. |
 
+### Production and logins (0.4)
+
+```yaml
+production:
+  access: disconnected   # disconnected | read-parity | masked-read
+credentials:
+  isolation: shared      # shared | per-org
+```
+
+- `disconnected` (default): Orgtomo never contacts production. The deploy pack for production carries `PRODUCTION-CHECKLIST.md`; after `/orgtomo:deployed` the target shows `handed_off` and "production not verified".
+- `read-parity`: after your deploy, the pack is compared with production (read-only retrieve). Nothing else.
+- `masked-read`: also bounded `SELECT` queries, always masked. This is what 0.3 did.
+- `per-org`: each org gets its own Salesforce CLI login folder under `~/.orgtomo/auth/<project id>/<org>/`. Log in once per org: `orgtomo org login <org>`.
+
+An upgrade from 0.3 leaves production disconnected. If you relied on the production parity check, set `production.access: read-parity`.
+
+In `orgs.yaml`, `shared: true` on an org says that people or tools outside this machine also write to it; builds then run one ticket at a time there.
+
 ## agents.yaml
 
 See [AGENTS.md](AGENTS.md#models-and-effort). Also `max_turns.default`.

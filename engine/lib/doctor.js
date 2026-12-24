@@ -11,6 +11,9 @@ import { renderAgent, agentFileName } from './sync.js';
 import { brainStatus, scanSource } from './brain.js';
 import { readCanary } from './canary.js';
 import { verifyOrg, retrieve } from './org.js';
+import { productionAccess } from './binding.js';
+import { credentialIsolation } from './sfcli.js';
+import { lockService } from './leases.js';
 import { allowedBrowserHosts, sfDefaultOrg } from './guards/mcp.js';
 import { discoverState } from './discover.js';
 import { loadCatalogue } from './models.js';
@@ -76,7 +79,7 @@ export function doctor(root, { orgs = false } = {}) {
   const canary = readCanary(root);
   for (const name of orgNames(cfg)) {
     const o = getOrg(cfg, name);
-    if (isProduction(o)) { add(`org:${name}`, 'info', `${name}: production. Read-only, masked, never written.`); continue; }
+    if (isProduction(o)) { add(`org:${name}`, 'info', productionAccess(cfg) === 'disconnected' ? `${name}: production, not connected. Orgtomo never contacts it; after your deploy you check it by hand.` : `${name}: production, read service open (${productionAccess(cfg)}). Read-only, masked, never written.`); continue; }
     if (canWriteData(o) && cfg.safety.email_mode === 'blocked') {
       const c = canary[name];
       add(`canary:${name}`, c?.status === 'blocked' ? 'ok' : 'warn', c ? `${name}: e-mail canary says "${c.status}" (${c.source}, ${c.at.slice(0, 16)}).` : `${name}: no e-mail canary yet; agents cannot write test data there.`, c?.status === 'blocked' ? undefined : `Run: orgtomo org canary ${name}`);
@@ -86,10 +89,17 @@ export function doctor(root, { orgs = false } = {}) {
       catch (e) { add(`org:${name}`, 'fail', e.message, e.code === 'ORG_CHANGED' ? `If this is expected, confirm it: orgtomo human org-changed ${name}` : `Check the login of alias "${o.alias}": sf org list`); }
     }
   }
-  if (orgs) for (const name of orgNames(cfg).filter((n) => isProduction(getOrg(cfg, n)))) {
+  if (orgs && productionAccess(cfg) !== 'disconnected') for (const name of orgNames(cfg).filter((n) => isProduction(getOrg(cfg, n)))) {
     try { const v = verifyOrg(root, cfg, name); add(`org:${name}`, 'ok', `${name}: reachable (read-only), IsSandbox = ${v.is_sandbox}.`); } catch (e) { add(`org:${name}`, 'warn', e.message); }
   }
   if (orgs) retrieveProbe(root, cfg, add);
+  const iso = credentialIsolation(cfg);
+  add('credentials', iso === 'per-org' ? 'ok' : 'info', iso === 'per-org'
+    ? 'Salesforce logins: one login folder per org of this project (credentials.isolation: per-org).'
+    : 'Salesforce logins: the logins of your own user profile are used (credentials.isolation: shared). Any login in that profile, also one to production, can be reached by every process that runs as you. Orgtomo itself never uses a production login for a write; for a hard separation use per-org logins or a separate operating-system user.',
+    iso === 'per-org' ? undefined : 'To keep the logins of this project apart: set credentials.isolation: per-org in safety.yaml, then: orgtomo org login <org>');
+  const svc = lockService();
+  add('org-locks', svc.available ? 'ok' : 'fail', svc.available ? 'One writer per org: the lock folder of this machine is usable.' : `One writer per org cannot be guaranteed: ${svc.why}. Nothing is written to an org until this is fixed.`);
 
   if (cfg.features.sf_skills?.flow_generator) {
     const want = getOrg(cfg, cfg.pipeline.build_org).alias;

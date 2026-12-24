@@ -6,8 +6,11 @@ What Orgtomo protects, how, and where the protection ends.
 
 | Rule | Enforced by |
 |---|---|
-| Production is read-only and masked | Org access layer refuses every write verb for a production org; shell policy denies every raw CLI call that targets it; browser fence refuses its hosts; configuration that tries to make it writable is invalid. Holds even with `ORGTOMO_GUARDS=off`. |
-| An org is written to only if the org itself says it is a sandbox | Before a write, the engine queries `Organization.IsSandbox`. "Not a sandbox" with a non-production role stops everything. The answer is trusted for a limited time (`verify_org_max_age_minutes`, 12 hours) and is tied to the org id: an alias that starts answering with a different org id stops every write until a human confirms. |
+| Production is not connected | By default nothing contacts a production org: no login check, no query, no comparison. `safety.yaml` can open a read service on purpose (`production.access: read-parity` or `masked-read`); every contact through it is written to `.orgtomo/state/production-reads.jsonl`. No setting allows a write, a run, a test or a browser session there: the org layer refuses those before the org is contacted, the shell policy denies raw CLI calls, the browser fence refuses its hosts. Holds even with `ORGTOMO_GUARDS=off`. |
+| An org is written to only if the org itself says so, now | Before every write, run or test the engine asks the org on the same connection: its id, `IsSandbox`, and the logged-in user. "Not a sandbox" with a non-production role stops everything. A stored answer may be used to show things for a limited time (`verify_org_max_age_minutes`); it never authorises a write. If an alias starts answering as another org or another user, the org is suspended, reads included, until a human runs `orgtomo human org-changed <org>`. Each check leaves a scope receipt (`orgtomo scope receipts`). |
+| Projects never meet | A workspace has an opaque project id in its own store. Names, labels and aliases never give access: two projects with the same name, the same alias and the same ticket key have separate stores, graphs and histories. A request that names another project, or a path that leaves the workspace (also through a symbolic link), gets no data. A copied workspace is refused until `orgtomo project adopt`. |
+| One writer per org | A write holds the writer lock of the physical org (by org id), kept in `~/.orgtomo/locks`, so two projects on this machine never write to one sandbox at once. A lock or lease has a number that only goes up; a process that lost it cannot commit. Without a usable lock folder nothing is written. An org marked `shared: true` in `orgs.yaml` (others write to it from elsewhere) takes one build at a time. |
+| Logins do not travel | The Salesforce CLI child process gets a short, named environment: no API keys or tokens of other tools. With `credentials.isolation: per-org` each org of a project has its own login folder. The token in the CLI's own answers is dropped inside the engine and never stored. |
 | Metadata reaches target orgs only through a human | Raw deploy commands are denied; the engine deploys only to the build org, only during the build stage; other orgs get a deploy pack. |
 | Every metadata change has a backup first | `orgtomo org deploy` refuses components without a recorded backup; a gate checks that the backup predates the deploy. |
 | No real person's e-mail or phone in test data | Data guard on shell commands that write, files they reference, Write/Edit content, browser typing, stage outputs and drafts. Broken addresses (a stray dot on either side of the @) are treated as addresses. Text that a component already contained before the ticket is the product's own text and is allowed; anything new is not. |
@@ -45,6 +48,9 @@ The test suite (`tests/guards.test.mjs`) holds the cases this was built against.
 6. Run `orgtomo doctor --orgs` after any change to orgs.
 
 ## Limits
+
+- **Shared logins are shared.** With the default `credentials.isolation: shared`, the Salesforce logins of your own user profile are used. Any login in that profile, also one to production, can be reached by every process that runs as you. Orgtomo never uses one for a write to production, but it cannot wall off your own user account. For a hard separation between clients use per-org logins, or a separate operating-system user or machine per client.
+- **The org lock is local.** It covers the Orgtomo projects on this machine. People and tools that write to the same sandbox from elsewhere are outside it; say so with `shared: true` on the org.
 
 Read these before trusting the system with anything important.
 

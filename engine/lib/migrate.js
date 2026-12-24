@@ -124,6 +124,8 @@ export function plan(root) {
   }
   if (stale.length) out.warnings.push(`Old org checks that no longer match the configuration and are dropped: ${stale.join(', ')}.`);
 
+  const prodTargets = (cfg?.pipeline?.targets || []).filter((x) => cfg.orgs?.orgs?.[x.org]?.role === 'production').map((x) => x.org);
+  if (prodTargets.length && !cfg.safety?.production?.access) out.warnings.push(`Production is not connected in 0.4 unless you open it. After a deploy to ${prodTargets.join(', ')} Orgtomo no longer compares it with the build; the pack carries a checklist for you instead. To keep the read-only comparison, set production.access: read-parity in safety.yaml.`);
   out.mappings = {
     ...out.mappings,
     tickets: `${out.tickets.length} ticket(s) keep their key, stage, status and history`,

@@ -14,6 +14,8 @@ export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const ROLES = ['build', 'test', 'reference', 'production'];
 export const DEPLOY_TOOLS = ['blue-canvas', 'change-set', 'git-cli', 'generic'];
 export const LOOP_HARD_CAP = 3;
+export const PRODUCTION_ACCESS = ['disconnected', 'read-parity', 'masked-read'];
+export const CREDENTIAL_ISOLATION = ['shared', 'per-org'];
 
 const readYaml = (file) => (exists(file) ? parse(readText(file)) || {} : undefined);
 export const loadDefault = (name) => readYaml(path.join(SPEC_DIR, 'defaults', `${name}.yaml`));
@@ -43,9 +45,11 @@ export const org = (cfg, name) => {
   const o = cfg.orgs.orgs?.[name];
   return o ? { name, ...o } : fail(`Unknown org "${name}". Known orgs: ${orgNames(cfg).join(', ') || '(none)'}.`, 'UNKNOWN_ORG');
 };
+/** The org an alias or an org name means. An alias that two orgs share means nothing: the caller gets an error, not the first match. */
 export const orgByAlias = (cfg, alias) => {
-  const name = orgNames(cfg).find((n) => cfg.orgs.orgs[n].alias === alias || n === alias);
-  return name ? org(cfg, name) : null;
+  const names = orgNames(cfg).filter((n) => cfg.orgs.orgs[n].alias === alias || n === alias);
+  if (names.length > 1) fail(`"${alias}" could mean ${names.join(' or ')}. Give every org its own alias in orgs.yaml.`, 'AMBIGUOUS_ALIAS');
+  return names.length ? org(cfg, names[0]) : null;
 };
 export const buildOrg = (cfg) => org(cfg, cfg.pipeline.build_org);
 export const isProduction = (o) => o.role === 'production';
@@ -83,6 +87,11 @@ export function validateConfig(cfg) {
     }
     if (o.role !== 'build' && o.metadata_write === true) errors.push(`orgs.yaml: ${name}: only the build org accepts metadata from agents; other orgs are deployed by a human.`);
   }
+  // One alias, one org. Two org names on one alias would let the rules of the weaker one apply to the other.
+  const byAlias = new Map();
+  for (const [name, o] of Object.entries(orgs)) if (o.alias) byAlias.set(o.alias, [...(byAlias.get(o.alias) || []), name]);
+  for (const [alias, names] of byAlias) if (names.length > 1) errors.push(`orgs.yaml: the alias "${alias}" is used by ${names.join(' and ')}. Every org needs its own alias.`);
+  for (const [name, o] of Object.entries(orgs)) if (o.alias && orgs[o.alias] && o.alias !== name) errors.push(`orgs.yaml: the alias of ${name} ("${o.alias}") is also the name of another org. Rename one of them.`);
   const p = cfg.pipeline;
   if (!orgs[p.build_org]) errors.push(`pipeline.yaml: build_org "${p.build_org}" is not in orgs.yaml.`);
   else if (orgs[p.build_org].role !== 'build') errors.push(`pipeline.yaml: build_org "${p.build_org}" must have role build.`);
@@ -116,6 +125,8 @@ export function validateConfig(cfg) {
     const known = (cat.models || []).some((m) => m.id === resolveModel(cat, def.model));
     if (known && !effortsFor(cat, def.model).includes(def.effort)) warnings.push(`agents.yaml: ${name} uses effort "${def.effort}", which ${resolveModel(cat, def.model)} does not offer (it offers ${effortsFor(cat, def.model).join(', ')}).`);
   }
+  if (s.production?.access !== undefined && !PRODUCTION_ACCESS.includes(s.production.access)) errors.push(`safety.yaml: production.access must be one of ${PRODUCTION_ACCESS.join(', ')}.`);
+  if (s.credentials?.isolation !== undefined && !CREDENTIAL_ISOLATION.includes(s.credentials.isolation)) errors.push(`safety.yaml: credentials.isolation must be one of ${CREDENTIAL_ISOLATION.join(', ')}.`);
   const br = s.browser || {};
   if (br.provider && !['playwright', 'playwright-extension', 'none'].includes(br.provider)) errors.push('safety.yaml: browser.provider must be playwright, playwright-extension or none.');
   if (br.login && !['frontdoor', 'manual'].includes(br.login)) errors.push('safety.yaml: browser.login must be frontdoor or manual.');

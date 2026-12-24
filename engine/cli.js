@@ -113,7 +113,7 @@ function brainRetrieve(root, cfg, orgName, types) {
   let files = 0;
   const not_retrieved = [];
   for (const g of groups) {
-    const r = O.runSf(['project', 'retrieve', 'start', '--target-org', o.alias, ...g.flatMap((t) => ['--metadata', t]), '--wait', '60'], { cwd: dir });
+    const r = O.orgCall(root, cfg, o.name, 'retrieve', ['project', 'retrieve', 'start', '--target-org', o.alias, ...g.flatMap((t) => ['--metadata', t]), '--wait', '60'], { cwd: dir });
     if (r.ok) files += (r.result?.files || []).length;
     else not_retrieved.push({ types: g.length > 3 ? `${g.slice(0, 3).join(', ')} and ${g.length - 3} more` : g.join(', '), why: String(r.message).slice(0, 240) });
   }
@@ -252,6 +252,7 @@ async function run() {
       if (sub === 'apex-run') return print(O.apexRun(root, cfg, { org: need(pos[0], 'org'), file: need(opt.file, '--file'), key, actor }));
       if (sub === 'test') return print(O.apexTest(root, cfg, { org: need(pos[0], 'org'), classes: list(opt.class), tests: list(opt.test), key, actor }));
       if (sub === 'canary') return print(O.canary(root, cfg, need(pos[0], 'org')));
+      if (sub === 'login') { requireHuman('orgtomo org login'); return print(O.login(root, cfg, need(pos[0], 'org'))); }
       break;
     }
     case 'brain': {

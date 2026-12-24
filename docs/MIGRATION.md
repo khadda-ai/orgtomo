@@ -36,6 +36,8 @@ The old files are not rewritten by the upgrade. If the process stops before step
 | An evidence number that was given twice | The first entry keeps it. The later one is not imported and proves nothing |
 | An evidence entry whose saved result is missing | Imported as `void`. It cannot stand behind a claim |
 
+| Production: masked reads and a parity check after your deploy | Not connected unless `safety.yaml` says `production.access: read-parity` or `masked-read`. The plan warns when your pipeline has a production target |
+
 Old completed work stays what it was. The upgrade gives it no new certification.
 
 ## When the plan says the upgrade cannot start

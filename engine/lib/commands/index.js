@@ -4,8 +4,12 @@
 //   fn.summary           one line for the repository self-check and the help
 import migrate from './migrate.js';
 import project from './project.js';
+import scope from './scope.js';
+import jobs from './jobs.js';
 
 export const COMMANDS = {
   migrate,
   project,
+  scope,
+  jobs,
 };

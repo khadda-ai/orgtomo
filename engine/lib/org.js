@@ -3,68 +3,73 @@
 //   - production: read-only, masked, never written
 //   - metadata is deployed by agents only to the build org, after a backup
 //   - data is written only where allowed, after the data guard and e-mail gate
+//   - every call first passes the preflight of binding.js: the org is the one this project is bound to,
+//     and before a write, a run or a test the org itself is asked again, now. No cached answer authorises a write.
+//   - a write holds the writer lock of the physical org, so two projects never write to one org at once
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { org as getOrg, isProduction, canWriteData, canWriteMetadata, buildOrg } from './config.js';
 import { layout, rel } from './paths.js';
 import { addEvidence, listEvidence } from './evidence.js';
 import { maskRecords, redactInside, redactDeep } from './mask.js';
 import { scanText, describeFindings } from './guards/data.js';
 import { emailGate, recordCanary } from './canary.js';
-import { exists, readJson, writeJson, readText, writeText, listFiles, sha256File, now, nowIso, fail, uniq, SOURCE_IGNORE } from './util.js';
+import { exists, readJson, readText, writeText, listFiles, sha256File, now, fail, uniq, SOURCE_IGNORE } from './util.js';
 import { newFindings } from './backups.js';
 import { refFromPath, parseRef, sourceGlobsFor } from './metadata.js';
+import { spawnSync } from 'node:child_process';
+import { runSf as runCli, sfRunner, authHome, childEnv } from './sfcli.js';
+import { preflight, confirmOrgChange, currentBinding, productionAccess } from './binding.js';
+import { productionGate } from './prodread.js';
+import { withOrgWriter } from './leases.js';
+import { readTickets, readTicket, writeTicket } from './ticketstore.js';
 
-/** Run the Salesforce CLI and return its parsed JSON result. */
-export function runSf(args, { cwd } = {}) {
-  const bin = process.env.ORGTOMO_SF_BIN || 'sf';
-  const res = spawnSync(bin, [...args, '--json'], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...process.env, SF_DISABLE_TELEMETRY: 'true', SFDX_AUTO_DEPLOY: '' } });
-  if (res.error) fail(`Could not run the Salesforce CLI ("${bin}"): ${res.error.message}. Is it installed and on PATH?`, 'NO_SF');
-  let json;
-  try { json = JSON.parse(res.stdout); } catch { json = null; }
-  if (!json) return { ok: false, status: res.status ?? 1, message: (res.stderr || res.stdout || '').trim().slice(0, 2000), result: null };
-  return { ok: json.status === 0 && res.status === 0, status: json.status, message: json.message || '', name: json.name, result: json.result ?? null };
+/** Run the Salesforce CLI and return its parsed JSON result (see sfcli.js). */
+export const runSf = (args, opts) => runCli(args, opts);
+
+/** The check every org call goes through. A production org is reachable only through the read service. */
+function checkOrg(root, cfg, o, verb, { actor, key, surface } = {}) {
+  const req = { org: o.name, verb, actor: actor || null, key: key || null, surface: surface || 'engine' };
+  return isProduction(o) ? productionGate(root, cfg, req) : preflight(root, cfg, { ...req, run: sfRunner(root, cfg) });
 }
-
-const verifiedFile = (root) => path.join(layout(root).state, 'orgs-verified.json');
+/** Run the CLI for one org of this workspace, with that org's own login folder when logins are kept apart. */
+const sf = (root, cfg, o, args, opts) => sfRunner(root, cfg)(args, o, opts);
+/** What a receipt records about where and as whom something was observed. */
+const scopeOf = (r) => ({ binding: r.binding, org_id: r.org_id, principal: r.principal, environment: r.environment, auth_epoch: r.auth_epoch, scope_receipt: r.id });
 
 /**
- * Ask the org itself whether it is a sandbox. The answer is kept for a limited
- * time only, and it is tied to the org id: an alias that starts answering with
- * a different org id (a refreshed sandbox, or a login to another org under the
- * same alias) stops every write until a human confirms the change.
+ * One gated call for the parts of the engine that build their own CLI command
+ * (the Brain retrieve, the org witness).
+ * @param {'read'|'retrieve'} verb
+ */
+export function orgCall(root, cfg, orgName, verb, args, opts = {}) {
+  const o = getOrg(cfg, orgName);
+  checkOrg(root, cfg, o, verb, opts);
+  return sf(root, cfg, o, args, { cwd: opts.cwd });
+}
+
+const view = (b) => (b ? { alias: b.alias, org_id: b.org_id, is_sandbox: b.is_sandbox, type: b.org_type, checked_at: b.checked_at } : undefined);
+
+/**
+ * Ask the org itself who it is and whether it is a sandbox. The answer is tied
+ * to the org id and the user: an alias that starts answering as a different
+ * org (a refreshed sandbox, or a login to another org under the same alias)
+ * stops everything on that org until a human confirms the change.
  * A write to an org whose own answer is "not a sandbox" is refused whatever orgs.yaml says.
  */
 export function verifyOrg(root, cfg, orgName, { accept = false } = {}) {
   const o = getOrg(cfg, orgName);
-  const r = runSf(['data', 'query', '--target-org', o.alias, '--query', 'SELECT Id, IsSandbox, OrganizationType, InstanceName FROM Organization LIMIT 1']);
-  if (!r.ok) fail(`Could not reach "${orgName}" (${o.alias}): ${r.message}${/refresh token|inactive|expired|No authorization/i.test(r.message) ? ` Log in again yourself: sf org login web --alias ${o.alias}` : ''}`, 'ORG_UNREACHABLE');
-  const rec = r.result?.records?.[0] || {};
-  const all = readJson(verifiedFile(root), {});
-  const before = all[orgName];
-  if (before?.org_id && rec.Id && before.org_id !== rec.Id && !accept) {
-    fail(`"${orgName}" (${o.alias}) now answers as org ${rec.Id}; it was ${before.org_id} when it was last checked. The alias points to a different org than before (a refreshed sandbox, or another login). Nothing is written there until a human confirms: orgtomo human org-changed ${orgName}`, 'ORG_CHANGED');
-  }
-  all[orgName] = { alias: o.alias, org_id: rec.Id, is_sandbox: rec.IsSandbox === true, type: rec.OrganizationType, checked_at: nowIso() };
-  writeJson(verifiedFile(root), all);
-  if (!all[orgName].is_sandbox && !isProduction(o)) {
-    fail(`"${orgName}" reports IsSandbox = false but orgs.yaml gives it role "${o.role}". Treat it as production: set role: production. No write was made.`, 'ROLE_MISMATCH');
-  }
-  return all[orgName];
+  if (accept) return view(confirmOrgChange(root, cfg, orgName, { run: sfRunner(root, cfg) }));
+  checkOrg(root, cfg, o, 'identify');
+  return view(currentBinding(root, orgName));
 }
-export const orgVerified = (root, orgName) => readJson(verifiedFile(root), {})[orgName];
-/** The stored answer, only while it is recent enough to trust (safety.verify_org_max_age_minutes, default 12 hours). */
+/** The last answer of the org, also while the org is suspended. */
+export const orgVerified = (root, orgName) => view(currentBinding(root, orgName));
+/** The stored answer, only while it is recent enough to show a read view (safety.verify_org_max_age_minutes, default 12 hours). It never authorises a write. */
 export function orgVerifiedFresh(root, cfg, orgName) {
-  const v = orgVerified(root, orgName);
+  const b = currentBinding(root, orgName);
   const maxAge = Number(cfg.safety.verify_org_max_age_minutes ?? 720) * 60_000;
-  return v && now() - new Date(v.checked_at) <= maxAge ? v : null;
-}
-
-function assertWritable(root, cfg, o, what) {
-  if (isProduction(o)) fail(`"${o.name}" is production. Orgtomo never writes ${what} to production.`, 'PRODUCTION');
-  const v = orgVerifiedFresh(root, cfg, o.name) || verifyOrg(root, cfg, o.name);
-  if (!v.is_sandbox) fail(`"${o.name}" is not a sandbox according to the org itself. No ${what} is written there.`, 'PRODUCTION');
+  return b && b.status === 'active' && now() - new Date(b.checked_at) <= maxAge ? view(b) : null;
 }
 
 /** Read-only SOQL. Results are masked before they are returned or stored. */
@@ -73,16 +78,17 @@ export function query(root, cfg, { org: orgName, soql, key, tooling = false, act
   const q = String(soql || '').trim();
   if (!/^select\s/i.test(q) || /;/.test(q)) fail('Only a single SELECT statement is allowed.', 'NOT_SELECT');
   if (!/\blimit\s+\d+/i.test(q) && !/\bcount\s*\(/i.test(q)) fail('Add a LIMIT (reads are bounded on purpose).', 'NO_LIMIT');
+  const receipt = checkOrg(root, cfg, o, 'read', { actor, key });
   const args = ['data', 'query', '--target-org', o.alias, '--query', q];
   if (tooling) args.push('--use-tooling-api');
-  const r = runSf(args);
+  const r = sf(root, cfg, o, args);
   if (!r.ok) fail(`Query failed on "${orgName}": ${r.message}`, 'SF_ERROR');
   const mask = isProduction(o) || cfg.safety.mask?.mask_sandbox_reads !== false;
   // Tooling rows describe metadata, so field names say nothing about what a value is: redact by value.
   const raw = (r.result.records || []).map(({ attributes, ...rest }) => rest);
   const records = !mask ? raw : tooling ? redactDeep(raw, cfg.safety) : maskRecords(r.result.records, cfg.safety);
   const out = { org: orgName, total: r.result.totalSize, masked: mask, records };
-  if (key) out.evidence = addEvidence(root, key, { kind: 'soql', org: orgName, actor, command: q, summary: `${out.total} row(s) from ${orgName}`, payload: out, meta: { tooling, total: Number(out.total) || 0 } }).id;
+  if (key) out.evidence = addEvidence(root, key, { kind: 'soql', org: orgName, actor, command: q, summary: `${out.total} row(s) from ${orgName}`, payload: out, meta: { tooling, total: Number(out.total) || 0 }, scope: scopeOf(receipt) }).id;
   return out;
 }
 
@@ -103,9 +109,10 @@ export const RETRIEVE_STAGING = '.orgtomo-tmp';
  * one inside a package directory. So the retrieve goes to a staging folder at
  * the project root, and the files are then copied to where they are wanted.
  */
-export function retrieve(root, cfg, { org: orgName, refs, outDir, key, actor, kind = 'retrieve' }) {
+export function retrieve(root, cfg, { org: orgName, refs, outDir, key, actor, kind = 'retrieve', verb = 'retrieve' }) {
   const o = getOrg(cfg, orgName);
   if (!refs?.length) fail('Nothing to retrieve.');
+  const receipt = checkOrg(root, cfg, o, verb, { actor, key });
   const projectDir = sfdxProjectDir(root, cfg);
   const stagingRoot = path.join(projectDir, RETRIEVE_STAGING);
   const staging = path.join(stagingRoot, `${now().getTime()}-${process.pid}`);
@@ -116,7 +123,7 @@ export function retrieve(root, cfg, { org: orgName, refs, outDir, key, actor, ki
     // symbolic link, the CLI sees its own real path and would judge an absolute path to be outside the project.
     const args = ['project', 'retrieve', 'start', '--target-org', o.alias, '--output-dir', path.relative(projectDir, staging)];
     for (const ref of refs) args.push('--metadata', ref);
-    r = runSf(args, { cwd: projectDir });
+    r = sf(root, cfg, o, args, { cwd: projectDir });
     if (r.ok) { fs.mkdirSync(outDir, { recursive: true }); fs.cpSync(staging, outDir, { recursive: true }); }
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
@@ -126,7 +133,7 @@ export function retrieve(root, cfg, { org: orgName, refs, outDir, key, actor, ki
   const files = listFiles(outDir).map((f) => ({ file: f, sha256: sha256File(path.join(outDir, f)) }));
   const found = uniq(files.map((f) => refFromPath(f.file)).filter(Boolean));
   const out = { org: orgName, requested: refs, found, missing: refs.filter((x) => !found.includes(x)), dir: rel(root, outDir), files };
-  if (key) out.evidence = addEvidence(root, key, { kind, org: orgName, actor, command: `retrieve ${refs.join(' ')}`, summary: `${found.length}/${refs.length} component(s) retrieved from ${orgName}`, payload: out }).id;
+  if (key) out.evidence = addEvidence(root, key, { kind, org: orgName, actor, command: `retrieve ${refs.join(' ')}`, summary: `${found.length}/${refs.length} component(s) retrieved from ${orgName}`, payload: out, scope: scopeOf(receipt) }).id;
   return out;
 }
 
@@ -156,8 +163,13 @@ export function backup(root, cfg, { key, refs, actor }) {
 export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], actor, ticket }) {
   const o = buildOrg(cfg);
   if (!canWriteMetadata(o)) fail(`"${o.name}" does not accept metadata from agents.`, 'NOT_BUILD_ORG');
-  assertWritable(root, cfg, o, 'metadata');
+  const receipt = checkOrg(root, cfg, o, 'metadata-write', { actor, key });
   if (!ticket || ticket.stage !== 'build') fail('Deploys to the build org happen only while the ticket is in the build stage.', 'WRONG_STAGE');
+  if (o.shared === true) {
+    // Others write to this org from places Orgtomo's lock cannot see. Builds are then never run side by side here.
+    const others = readTickets(root).filter((x) => x.key !== key && x.stage === 'build' && x.status === 'running' && (x.stages?.build?.deploys || 0) > 0).map((x) => x.key);
+    if (others.length) fail(`"${o.name}" is shared with writers outside this machine (orgs.yaml: shared: true), so builds run one at a time. ${others.join(', ')} is building there now. Finish or hold it first.`, 'SHARED_ORG_SERIAL');
+  }
   if (!paths?.length) fail('Give the source paths to deploy.');
   const srcRoot = path.join(cfg.pipeline.source_dir || 'source', o.name);
   const files = [];
@@ -180,14 +192,16 @@ export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], a
   for (const p of paths) args.push('--source-dir', path.resolve(root, p));
   if (checkOnly) args.push('--dry-run');
   if (tests.length) { args.push('--test-level', 'RunSpecifiedTests'); for (const t of tests) args.push('--tests', t); }
-  const r = runSf(args, { cwd: sfdxProjectDir(root, cfg) });
+  const r = withOrgWriter(root, receipt.org_id, () => sf(root, cfg, o, args, { cwd: sfdxProjectDir(root, cfg) }));
   const failures = (r.result?.details?.componentFailures || r.result?.files?.filter?.((f) => f.state === 'Failed') || []).map((f) => ({ name: f.fullName, type: f.componentType || f.type, problem: f.problem || f.error }));
   const ev = addEvidence(root, key, {
     kind: 'deploy', org: o.name, actor, ok: r.ok, command: `deploy ${paths.join(' ')}${checkOnly ? ' (check only)' : ''}`,
     summary: r.ok ? `${checkOnly ? 'Check-only deploy' : 'Deploy'} of ${refs.length} component(s) to ${o.name} succeeded` : `Deploy to ${o.name} failed: ${failures.length} failure(s)`,
     payload: { refs, failures, message: r.message, status: r.result?.status, tests },
     meta: { check_only: checkOnly, refs, files: files.map((f) => ({ file: f, sha256: sha256File(path.join(root, f)) })) },
+    scope: scopeOf(receipt),
   });
+  if (!checkOnly) { const t = readTicket(root, key); if (t) { ((t.stages ||= {}).build ||= { status: 'pending', attempts: 0 }).deploys = (t.stages.build.deploys || 0) + 1; writeTicket(root, t); } }
   return { ok: r.ok, org: o.name, check_only: checkOnly, components: refs, failures, message: r.ok ? undefined : r.message, evidence: ev.id };
 }
 
@@ -195,7 +209,7 @@ export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], a
 export function apexRun(root, cfg, { org: orgName, file, key, actor }) {
   const o = getOrg(cfg, orgName);
   if (!canWriteData(o)) fail(`Agents may not run Apex in "${orgName}" (role ${o.role}).`, 'NO_DATA_WRITE');
-  assertWritable(root, cfg, o, 'data');
+  const receipt = checkOrg(root, cfg, o, 'apex-run', { actor, key });
   const abs = path.resolve(root, file);
   if (!exists(abs)) fail(`File not found: ${file}`);
   const code = readText(abs);
@@ -203,12 +217,12 @@ export function apexRun(root, cfg, { org: orgName, file, key, actor }) {
   if (hits.length) fail(`Data guard: ${describeFindings(hits)}`, 'DATA_GUARD');
   const gate = emailGate(root, cfg, o);
   if (!gate.ok) fail(gate.reason, 'EMAIL_GATE');
-  const r = runSf(['apex', 'run', '--target-org', o.alias, '--file', abs]);
+  const r = withOrgWriter(root, receipt.org_id, () => sf(root, cfg, o, ['apex', 'run', '--target-org', o.alias, '--file', abs]));
   const res = r.result || {};
   const debug = redactInside(String(res.logs || '').split('\n').filter((l) => /USER_DEBUG|EXCEPTION_THROWN|FATAL_ERROR|DML_BEGIN|SOQL_EXECUTE_BEGIN/.test(l)).slice(0, 400).join('\n'), cfg.safety);
   const ok = r.ok && res.success !== false && res.compiled !== false;
   const out = { ok, org: orgName, compiled: res.compiled, success: res.success, problem: res.compileProblem || res.exceptionMessage || (r.ok ? null : r.message), debug };
-  if (key) out.evidence = addEvidence(root, key, { kind: 'apex-run', org: orgName, actor, ok, command: `apex run ${rel(root, abs)}`, summary: ok ? `Anonymous Apex ran on ${orgName}` : `Anonymous Apex failed on ${orgName}`, payload: { ...out, code_sha256: sha256File(abs) } }).id;
+  if (key) out.evidence = addEvidence(root, key, { kind: 'apex-run', org: orgName, actor, ok, command: `apex run ${rel(root, abs)}`, summary: ok ? `Anonymous Apex ran on ${orgName}` : `Anonymous Apex failed on ${orgName}`, payload: { ...out, code_sha256: sha256File(abs) }, scope: scopeOf(receipt) }).id;
   return out;
 }
 
@@ -220,12 +234,13 @@ export function apexTest(root, cfg, { org: orgName, classes = [], tests = [], ke
   const args = ['apex', 'run', 'test', '--target-org', o.alias, '--result-format', 'json', '--code-coverage', '--wait', '30'];
   for (const c of classes) args.push('--class-names', c);
   for (const t of tests) args.push('--tests', t);
-  const r = runSf(args);
+  const receipt = checkOrg(root, cfg, o, 'test-run', { actor, key });
+  const r = sf(root, cfg, o, args);
   const res = r.result || {};
   const methods = (res.tests || []).map((t) => ({ name: `${t.ApexClass?.Name || t.apexClass?.name || ''}.${t.MethodName || t.methodName}`, outcome: /pass/i.test(t.Outcome || t.outcome) ? 'pass' : 'fail', message: redactInside(t.Message || t.message || '', cfg.safety) || undefined }));
   const ok = methods.length > 0 && methods.every((m) => m.outcome === 'pass');
   const out = { ok, org: orgName, summary: { ran: methods.length, passed: methods.filter((m) => m.outcome === 'pass').length, failed: methods.filter((m) => m.outcome === 'fail').length, coverage: res.summary?.testRunCoverage ?? null }, methods, problem: methods.length ? undefined : r.message };
-  if (key) out.evidence = addEvidence(root, key, { kind: 'apex-test', org: orgName, actor, ok, command: `apex test ${[...classes, ...tests].join(' ')}`, summary: `${out.summary.passed}/${out.summary.ran} test method(s) passed on ${orgName}`, payload: out }).id;
+  if (key) out.evidence = addEvidence(root, key, { kind: 'apex-test', org: orgName, actor, ok, command: `apex test ${[...classes, ...tests].join(' ')}`, summary: `${out.summary.passed}/${out.summary.ran} test method(s) passed on ${orgName}`, payload: out, scope: scopeOf(receipt) }).id;
   return out;
 }
 
@@ -239,7 +254,8 @@ export function canary(root, cfg, orgName) {
     'try { Messaging.reserveSingleEmailCapacity(1); System.debug(LoggingLevel.ERROR, \'ORGTOMO_CANARY:ENABLED\'); }',
     'catch (Exception e) { System.debug(LoggingLevel.ERROR, \'ORGTOMO_CANARY:BLOCKED:\' + e.getTypeName()); }',
   ].join('\n') + '\n');
-  const r = runSf(['apex', 'run', '--target-org', o.alias, '--file', file]);
+  checkOrg(root, cfg, o, 'test-run');
+  const r = sf(root, cfg, o, ['apex', 'run', '--target-org', o.alias, '--file', file]);
   const logs = String(r.result?.logs || '');
   const status = /ORGTOMO_CANARY:BLOCKED/.test(logs) ? 'blocked' : /ORGTOMO_CANARY:ENABLED/.test(logs) ? 'enabled' : 'unknown';
   return { org: orgName, ...recordCanary(root, orgName, status, 'probe', status === 'unknown' ? (r.message || 'no canary marker in the log').slice(0, 300) : '') };
@@ -254,9 +270,10 @@ export function canary(root, cfg, orgName) {
 export function browserLoginUrl(root, cfg, orgName, startPath = '') {
   const o = getOrg(cfg, orgName);
   if (isProduction(o)) fail('Orgtomo never opens production in the agent browser.', 'PRODUCTION');
+  checkOrg(root, cfg, o, 'browser'); // the org itself must say now that it is the sandbox this project is bound to
   const args = ['org', 'open', '--target-org', o.alias, '--url-only'];
   if (startPath) args.push('--path', startPath);
-  const r = runSf(args);
+  const r = sf(root, cfg, o, args);
   const url = r.result?.url;
   if (!r.ok || !url) fail(`Could not get a login link for "${orgName}": ${r.message || 'the CLI returned no URL'}`, 'SF_ERROR');
   return url;
@@ -267,7 +284,8 @@ export function recordCounts(root, cfg, orgName, objects = []) {
   const o = getOrg(cfg, orgName);
   const args = ['org', 'list', 'sobject', 'record-counts', '--target-org', o.alias];
   for (const name of objects) args.push('--sobject', name);
-  const r = runSf(args);
+  checkOrg(root, cfg, o, 'read');
+  const r = sf(root, cfg, o, args);
   if (!r.ok) fail(`Could not read record counts from "${orgName}": ${r.message}`, 'SF_ERROR');
   return Object.fromEntries((Array.isArray(r.result) ? r.result : []).map((x) => [x.name, Number(x.count) || 0]));
 }
@@ -278,7 +296,8 @@ export function parity(root, cfg, { key, org: orgName, components, actor }) {
   const outDir = path.join(layout(root).state, 'tmp', 'parity', key, orgName);
   fs.rmSync(outDir, { recursive: true, force: true });
   const live = components.filter((c) => c.change !== 'delete');
-  const r = live.length ? retrieve(root, cfg, { org: o.name, refs: live.map((c) => c.ref), outDir, key: null }) : { found: [], files: [] };
+  const receipt = checkOrg(root, cfg, o, 'parity-read', { actor, key });
+  const r = live.length ? retrieve(root, cfg, { org: o.name, refs: live.map((c) => c.ref), outDir, key: null, verb: 'parity-read' }) : { found: [], files: [] };
   const rows = [];
   for (const c of components) {
     if (c.change === 'delete') { rows.push({ ref: c.ref, status: 'check_manually', note: 'Deletion: confirm in the org that it is gone.' }); continue; }
@@ -299,11 +318,11 @@ export function parity(root, cfg, { key, org: orgName, components, actor }) {
   const warnings = [];
   for (const c of live.filter((x) => parseRef(x.ref).type === 'Flow' && /^[A-Za-z0-9_]+$/.test(parseRef(x.ref).name))) {
     const { name } = parseRef(c.ref);
-    const q = runSf(['data', 'query', '--target-org', o.alias, '--use-tooling-api', '--query', `SELECT Definition.DeveloperName, VersionNumber, Status FROM Flow WHERE Definition.DeveloperName = '${name}' ORDER BY VersionNumber DESC LIMIT 1`]);
+    const q = sf(root, cfg, o, ['data', 'query', '--target-org', o.alias, '--use-tooling-api', '--query', `SELECT Definition.DeveloperName, VersionNumber, Status FROM Flow WHERE Definition.DeveloperName = '${name}' ORDER BY VersionNumber DESC LIMIT 1`]);
     const newest = q.ok ? q.result?.records?.[0] : null;
     if (newest?.Status && newest.Status !== 'Active') warnings.push(`Flow ${name}: the newest version in ${orgName} (v${newest.VersionNumber}) is ${newest.Status}, not Active. The change does not run there until that version is activated.`);
   }
-  const ev = addEvidence(root, key, { kind: 'parity', org: orgName, actor, ok, command: `parity ${orgName}`, summary: ok ? `${orgName} matches the build for ${rows.length} component(s)${warnings.length ? `; ${warnings.length} flow(s) not active` : ''}` : `${orgName} differs from the build`, payload: { rows, warnings } });
+  const ev = addEvidence(root, key, { kind: 'parity', org: orgName, actor, ok, command: `parity ${orgName}`, summary: ok ? `${orgName} matches the build for ${rows.length} component(s)${warnings.length ? `; ${warnings.length} flow(s) not active` : ''}` : `${orgName} differs from the build`, payload: { rows, warnings }, scope: scopeOf(receipt) });
   return { ok, org: orgName, rows, warnings, evidence: ev.id };
 }
 
@@ -313,7 +332,7 @@ export function parity(root, cfg, { key, org: orgName, components, actor }) {
  */
 export function restore(root, cfg, { key, source = 'terminal' }) {
   const o = buildOrg(cfg);
-  assertWritable(root, cfg, o, 'metadata');
+  const receipt = checkOrg(root, cfg, o, 'metadata-write', { actor: 'human', key });
   const bdir = path.join(layout(root).ticketDir(key), 'backup', o.name);
   if (!exists(bdir)) fail(`Ticket ${key} has no backup for ${o.name}.`, 'NO_BACKUP');
   const srcRoot = path.join(root, cfg.pipeline.source_dir || 'source', o.name);
@@ -330,11 +349,11 @@ export function restore(root, cfg, { key, source = 'terminal' }) {
   if (!restored.length) fail('None of the backed-up files could be matched to a source file.', 'NO_MATCH');
   const args = ['project', 'deploy', 'start', '--target-org', o.alias, '--wait', '30'];
   for (const p of restored.filter((x) => !x.endsWith('-meta.xml') || !restored.includes(x.replace(/-meta\.xml$/, '')))) args.push('--source-dir', p);
-  const r = runSf(args, { cwd: sfdxProjectDir(root, cfg) });
+  const r = withOrgWriter(root, receipt.org_id, () => sf(root, cfg, o, args, { cwd: sfdxProjectDir(root, cfg) }));
   const refs = uniq(restored.map((x) => refFromPath(rel(root, x))));
   const build = readJson(path.join(layout(root).ticketDir(key), '04-build.json'), { components: [] });
   const created = build.components.filter((c) => c.change === 'new').map((c) => c.ref);
-  const ev = addEvidence(root, key, { kind: 'deploy', org: o.name, actor: 'human', ok: r.ok, command: `restore ${refs.join(' ')}`, summary: r.ok ? `Restored ${refs.length} component(s) in ${o.name} from the backup` : `Restore to ${o.name} failed`, payload: { refs, message: r.message, unplaced, created }, meta: { restore: true, refs, source } });
+  const ev = addEvidence(root, key, { kind: 'deploy', org: o.name, actor: 'human', ok: r.ok, command: `restore ${refs.join(' ')}`, summary: r.ok ? `Restored ${refs.length} component(s) in ${o.name} from the backup` : `Restore to ${o.name} failed`, payload: { refs, message: r.message, unplaced, created }, meta: { restore: true, refs, source }, scope: scopeOf(receipt) });
   return { ok: r.ok, org: o.name, restored: refs, not_matched: unplaced, created_by_ticket_still_in_org: created, message: r.ok ? undefined : r.message, evidence: ev.id };
 }
 
@@ -347,3 +366,19 @@ function sourceFilesOf(root, p) {
   return [{ file: rel(root, abs) }, ...(exists(meta) ? [{ file: rel(root, meta) }] : [])];
 }
 export { sourceGlobsFor };
+
+/**
+ * Log in to one org in the login folder of this project and org (human
+ * action, per-org logins only). The browser window that opens belongs to the
+ * human; Orgtomo sees neither the password nor the token.
+ */
+export function login(root, cfg, orgName) {
+  const o = getOrg(cfg, orgName);
+  if (isProduction(o) && productionAccess(cfg) === 'disconnected') fail(`"${orgName}" is production and production is not connected. Orgtomo keeps no login for it.`, 'PRODUCTION_DISCONNECTED');
+  const home = authHome(root, cfg, orgName);
+  if (!home) fail('Logins are shared with your own user profile (safety.yaml: credentials.isolation: shared). Log in as usual: sf org login web --alias <alias>. To keep the logins of this project apart, set credentials.isolation: per-org first.', 'SHARED_LOGINS');
+  const args = ['org', 'login', 'web', '--alias', o.alias, ...(o.host ? ['--instance-url', `https://${o.host}`] : [])];
+  const r = spawnSync(process.env.ORGTOMO_SF_BIN || 'sf', args, { stdio: 'inherit', env: childEnv(process.env, { home }) });
+  if (r.error) fail(`Could not run the Salesforce CLI: ${r.error.message}`, 'NO_SF');
+  return { org: orgName, alias: o.alias, logged_in: r.status === 0, login_folder: 'kept apart for this project and org', next: r.status === 0 ? `orgtomo org verify ${orgName}` : 'The login did not finish. Run the command again.' };
+}

@@ -16,6 +16,7 @@ import { redactInside } from './mask.js';
 import { parseRef } from './metadata.js';
 import { readTicket, readTickets, ticketExists, writeTicket } from './ticketstore.js';
 import { openStore } from './store.js';
+import { productionAccess } from './binding.js';
 import { exists, readJson, writeJson, writeText, readText, appendLine, nowIso, fail, formatFrontmatter, listFiles } from './util.js';
 
 const TICKET_KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
@@ -435,8 +436,8 @@ export function recordParity(root, cfg, key, result) {
   return { ok: true, ...moved, next: `${moved.next}${tell}` };
 }
 
-function advanceTarget(root, cfg, t) {
-  t.handoff.targets[t.handoff.index].status = 'verified';
+function advanceTarget(root, cfg, t, status = 'verified') {
+  t.handoff.targets[t.handoff.index].status = status;
   t.handoff.index += 1;
   if (t.handoff.index >= t.handoff.targets.length) { t.stage = 'close'; save(root, t, { event: 'handoff_done' }); return { next: `orgtomo next ${t.key}` }; }
   save(root, t, { event: 'target_verified' });
@@ -588,10 +589,17 @@ export const human = {
     const t = forWrite(root, key);
     if (t.status !== 'awaiting_human' || t.await?.kind !== 'deploy') fail(`Ticket ${key} is not waiting for a deploy.`);
     if (org !== t.await.org) fail(`Ticket ${key} is waiting for the deploy to "${t.await.org}", not "${org}".`);
-    t.handoff.targets[t.handoff.index].status = 'deployed';
-    t.handoff.targets[t.handoff.index].deployed_at = nowIso();
+    const target = t.handoff.targets[t.handoff.index];
+    target.status = 'deployed';
+    target.deployed_at = nowIso();
     t.status = 'running'; t.await = null;
     approvalLog(root, { key, verb: 'deployed', org, source });
+    if (isProduction(getOrg(cfg, org)) && productionAccess(cfg) === 'disconnected') {
+      // Production is not connected: nothing is compared and nothing is contacted. The hand-over is recorded; whether production works is the human's own check.
+      target.production_verified = false;
+      t.history.push({ at: nowIso(), event: 'handed_off', org, note: 'production is not connected; delivered to the human, not verified by Orgtomo' });
+      return { deployed: org, handed_off: true, production_verified: false, ...advanceTarget(root, cfg, t, 'handed_off'), say: `Recorded. Orgtomo did not contact ${org}. Work through PRODUCTION-CHECKLIST.md in the deploy pack yourself.` };
+    }
     save(root, t, { event: 'deployed', org });
     return { deployed: org, next: `orgtomo handoff parity ${key}` };
   },

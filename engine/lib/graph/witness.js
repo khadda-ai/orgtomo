@@ -15,7 +15,7 @@
 //     to be looked up to get the API name.
 import path from 'node:path';
 import { org as getOrg } from '../config.js';
-import { runSf, recordCounts } from '../org.js';
+import { orgCall, recordCounts } from '../org.js';
 import { readJson, writeJson, nowIso, fail } from '../util.js';
 
 const CAP = 2000;
@@ -39,7 +39,8 @@ export function collectWitness(root, cfg, orgName) {
   const ask = (soql, { tooling = false, what }) => {
     const args = ['data', 'query', '--target-org', o.alias, '--query', soql];
     if (tooling) args.push('--use-tooling-api');
-    const r = runSf(args);
+    let r;
+    try { r = orgCall(root, cfg, orgName, 'read', args); } catch (e) { r = { ok: false, message: e.message }; }
     if (!r.ok) { notes.push(`${what}: the org did not answer (${String(r.message).slice(0, 160)}).`); return null; }
     answers += 1;
     return { rows: r.result?.records || [], total: Number(r.result?.totalSize) || 0 };
