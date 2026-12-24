@@ -358,13 +358,15 @@ async function run() {
       const key = need(pos[0], 'ticket key');
       if (sub === 'pack') return print(buildPack(root, cfg, key));
       if (sub === 'confirm-failure') return print(T.confirmTargetFailure(root, cfg, key, { actor }));
-      if (sub === 'target-only') return print(T.targetOnlyFailure(root, cfg, key, { reason: [opt.reason === true ? '' : opt.reason || '', ...pos.slice(1)].join(' ').trim(), actor }));
+      if (sub === 'target-only') return print(T.targetOnlyFailure(root, cfg, key, { reason: [opt.reason === true ? '' : opt.reason || '', ...pos.slice(1)].join(' ').trim(), actor, ...(opt.kind && opt.kind !== true ? { kind: String(opt.kind) } : {}) }));
+      if (sub === 'status') { const t = T.loadTicket(root, key); return print({ ticket: key, stage: t.stage, status: t.status, waiting_for: t.await || null, delivery: T.deliveryOf(cfg, t) }); }
       if (sub === 'parity') {
         const t = T.loadTicket(root, key);
         const target = t.handoff?.targets[t.handoff.index] || fail(`Ticket ${key} is not in handoff.`);
         if (target.status !== 'deployed') fail(`The human has not confirmed the deploy to ${target.org} yet (/orgtomo:deployed ${target.org} ${key}).`);
         const build = readJson(path.join(layout(root).ticketDir(key), '04-build.json'));
-        const result = forTicket(root, cfg, key, 'handoff parity', () => O.parity(root, cfg, { key, org: target.org, components: build.components, actor }));
+        const plan = readJson(path.join(layout(root).ticketDir(key), '03-plan.json'), {});
+        const result = forTicket(root, cfg, key, 'handoff parity', () => O.parity(root, cfg, { key, org: target.org, components: build.components, prerequisites: plan.prerequisites || [], actor }));
         return print({ ...result, ...T.recordParity(root, cfg, key, result) });
       }
       break;
@@ -434,7 +436,7 @@ async function run() {
       if (sub === 'hold') return print(T.human.hold(root, cfg, need(key, 'ticket key'), { note }));
       if (sub === 'resume') return print(T.human.resume(root, cfg, need(key, 'ticket key'), { note, ...src }));
       if (sub === 'answer') return print(T.human.answer(root, cfg, need(key, 'ticket key'), { id: /^(Q\d+|repro)$/i.test(others[0] || '') ? others[0] : '', note: others.slice(/^(Q\d+|repro)$/i.test(others[0] || '') ? 1 : 0).join(' '), ...src }));
-      if (sub === 'deployed') return print(T.human.deployed(root, cfg, need(key, 'ticket key'), { org: others[0], ...src }));
+      if (sub === 'deployed') return print(T.human.deployed(root, cfg, need(key, 'ticket key'), { org: others[0], reference: [opt.ref === true ? '' : opt.ref || '', ...others.slice(1)].join(' ').trim(), ...src }));
       if (sub === 'feedback') return print(T.human.feedback(root, cfg, key, { kind: others[0], agent: others[1], note: others.slice(2).join(' ') }));
       if (sub === 'restore') return print(O.restore(root, cfg, { key: need(key, 'ticket key') }));
       if (sub === 'canary') return print(recordCanary(root, getOrg(cfg, need(others[0], 'org')).name, need(others[1], 'blocked|enabled'), 'human', 'stated by the human'));

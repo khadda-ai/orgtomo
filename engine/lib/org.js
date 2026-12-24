@@ -436,7 +436,7 @@ export function recordCounts(root, cfg, orgName, objects = []) {
 }
 
 /** Compare components in a target org with the built source. Read-only. */
-export function parity(root, cfg, { key, org: orgName, components, actor }) {
+export function parity(root, cfg, { key, org: orgName, components, actor, prerequisites = [] }) {
   const o = getOrg(cfg, orgName);
   const outDir = path.join(layout(root).state, 'tmp', 'parity', key, orgName);
   fs.rmSync(outDir, { recursive: true, force: true });
@@ -459,16 +459,38 @@ export function parity(root, cfg, { key, org: orgName, components, actor }) {
     rows.push({ ref: c.ref, status: diffs.length ? 'different' : 'same', note: diffs.join('; ') || undefined, name });
   }
   const ok = rows.every((x) => x.status === 'same' || x.status === 'check_manually');
-  // A retrieve returns the newest version of a flow, which is not always the one that runs. Ask which one is active.
+  // A retrieve returns the newest version of a flow, which is not always the one that runs. Ask which versions exist and which one is active.
+  // The files can match and the org can still run something else: that is not a difference in the files, so it is not "different".
+  // It is a hold: no code is wrong, a person has to correct the target.
   const warnings = [];
+  const holds = [];
+  const flows = [];
   for (const c of live.filter((x) => parseRef(x.ref).type === 'Flow' && /^[A-Za-z0-9_]+$/.test(parseRef(x.ref).name))) {
     const { name } = parseRef(c.ref);
-    const q = sf(root, cfg, o, ['data', 'query', '--target-org', o.alias, '--use-tooling-api', '--query', `SELECT Definition.DeveloperName, VersionNumber, Status FROM Flow WHERE Definition.DeveloperName = '${name}' ORDER BY VersionNumber DESC LIMIT 1`]);
-    const newest = q.ok ? q.result?.records?.[0] : null;
-    if (newest?.Status && newest.Status !== 'Active') warnings.push(`Flow ${name}: the newest version in ${orgName} (v${newest.VersionNumber}) is ${newest.Status}, not Active. The change does not run there until that version is activated.`);
+    const expected = sourceFilesOf(root, c.path).some((m) => /<status>\s*Active\s*<\/status>/.test(readText(path.join(root, m.file))));
+    const q = sf(root, cfg, o, ['data', 'query', '--target-org', o.alias, '--use-tooling-api', '--query', `SELECT Definition.DeveloperName, VersionNumber, Status FROM Flow WHERE Definition.DeveloperName = '${name}' ORDER BY VersionNumber DESC LIMIT 50`]);
+    const versions = q.ok ? (q.result?.records || []).filter((v) => v.VersionNumber !== undefined) : null;
+    const newest = versions?.[0] || null;
+    const active = versions?.find((v) => v.Status === 'Active') || null;
+    flows.push({ flow: name, expected_active: expected, readable: Boolean(versions?.length), newest: newest ? { version: newest.VersionNumber, status: newest.Status } : null, active: active ? active.VersionNumber : null });
+    if (!expected) { if (active) warnings.push(`Flow ${name}: the build does not mean this flow to be active, and version ${active.VersionNumber} is active in ${orgName}.`); continue; }
+    if (!versions?.length) holds.push({ ref: c.ref, problem: `Flow ${name}: its versions could not be read in ${orgName}, so it is not known which version runs there` });
+    else if (!active) holds.push({ ref: c.ref, problem: `Flow ${name}: version ${newest.VersionNumber} arrived in ${orgName} and is ${newest.Status}. No version is active, so the change does not run there` });
+    else if (active.VersionNumber !== newest.VersionNumber) holds.push({ ref: c.ref, problem: `Flow ${name}: version ${newest.VersionNumber} arrived in ${orgName} and is ${newest.Status}; version ${active.VersionNumber} is the one that is active. The change does not run there until the new version is activated` });
   }
-  const ev = addEvidence(root, key, { kind: 'parity', org: orgName, actor, ok, command: `parity ${orgName}`, summary: ok ? `${orgName} matches the build for ${rows.length} component(s)${warnings.length ? `; ${warnings.length} flow(s) not active` : ''}` : `${orgName} differs from the build`, payload: { rows, warnings }, scope: scopeOf(receipt) });
-  return { ok, org: orgName, rows, warnings, evidence: ev.id };
+  // What the plan says must already be in the target (it is not part of the pack).
+  const pre = [];
+  const wanted = prerequisites.filter((p) => p?.ref && !components.some((c) => c.ref === p.ref));
+  if (wanted.length) {
+    const got = retrieve(root, cfg, { org: o.name, refs: wanted.map((p) => p.ref), outDir: path.join(outDir, '_prerequisites'), key: null, verb: 'parity-read' });
+    for (const p of wanted) {
+      const present = got.found.includes(p.ref);
+      pre.push({ ref: p.ref, why: p.why || '', status: present ? 'present' : 'missing' });
+      if (!present) holds.push({ ref: p.ref, problem: `${p.ref} must already be in ${orgName} (${p.why || 'the plan names it as a prerequisite'}) and was not found there` });
+    }
+  }
+  const ev = addEvidence(root, key, { kind: 'parity', org: orgName, actor, ok, command: `parity ${orgName}`, summary: ok ? `${orgName} matches the build for ${rows.length} component(s)${holds.length ? `; ${holds.length} thing(s) a person has to correct in the org` : ''}` : `${orgName} differs from the build`, payload: { rows, warnings, holds, flows, prerequisites: pre }, scope: scopeOf(receipt) });
+  return { ok, org: orgName, rows, warnings, holds, flows, prerequisites: pre, evidence: ev.id };
 }
 
 /**

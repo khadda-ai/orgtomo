@@ -18,14 +18,15 @@ import { readTicket, readTickets, ticketExists, writeTicket } from './ticketstor
 import { openStore } from './store.js';
 import { productionAccess } from './binding.js';
 import { invalidate, listClaims, currentArtifact } from './claims.js';
-import { decide, repairStatus, repairCap, lineageOf, openLineage, FAILURE_KINDS } from './repair.js';
+import { decide, repairStatus, repairCap, repairsUsed, lineageOf, openLineage, FAILURE_KINDS } from './repair.js';
+import { packDigest, packProblems } from './deploypack.js';
 import { markInterrupted, listEffects } from './effects.js';
 import { reconcileJobs } from './leases.js';
 import { reconcileReceipts } from './receipts.js';
 import { recordIntent, currentIntent } from './acceptance.js';
 import { recordBase } from './behavior.js';
 import { storeMatrix, writeManifest, manifestOf, manifestDelta } from './qamatrix.js';
-import { recordDecision, endDecisions, fileDigest, mayApprove, observedActor } from './decisions.js';
+import { recordDecision, endDecisions, fileDigest, mayApprove, observedActor, trustedHumanSource } from './decisions.js';
 import { routeOf, stagesFor, nextStageId, reproModeFor, NEVER_LITE, ROUTES } from './routes.js';
 import { exists, readJson, writeJson, writeText, readText, appendLine, nowIso, fail, formatFrontmatter, listFiles, sha256, uniq } from './util.js';
 
@@ -501,10 +502,12 @@ function nextHandoff(root, cfg, t) {
 }
 
 /** Called by the deploy pack builder once the pack exists. */
-export function markPackReady(root, cfg, key) {
+export function markPackReady(root, cfg, key, { digest = null } = {}) {
   const t = forWrite(root, key);
   const target = t.handoff?.targets[t.handoff.index] || fail(`Ticket ${key} is not in handoff.`);
   target.status = 'pack_ready';
+  target.pack = { digest, at: nowIso() };
+  delete target.parity_hold;
   t.status = 'awaiting_human';
   t.await = { kind: 'deploy', org: target.org, since: nowIso() };
   return save(root, t, { event: 'pack_ready', org: target.org });
@@ -523,11 +526,40 @@ export function recordParity(root, cfg, key, result) {
     save(root, t, { event: 'parity_failed', org: target.org });
     return { ok: false, next: `Stop. Show the human the differences; they redeploy and run /orgtomo:deployed ${target.org} ${key} again.` };
   }
+  if (result.holds?.length) {
+    // The files match and the org is not ready: the wrong version of a flow is active, or something that must be there is missing.
+    // Nothing is wrong with the build, so no repair is used. The person who deployed corrects the target and confirms again.
+    const owner = target.deploy?.by || null;
+    const problems = result.holds.map((h) => h.problem);
+    target.status = 'pack_ready';
+    target.parity_hold = { at: nowIso(), evidence: result.evidence, problems, owner };
+    t.status = 'awaiting_human';
+    t.await = { kind: 'deploy', org: target.org, block_kind: 'parity_hold', owner, problem: problems.join('; '), since: nowIso() };
+    appendLine(path.join(layout(root).ticketDir(key), 'updates.md'), `\n## ${nowIso().slice(0, 16)} waiting: ${target.org} is not ready (parity hold)\n\nThe components in ${target.org} match the build, and the org still does not run it:\n${problems.map((p) => `- ${p}`).join('\n')}\n\nOwner: ${owner || 'the person who deployed'}. Nothing is rebuilt and no repair is used. After the correction in ${target.org}: /orgtomo:deployed ${target.org} ${key}\n`);
+    save(root, t, { event: 'parity_hold', org: target.org, owner });
+    return { ok: false, hold: 'PARITY_HOLD', owner, problems, repairs_used: repairsUsed(root, key), next: `Stop. No repair is used and nothing is rebuilt. Tell ${owner || 'the person who deployed'} what to correct in ${target.org}; they confirm again with /orgtomo:deployed ${target.org} ${key}.` };
+  }
+  delete target.parity_hold;
   target.parity = result.evidence;
   const tell = result.warnings?.length ? ` Tell the human first: ${result.warnings.join(' ')}` : '';
   if (target.retest) { target.status = 'parity_ok'; save(root, t, { event: 'parity_ok', org: target.org }); return { ok: true, next: `orgtomo next ${key}${tell}` }; }
   const moved = advanceTarget(root, cfg, t);
   return { ok: true, ...moved, next: `${moved.next}${tell}` };
+}
+
+/**
+ * Where the change went, target by target, with three things kept apart: that a human said they deployed it,
+ * what Orgtomo itself checked in that org afterwards, and whether a person confirmed that it works there.
+ * @returns {{org: string, production: boolean, state: string, handed_over: object|null, checked_by_orgtomo: string, confirmed_by_a_person: object|null}[]}
+ */
+export function deliveryOf(cfg, t) {
+  return (t.handoff?.targets || []).map((x) => {
+    const production = isProduction(getOrg(cfg, x.org));
+    const checked = x.status === 'handed_off' ? 'nothing: this org is not connected to Orgtomo'
+      : ['verified', 'parity_ok'].includes(x.status) && x.parity ? (x.retest && x.status === 'verified' ? 'the components were compared with the build, and the change was retested there' : 'the components were compared with the build (read-only); the behaviour was not tested there')
+        : 'not yet';
+    return { org: x.org, production, state: x.status, handed_over: x.deploy ? { by: x.deploy.by, at: x.deploy.at, reference: x.deploy.reference, pack: x.deploy.pack } : null, checked_by_orgtomo: checked, confirmed_by_a_person: x.business_verified || null };
+  });
 }
 
 function advanceTarget(root, cfg, t, status = 'verified') {
@@ -625,16 +657,18 @@ export function confirmTargetFailure(root, cfg, key, { actor } = {}) {
  * orgs (configuration, data, an outside service), not a defect of the build.
  * The ticket waits for a human; no repair is used and no code is changed.
  */
-export function targetOnlyFailure(root, cfg, key, { reason, actor } = {}) {
+export const TARGET_ONLY_KINDS = { parity_drift: 'the configuration of the org differs', missing_fixture: 'the data the test needs is not there', infra: 'a system the org depends on could not be reached' };
+export function targetOnlyFailure(root, cfg, key, { reason, actor, kind = 'parity_drift' } = {}) {
   const t = forWrite(root, key);
   const target = t.handoff?.targets?.[t.handoff.index];
   if (t.stage !== 'handoff' || target?.status !== 'failed') fail(`Ticket ${key} has no failed retest waiting.`, 'WRONG_STAGE');
   if (!String(reason || '').trim() || String(reason).trim().length < 15) fail(`Say what is different in ${target.org}, with what you observed.`);
+  if (!Object.hasOwn(TARGET_ONLY_KINDS, kind)) fail(`--kind must be one of ${Object.keys(TARGET_ONLY_KINDS).join(', ')}.`);
   const d = decide(root, cfg, { ticket: t, stage: 'handoff', target: target.org, kind: 'target-drift', artifact: target.failure.artifact, result: target.failure.result, reason });
   target.status = 'parity_ok'; // after the difference is removed by a human, the retest runs again
-  holdTicket(root, cfg, t, { kind: 'parity_drift', reason: `The failure shows in ${target.org} and not in ${buildOrg(cfg).name}: ${String(reason).trim()} No code is changed for this. A human removes the difference in ${target.org} (or decides otherwise), then the retest runs again.` });
-  void actor;
-  return { target_only: target.org, hold: 'parity_drift', repairs_used: d.used, next: 'Stop. Tell the human what is different. No repair was used.' };
+  target.target_only = [...(target.target_only || []), { at: nowIso(), kind, reason: redactInside(String(reason).trim(), cfg.safety), by: actor || null }];
+  holdTicket(root, cfg, t, { kind, reason: `The failure shows in ${target.org} and not in ${buildOrg(cfg).name} (${TARGET_ONLY_KINDS[kind]}): ${String(reason).trim()} No code is changed for this. A human removes the difference in ${target.org} (or decides otherwise), then the retest runs again.` });
+  return { target_only: target.org, hold: kind, repairs_used: d.used, next: 'Stop. Tell the human what is different. No repair was used.' };
 }
 
 // ------------------------------------------------------------------ changed requirement
@@ -862,15 +896,31 @@ export const human = {
     save(root, t, { event: 'answered', id });
     return { answered: true, next: `orgtomo next ${key}` };
   },
-  deployed(root, cfg, key, { org, source = 'terminal' } = {}) {
+  /**
+   * A human says: I deployed the pack to this org. Only a human can say it (their own terminal, the UI, a command they typed),
+   * only for the pack that was made, and only while the work that pack carries still stands.
+   * reference: what identifies the deploy in the human's own tool (a request number, a change set name, a job id).
+   */
+  deployed(root, cfg, key, { org, source = 'terminal', reference = '' } = {}) {
     const t = forWrite(root, key);
+    if (!trustedHumanSource(source)) fail(`A deploy is confirmed by a human: in a terminal of their own, in the UI, or with /orgtomo:deployed. "${source}" is none of these, so nothing is recorded.`, 'HUMAN_ONLY');
     if (t.status !== 'awaiting_human' || t.await?.kind !== 'deploy') fail(`Ticket ${key} is not waiting for a deploy.`);
     if (org !== t.await.org) fail(`Ticket ${key} is waiting for the deploy to "${t.await.org}", not "${org}".`);
     const target = t.handoff.targets[t.handoff.index];
+    if (target.pack?.digest) {
+      const packDir = path.join(layout(root).ticketDir(key), '07-deploy-pack', org);
+      const now = packDigest(packDir);
+      if (now !== target.pack.digest) fail(`The deploy pack for ${org} is not the one that was made (${now ? 'its content changed' : 'it is gone'}). Nothing is recorded. Make it again: orgtomo handoff pack ${key}`, 'PACK_CHANGED');
+      const stale = packProblems(root, cfg, key);
+      if (stale.length) fail(`The work this pack carries does not stand any more, so the deploy is not recorded:\n- ${stale.join('\n- ')}`, 'STALE_APPROVAL');
+    }
+    const by = observedActor();
     target.status = 'deployed';
     target.deployed_at = nowIso();
     t.status = 'running'; t.await = null;
-    recordDecision(root, { ticket: key, verb: 'deployed', stage: 'handoff', target: org, intent_rev: t.intent?.rev, intent_digest: t.intent?.digest, ticket_rev: t.rev, source });
+    const d = recordDecision(root, { ticket: key, verb: 'deployed', stage: 'handoff', target: org, digest: target.pack?.digest || null, intent_rev: t.intent?.rev, intent_digest: t.intent?.digest, ticket_rev: t.rev, source, note: redactInside(String(reference || ''), cfg.safety) });
+    target.deploy = { by, at: target.deployed_at, source, reference: redactInside(String(reference || '').trim(), cfg.safety) || null, pack: target.pack?.digest || null, decision: d.id, artifact: currentArtifact(root, key)?.id || null };
+    target.deploys = [...(target.deploys || []), target.deploy];
     approvalLog(root, { key, verb: 'deployed', org, source });
     if (isProduction(getOrg(cfg, org)) && productionAccess(cfg) === 'disconnected') {
       // Production is not connected: nothing is compared and nothing is contacted. The hand-over is recorded; whether production works is the human's own check.
@@ -880,6 +930,18 @@ export const human = {
     }
     save(root, t, { event: 'deployed', org });
     return { deployed: org, next: `orgtomo handoff parity ${key}` };
+  },
+  /** A person says: I looked at it in this org and it works. Recorded apart from the hand-over; Orgtomo did not look. */
+  confirmDelivery(root, cfg, key, { org, note = '', source = 'terminal' } = {}) {
+    const t = forWrite(root, key);
+    if (!trustedHumanSource(source)) fail(`That the change works in an org is confirmed by a human. "${source}" is not a human's own channel, so nothing is recorded.`, 'HUMAN_ONLY');
+    const target = (t.handoff?.targets || []).find((x) => x.org === org) || fail(`Ticket ${key} has no target "${org}".`);
+    if (!target.deploy) fail(`No deploy to ${org} is on record for ${key}. Confirm the deploy first (/orgtomo:deployed ${org} ${key}).`);
+    if (!String(note).trim() || String(note).trim().length < 15) fail('Say what you looked at, in a sentence: which case, which screen, what you saw.');
+    const d = recordDecision(root, { ticket: key, verb: 'delivery-confirmed', stage: 'handoff', target: org, digest: target.deploy.pack || null, ticket_rev: t.rev, source, note: redactInside(note, cfg.safety) });
+    target.business_verified = { by: observedActor(), at: nowIso(), note: redactInside(String(note).trim(), cfg.safety), decision: d.id };
+    save(root, t, { event: 'delivery_confirmed', org });
+    return { ticket: key, org, confirmed_by: target.business_verified.by, note: 'Recorded as your own check. Orgtomo did not look at the org for this.' };
   },
   reroute(root, cfg, key, { route, note = '', source = 'terminal' } = {}) {
     const t = forWrite(root, key);

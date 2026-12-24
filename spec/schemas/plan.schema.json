@@ -295,6 +295,28 @@
     },
     "confirms_cause": {
       "type": "string"
+    },
+    "prerequisites": {
+      "type": "array",
+      "description": "Components that must already be in a target org and are not part of this change. The engine looks for them there after the human deploy.",
+      "items": {
+        "type": "object",
+        "required": [
+          "ref",
+          "why"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 3
+          },
+          "why": {
+            "type": "string",
+            "minLength": 10
+          }
+        }
+      }
     }
   }
 }

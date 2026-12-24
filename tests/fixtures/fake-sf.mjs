@@ -45,6 +45,16 @@ if (topic.startsWith('data query')) {
   if (hidden) out(null, 1, `No such column '${hidden}' on entity '${/FROM\s+(\w+)/i.exec(q)?.[1] || 'sObject'}'. If you are attempting to use a custom field, be sure to append the '__c' after the custom field name.`, 'INVALID_FIELD');
   if (/FROM Organization/i.test(q)) out({ totalSize: 1, records: [{ attributes: { type: 'Organization' }, Id: state.org_ids?.[alias] || '00D000000000001AAA', IsSandbox: !state.production.includes(alias), OrganizationType: 'Enterprise Edition', InstanceName: 'FAKE1' }] });
   const hit = Object.entries(state.queries || {}).find(([k]) => q.includes(k));
+  // The versions of a flow: state.flow_versions[alias][name] when a test sets them, else one version with the status the file in the org has.
+  const flowName = /FROM Flow WHERE Definition\.DeveloperName = '([^']+)'/.exec(q)?.[1];
+  if (flowName && !hit) {
+    if (state.flow_unreadable?.includes(alias)) out(null, 1, "sObject type 'Flow' is not supported.", 'INVALID_TYPE');
+    const file = path.join(orgDir, 'flows', `${flowName}.flow-meta.xml`);
+    const set = state.flow_versions?.[alias]?.[flowName];
+    const versions = set || (fs.existsSync(file) ? [{ VersionNumber: 1, Status: /<status>\s*([A-Za-z]+)\s*<\/status>/.exec(fs.readFileSync(file, 'utf8'))?.[1] || 'Active' }] : []);
+    const rows = versions.map((v) => ({ attributes: { type: 'Flow' }, Definition: { DeveloperName: flowName }, ...v })).sort((a, b) => b.VersionNumber - a.VersionNumber);
+    out({ totalSize: rows.length, records: rows });
+  }
   const records = hit ? hit[1] : [{ attributes: { type: 'Case' }, Id: '500000000000001AAA', Subject: 'Printer issue', SuppliedEmail: 'real.person@client.org', Status: 'New' }];
   out({ totalSize: records.length, records });
 }

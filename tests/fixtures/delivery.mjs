@@ -151,13 +151,14 @@ export function driver(ws, key, { type = 'bug', reportedAs = null } = {}) {
     // ---- the hand-over to a target org
     pack: () => buildPack(root, cfg(), key),
     /** A human deploys. really false: the human says so, and the org was not changed. */
-    deployed(org, { really = true } = {}) {
+    deployed(org, { really = true, reference = '' } = {}) {
       if (really) { const t = ticket(); copyDir(path.join(dir(), '07-deploy-pack', org, 'force-app/main/default'), ws.orgDirs[cfg().orgs.orgs[org].alias]); void t; }
-      return T.human.deployed(root, cfg(), key, { org, source: 'test' });
+      return T.human.deployed(root, cfg(), key, { org, source: 'terminal', reference });
     },
     parity(org) {
       const comps = JSON.parse(fs.readFileSync(path.join(dir(), '04-build.json'), 'utf8')).components;
-      const p = O.parity(root, cfg(), { key, org, components: comps, actor: 'lead' });
+      const plan = JSON.parse(fs.readFileSync(path.join(dir(), '03-plan.json'), 'utf8'));
+      const p = O.parity(root, cfg(), { key, org, components: comps, prerequisites: plan.prerequisites || [], actor: 'lead' });
       return { ...p, ...T.recordParity(root, cfg(), key, p) };
     },
     /** The retest in the target org. fail: the org holds the wrong value, the engine's check says FAIL, the report says so. */

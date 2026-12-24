@@ -164,7 +164,8 @@ function humanVerb(root, cfg, input, verb, argText, event) {
     case 'deployed': {
       const orgName = words.find((w, i) => i !== keyAt && cfg.orgs.orgs?.[w]);
       const k = key || soleAwaiting(root, ['deploy']) || needKey();
-      result = human.deployed(root, cfg, k, { org: orgName || loadTicket(root, k).await?.org, source });
+      // what follows the org and the ticket is the reference of the human's own deploy tool (a request number, a change set name)
+      result = human.deployed(root, cfg, k, { org: orgName || loadTicket(root, k).await?.org, source, reference: words.filter((w, i) => i !== keyAt && w !== orgName).join(' ') });
       break;
     }
     case 'feedback': {

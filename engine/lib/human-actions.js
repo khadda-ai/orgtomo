@@ -70,7 +70,18 @@ function settleFlakeAction(root, cfg, words, { source }) {
 settleFlakeAction.summary = 'Decide that one failing check was a false alarm because the same check passed on the same build. The failing check stays on record, marked as settled.';
 settleFlakeAction.usage = '<KEY> <CL-n> <why>';
 
+/** orgtomo human confirm-delivery <KEY> <org> <what you looked at> */
+function confirmDelivery(root, cfg, words, { source }) {
+  const key = keyOf(words);
+  const rest = words.filter((w) => w !== key);
+  const org = rest[0] || fail('Name the org: orgtomo human confirm-delivery <KEY> <org> <what you looked at>');
+  return human.confirmDelivery(root, cfg, key, { org, note: rest.slice(1).join(' '), source });
+}
+confirmDelivery.summary = 'Record that a person looked at the change in a target org (production included) and that it works there. Kept apart from the deploy itself and from what Orgtomo checked.';
+confirmDelivery.usage = '<KEY> <org> <what you looked at>';
+
 export const HUMAN_ACTIONS = {
+  'confirm-delivery': confirmDelivery,
   'accept-change': acceptChange,
   'settle-flake': settleFlakeAction,
   reroute,

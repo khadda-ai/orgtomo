@@ -23,7 +23,7 @@ import { loadCatalogue, effortsFor, resolveModel, refreshModels, modelOptions } 
 import { renderStagePage } from '../engine/lib/pages.js';
 import { renderMcp } from '../engine/lib/sync.js';
 import { doctor } from '../engine/lib/doctor.js';
-import { buildPack } from '../engine/lib/deploypack.js';
+import { driver } from './fixtures/delivery.mjs';
 
 const cli = (root, args, { env = {}, input } = {}) => spawnSync('node', [path.join(HERE, '..', 'engine', 'cli.js'), ...args], { encoding: 'utf8', cwd: root, input, env: { ...process.env, ORGTOMO_WORKSPACE: root, ...env } });
 const ticketJson = (extra = {}) => ({ title: 'Escalation reason wrong for medium cases', type: 'bug', description: 'Medium cases get Auto. The field is Escalation_Reason__c.', acceptance_criteria: [{ id: 'AC1', text: 'Only High gets Auto.' }], source: { tool: 'test', fetched_at: '2026-11-19T10:00:00Z' }, ...extra });
@@ -448,21 +448,32 @@ test('doctor --orgs proves a real retrieve, and says where plugins and telemetry
 
 test('after a human deploy: an inactive flow is reported, and the pack carries the after-deploy and data-change lists', () => {
   const ws = makeWorkspace();
-  const { root, cfg } = ws;
+  const { root } = ws;
   try {
-    ticketAt(ws, 'AFT-1', 'handoff');
+    // Since 0.4 a pack is made only from work that went through the stages, so this ticket is driven there for real.
     const flow = 'source/dev/force-app/main/default/flows/Case_AfterSave_Notify_Owner.flow-meta.xml';
-    const comps = [{ ref: 'Flow:Case_AfterSave_Notify_Owner', path: flow, change: 'modify' }];
-    fakeState(ws, { queries: { 'FROM Flow': [{ Definition: { DeveloperName: 'Case_AfterSave_Notify_Owner' }, VersionNumber: 4, Status: 'Draft' }] } });
-    const par = O.parity(root, cfg, { key: 'AFT-1', org: 'uat', components: comps });
-    assert.equal(par.ok, true, 'the content matches');
-    assert.match(par.warnings[0], /newest version in uat \(v4\) is Draft, not Active/);
-    writeOut(ws, 'AFT-1', '04-build', { key: 'AFT-1', components: comps, deviations: [], deploy: { org: 'dev', evidence: 'E001' }, unit_tests_added: [], claims: [] });
-    writeOut(ws, 'AFT-1', '03-plan', { manual_steps: [], rollback: 'Redeploy the backup.', data_changes: [{ org: 'uat', what: 'Clear the reason on Medium cases stamped by mistake', records: 'open Cases, Priority Medium, reason Auto' }] });
-    const t = T.loadTicket(root, 'AFT-1'); t.handoff = { index: 0, targets: [{ org: 'uat', tool: 'blue-canvas', retest: true, status: 'pending' }] }; T.persist(root, t);
-    const pack = buildPack(root, cfg, 'AFT-1');
+    const cls = 'source/dev/force-app/main/default/classes';
+    const d = driver(ws, 'AFT-1', { type: 'feature' });
+    d.open(); d.understand(); d.repro();
+    d.plan({ more: {
+      components: [{ ref: 'ApexClass:CaseService', change: 'modify', what: 'limit the rule to High priority', why: 'Needed for AC1' }, { ref: 'ApexClass:CaseServiceTest', change: 'modify', what: 'add a test', why: 'Needed for AC1' }, { ref: 'Flow:Case_AfterSave_Notify_Owner', change: 'modify', what: 'reword the description', why: 'Needed for AC1' }],
+      order: ['ApexClass:CaseService', 'ApexClass:CaseServiceTest', 'Flow:Case_AfterSave_Notify_Owner'],
+      data_changes: [{ org: 'uat', what: 'Clear the reason on Medium cases stamped by mistake', records: 'open Cases, Priority Medium, reason Auto' }],
+    } });
+    d.build({ refs: ['Flow:Case_AfterSave_Notify_Owner'], paths: [flow], more: { components: [{ ref: 'ApexClass:CaseService', path: `${cls}/CaseService.cls`, change: 'modify' }, { ref: 'ApexClass:CaseServiceTest', path: `${cls}/CaseServiceTest.cls`, change: 'modify' }, { ref: 'Flow:Case_AfterSave_Notify_Owner', path: flow, change: 'modify' }] },
+      edit: () => fs.writeFileSync(path.join(root, flow), fs.readFileSync(path.join(root, flow), 'utf8').replace('<description>', '<description>Reworded. ')) });
+    d.test(); d.review();
+    const pack = d.pack();
     assert.match(fs.readFileSync(path.join(root, pack.dir, 'AFTER-DEPLOY.md'), 'utf8'), /active on the version you just deployed.*`Case_AfterSave_Notify_Owner`/);
     const data = fs.readFileSync(path.join(root, pack.dir, 'DATA-CHANGES.md'), 'utf8');
     for (const part of ['Pre-check', 'Snapshot', 'Dry run', 'Commit', 'Read-back', 'Rollback']) assert.ok(data.includes(`- [ ] ${part}`), part);
+    // the human deploys; the flow arrives as version 4 and nobody activates it
+    d.deployed('uat');
+    fakeState(ws, { flow_versions: { 't-uat': { Case_AfterSave_Notify_Owner: [{ VersionNumber: 4, Status: 'Draft' }] } } });
+    const par = d.parity('uat');
+    assert.ok(par.rows.every((r) => r.status === 'same'), 'the content matches');
+    // 0.3 reported this as a warning and went on. Since 0.4 the ticket waits: the change does not run in the target.
+    assert.equal(par.hold, 'PARITY_HOLD');
+    assert.match(par.problems[0], /Flow Case_AfterSave_Notify_Owner: version 4 arrived in uat and is Draft\. No version is active/);
   } finally { cleanup(ws); }
 });

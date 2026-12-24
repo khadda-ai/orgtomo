@@ -127,7 +127,7 @@ A passing report also needs the kind of probe the change calls for (a saved reco
 
 `orgtomo repair status <KEY>` shows how many repairs the ticket used, the limit, every decision the engine took about a failure, and the lines of work.  
 `orgtomo handoff confirm-failure <KEY>` after a failed retest in a target org: the build org shows the same failure on the same build (a claim there says FAIL). One repair is used and the work goes back to the plan, or the ticket stops when none is left.  
-`orgtomo handoff target-only <KEY> --reason "<what is different>"`: the build org behaves correctly, so the failure is a difference between the orgs. The ticket waits for a human; no repair is used and no code is changed.  
+`orgtomo handoff target-only <KEY> --reason "<what is different>" [--kind parity_drift|missing_fixture|infra]`: the build org behaves correctly, so the failure is a difference between the orgs. The ticket waits for a human; no repair is used and no code is changed.  
 `orgtomo block <KEY> --reason "..." [--kind infra|missing_fixture|parity_drift|customer_decision|acceptance_change|confirmed_defect|needs_evidence]` says what kind of block it is (read from the reason when not given).
 
 ### Evidence
@@ -185,6 +185,29 @@ See [HOSTS.md](HOSTS.md).
 ### Handoff
 
 `orgtomo handoff pack <KEY>` builds the deploy pack for the next target. `orgtomo handoff parity <KEY>` compares the target with the build after the human confirmed the deploy.
+
+#### The pack (0.4)
+
+A pack is made only from work that still stands. `orgtomo handoff pack` stops with `PACK_BLOCKED` and says why when:
+
+- the plan or the review was changed after a human approved it;
+- a report the pack rests on is missing (plan, build, test, review), or the test report does not say pass;
+- a source file changed after the build was deployed to the build org and tested;
+- the test run on record belongs to another build or another version of the plan.
+
+It stops with `SCOPE_CHANGED` when the build no longer matches what was approved.
+
+Next to the instructions and checklists, the pack holds `manifest.json` and `MANIFEST.md`: every component with its full name, namespace and the SHA-256 of each file; the source commit of the workspace (and what is not committed); the approved plan and review; the build and the test run it rests on; deletions, flows and their activation, access for new components and prerequisites as things a person looks at; the tests to run; the rollback; and one content digest over the deployable files. The same build gives the same digest.
+
+Orgtomo deploys nothing to a target org. There is no command for it.
+
+#### The human deploy (0.4)
+
+`/orgtomo:deployed <org> <KEY>` (or `orgtomo human deployed <KEY> <org> [--ref "<your tool's reference>"]`) records who confirmed the deploy, when, the reference of their own tool, the digest of the pack and the build it carries. It is refused (`HUMAN_ONLY`) from anything that is not a human's own channel, with `PACK_CHANGED` when the pack is not the one that was made, and with `STALE_APPROVAL` when the work the pack carries no longer stands.
+
+`orgtomo handoff parity <KEY>` then reads the target: the files of every component, which version of each flow is the **active** one, and the prerequisites the plan names (`prerequisites` in the plan contract). When the files match and the org is still not ready (another flow version is active, no version is active, the versions cannot be read, a prerequisite is missing) the result is `PARITY_HOLD`: the ticket waits for the person who deployed, nothing is rebuilt and no repair is used. After the correction the human confirms again.
+
+`orgtomo handoff status <KEY>` shows, per target, three things kept apart: the human's deploy record, what Orgtomo itself checked there, and whether a person confirmed that it works (`orgtomo human confirm-delivery <KEY> <org> <what you looked at>`). For a production org that is not connected the second one is always "nothing".
 
 ### Learning, people, meetings
 

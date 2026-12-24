@@ -36,6 +36,13 @@ export function observedActor() {
 /** The digest of a file as it is now, or null when it is not there. */
 export const fileDigest = (file) => (exists(file) ? sha256(fs.readFileSync(file)).slice(0, 24) : null);
 
+/**
+ * Where a human action may come from: the human's own terminal, the local UI, or a command the human typed into the
+ * host (the host reports that as a prompt event). A sentence in a chat, a message from a connector, a webhook or an
+ * agent is none of these.
+ */
+export const trustedHumanSource = (source) => /^(terminal|ui|[a-z][a-z0-9-]*:UserPrompt(Submit|Expansion))$/.test(String(source || ''));
+
 /** May this person approve this stage? Without a list everyone at this machine may. */
 export function mayApprove(cfg, stage, actor = observedActor()) {
   const a = cfg.pipeline?.approvers;
