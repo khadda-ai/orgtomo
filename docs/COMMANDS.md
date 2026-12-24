@@ -58,6 +58,7 @@ Actions that only a person may take and that have no slash command of their own.
 | Action | Purpose |
 |---|---|
 | `orgtomo human changed <org> [<Type:Name> ...] [what was done]` | Say that something was changed in an org by hand (a deploy, an activated flow version). The named components are marked as possibly out of date at once; with no component named, the whole org is. The next `snapshot refresh` reads them again |
+| `orgtomo human checked <org> <Type:Name> ... [what was found]` | Say that something no snapshot can read (a persona, a component of a type the snapshot does not cover) was looked at and is in order. Its mark is closed. A component the snapshot reads keeps its mark: for it only `snapshot refresh` counts. |
 
 ## Engine commands (agents)
 

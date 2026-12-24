@@ -11,7 +11,7 @@
 //   fn.usage     the arguments, as text
 
 import { org as getOrg } from './config.js';
-import { recordChange } from './snapshot-inbox.js';
+import { recordChange, settleChange } from './snapshot-inbox.js';
 import { fail } from './util.js';
 
 /**
@@ -29,6 +29,20 @@ function changed(root, cfg, words, { source }) {
 changed.summary = 'Say that something was changed in an org by hand. The named components are marked as possibly out of date until the org is read again.';
 changed.usage = '<org> [<Type:Name> ...] [what was done]';
 
+/**
+ * A person says: I looked at this, it is in order now. That closes a mark on something no snapshot can read
+ * (a persona, for example). A mark on a component the snapshot reads is not closed this way.
+ */
+function checked(root, cfg, words, { source }) {
+  const orgName = words.find((w) => cfg.orgs.orgs?.[w]) || fail('Name the org: checked <org> <Type:Name> ... [what was found]', 'BAD_EVENT');
+  const refs = words.filter((w) => /^[A-Za-z]+:.+/.test(w));
+  const note = words.filter((w) => w !== orgName && !refs.includes(w)).join(' ');
+  return settleChange(root, cfg, getOrg(cfg, orgName).name, { refs, by: source || 'a person', note });
+}
+checked.summary = 'Say that something no snapshot can read (a persona, for example) was looked at and is in order. Its mark is closed. A component the snapshot reads keeps its mark until the org is read again.';
+checked.usage = '<org> <Type:Name> ... [what was found]';
+
 export const HUMAN_ACTIONS = {
   changed,
+  checked,
 };

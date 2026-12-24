@@ -42,14 +42,21 @@ import { witnessSettings, collectWitness } from './graph/witness.js';
 import { loadSqlite } from './sqlite.js';
 import { S, activeLabel, revokeLabel } from './graph/semantics.js';
 import { snapDb, snapshotsAvailable, headRow, getSnapshot, listSnapshotRows, snapRow, snapshotDir, snapshotDirRel, mirrorDir, mirrorSource, openDirtyMarks } from './snapshot-store.js';
-import { recordChange, recordObservation, observeTestRun, timeline, listChanges, dirtyNow, observationsOf, CHANGE_KINDS } from './snapshot-inbox.js';
+import { recordChange, settleChange, recordObservation, observeTestRun, timeline, listChanges, dirtyNow, observationsOf, CHANGE_KINDS } from './snapshot-inbox.js';
 import { exists, readText, readJson, writeJson, sha256, nowIso, now, fail, OrgtomoError, uniq, SOURCE_IGNORE, listFiles } from './util.js';
 
-export { recordChange, recordObservation, observeTestRun, timeline, listChanges, dirtyNow, observationsOf, CHANGE_KINDS };
+export { recordChange, settleChange, recordObservation, observeTestRun, timeline, listChanges, dirtyNow, observationsOf, CHANGE_KINDS };
 
-/** Types that are listed although they are retrieved with their object: their org ids show a rename. */
-const LISTED_WITH_OBJECT = ['CustomField', 'ValidationRule'];
-const CHILD_OF = { CustomField: 'CustomObject', ValidationRule: 'CustomObject', ListView: 'CustomObject', RecordType: 'CustomObject', CompactLayout: 'CustomObject', WebLink: 'CustomObject', FieldSet: 'CustomObject', BusinessProcess: 'CustomObject', CustomLabel: 'CustomLabels' };
+/**
+ * The parts of an object. They are retrieved with their object, and the org lists each kind on its own. Only that
+ * list can say that a part is gone, or that it was renamed (the same org id under another name).
+ */
+const OBJECT_PARTS = ['CustomField', 'ValidationRule', 'RecordType', 'ListView', 'CompactLayout', 'WebLink', 'FieldSet', 'BusinessProcess'];
+const CHILD_OF = { ...Object.fromEntries(OBJECT_PARTS.map((t) => [t, 'CustomObject'])), CustomLabel: 'CustomLabels' };
+/** One file that holds many things. The list does not say when one of them changed, so the file is read every time. */
+const ALWAYS_READ = ['CustomLabels'];
+/** An object is in the scope when it is a custom one, or a standard one the configuration names. */
+const objectInScope = (set, o) => /__/.test(o) || set.standard_objects.includes(o);
 const UNFILED = ['Report', 'EmailTemplate'];
 const id15 = (id) => String(id || '').slice(0, 15);
 const CHUNK = 60;
@@ -59,9 +66,12 @@ const fault = (name) => (process.env.ORGTOMO_FAULT || '').split(',').includes(na
 export function snapshotSettings(cfg) {
   const b = cfg.pipeline?.brain || {};
   const sn = b.snapshots || {};
+  const types = uniq((b.types || []).map(String));
+  // a standard object named on its own under brain.types (CustomObject:Account) is in scope like one under brain.standard_objects
+  const namedObjects = types.filter((t) => /^CustomObject:[A-Za-z0-9]+$/.test(t)).map((t) => t.slice('CustomObject:'.length));
   return {
-    types: uniq((b.types || []).map(String)),
-    standard_objects: b.standard_objects || [],
+    types,
+    standard_objects: uniq([...(b.standard_objects || []).map(String), ...namedObjects]),
     exclude_folders: b.exclude_folders || [],
     keep: Math.max(2, Number(sn.keep ?? 3)),
     race_retries: Math.max(0, Math.min(Number(sn.race_retries ?? 2), 5)),
@@ -159,11 +169,10 @@ const decodeName = (n) => { try { return /%[0-9A-Fa-f]{2}/.test(n) ? decodeURICo
  * names it (brain.standard_objects); the same holds for its fields and rules. What sits in an excluded folder is out.
  */
 function inScope(set, outside, type, items) {
-  const objectIn = (o) => /__/.test(o) || set.standard_objects.includes(o);
   return items.filter((it) => {
     if (outside(`${type}:${it.name}`)) return false;
-    if (type === 'CustomObject') return objectIn(it.name);
-    if (LISTED_WITH_OBJECT.includes(type)) return objectIn(it.name.split('.')[0]);
+    if (type === 'CustomObject') return objectInScope(set, it.name);
+    if (OBJECT_PARTS.includes(type)) return objectInScope(set, it.name.split('.')[0]);
     return true;
   });
 }
@@ -316,7 +325,7 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
   const identityStart = set.discovery ? readFlowIdentity(root, cfg, o) : { ok: false, reason: 'asking the org for flow versions is switched off (brain.flow_versions)', off: true };
   const scopeTypes = uniq(set.types.map((t) => t.split(':')[0]));
   const named = set.types.filter((t) => t.includes(':'));
-  const listTypes = uniq([...scopeTypes, ...(scopeTypes.includes('CustomObject') || set.standard_objects.length ? LISTED_WITH_OBJECT : [])]);
+  const listTypes = uniq([...scopeTypes, ...(scopeTypes.includes('CustomObject') ? OBJECT_PARTS : [])]);
   const listing = new Map();
   let quota = false;
   for (const type of listTypes) {
@@ -326,7 +335,9 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
     l.items = inScope(set, outside, type, l.items);
     listing.set(type, l);
   }
-  const namespaces = uniq([described.ok ? String(described.result?.organizationNamespace || '') : '', ...[...listing.values()].flatMap((l) => l.items.map((i) => i.namespace || ''))].filter(Boolean)).sort();
+  const listedNs = uniq([described.ok ? String(described.result?.organizationNamespace || '') : '', ...[...listing.values()].flatMap((l) => l.items.map((i) => i.namespace || ''))].filter(Boolean)).sort();
+  // every list the configuration asks for came back whole (a folder the configuration leaves out does not count against that)
+  const listsWhole = described.ok && [...listing.values()].every((l) => l.status === 'complete' || (l.status === 'partial' && (l.gaps || []).every((g) => g.kind === 'out_of_scope')));
 
   // ---- how much has to be read again
   // A snapshot of another org (the name was pointed at a new org and a human confirmed it) is history, not a base:
@@ -334,6 +345,10 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
   const sameOrg = Boolean(head) && id15(head.org_id) === id15(binding.org_id);
   const before = sameOrg ? componentsOf(root, head.id) : new Map();
   const prevNs = sameOrg ? head.namespaces || [] : [];
+  // A namespace that is missing from the lists is only gone when every list came back whole. When a list was
+  // refused, the namespace may sit in that list: it is carried over, and nothing is read again because of it.
+  const namespaces = listsWhole ? listedNs : uniq([...listedNs, ...prevNs]).sort();
+  const scopeDigest = sha256(JSON.stringify({ types: [...set.types].sort(), standard_objects: [...set.standard_objects].sort(), exclude_folders: [...set.exclude_folders].map(String).sort() }));
   let mode = 'incremental';
   let modeReason = null;
   let modeSemantic;
@@ -343,17 +358,27 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
   else if (head.parser_rev !== PARSER_REV) { mode = 'full'; modeReason = 'the readers changed since the last snapshot'; }
   else if ((head.api_version || null) !== (api || null)) { mode = 'full'; modeReason = `the API version changed from ${head.api_version} to ${api}`; }
   else if (JSON.stringify(prevNs) !== JSON.stringify(namespaces)) { mode = 'full'; modeSemantic = S.REINVENTORY; modeReason = `the namespaces of the org changed from [${prevNs.join(', ') || 'none'}] to [${namespaces.join(', ') || 'none'}]: differences are not trusted one by one`; }
+  // another list of types, objects or folders: files of the snapshot before must not stand in for what is no longer asked for
+  else if ((head.checkpoint?.scope || null) !== scopeDigest) { mode = 'full'; modeReason = 'what the snapshot covers changed (brain.types, brain.standard_objects or brain.exclude_folders)'; }
   else if (!exists(mirrorSource(root, orgName, head.id))) { mode = 'full'; modeReason = 'the files of the last snapshot are gone'; }
   const dirty = new Set(openDirtyMarks(root, orgName).filter((m) => m.track === 'live').map((m) => m.ref));
 
   // ---- B: fetch. A type that fails does not lose the others.
-  const fetchNotes = new Map(); // type -> { status, reason }
+  const fetchNotes = new Map(); // type -> { status, reason }: a retrieve of components of this type failed
+  const failedRefs = new Map(); // ref -> { status, reason }: a member that is named in the configuration did not come
   const listedRefs = new Map(); // ref -> listed item
   for (const [type, l] of listing) for (const it of l.items) listedRefs.set(`${type}:${it.name}`, { ...it, type });
+  /** Did the org's list hold this component when it was last seen? Only then can a list say that it is gone. */
+  const wasListed = (p) => (p.detail?.listed !== undefined ? Boolean(p.detail.listed) : Boolean(p.org_component_id || p.modified_at));
+  /** Is this component (still) something the configuration asks for? */
+  const inScopeNow = (ref) => { const { type, name } = parseRef(ref); const top = CHILD_OF[type] || type; return scopeTypes.includes(top) && (top !== 'CustomObject' || objectInScope(set, name.split('.')[0])); };
+  /** What has to be asked for to read a component again: the component itself, or the object it is a part of. */
+  const memberOf = (ref) => { const { type, name } = parseRef(ref); return CHILD_OF[type] === 'CustomObject' ? `CustomObject:${name.split('.')[0]}` : CHILD_OF[type] ? null : ref; };
   const planned = {};
   const refetch = new Set();
   const changedListed = (ref, it) => { const p = before.get(ref); return !p || p.state !== 'present' || !it.modified || /^1970/.test(it.modified) || p.modified_at !== it.modified || (p.org_component_id || null) !== (it.id || null) || dirty.has(ref) || dirty.has('*'); };
   if (mode === 'incremental') fs.cpSync(mirrorSource(root, orgName, head.id), source, { recursive: true });
+  const standardRefs = set.standard_objects.map((x) => `CustomObject:${x}`);
   for (const type of scopeTypes) {
     const l = listing.get(type);
     if (!l || ['denied', 'failed', 'not_supported'].includes(l.status)) { if (mode === 'incremental') removeType(root, source, type); continue; }
@@ -362,14 +387,25 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
     planned[type] = all.length;
     let members;
     if (mode === 'full') members = inFolders ? all : [type];
+    else if (ALWAYS_READ.includes(type)) members = all;
     else {
       members = all.filter((ref) => changedListed(ref, listedRefs.get(ref)));
-      // an object is read again when one of its fields or rules changed, appeared or went away
-      if (type === 'CustomObject') for (const child of LISTED_WITH_OBJECT) for (const it of listing.get(child)?.items || []) { const ref = `${child}:${it.name}`; if (changedListed(ref, { ...it })) members.push(`CustomObject:${it.name.split('.')[0]}`); }
-      if (type === 'CustomObject') for (const [ref, p] of before) if (LISTED_WITH_OBJECT.includes(p.type) && p.state === 'present' && listing.get(p.type)?.status === 'complete' && !listedRefs.has(ref)) members.push(`CustomObject:${p.full_name.split('.')[0]}`);
+      if (type === 'CustomObject') {
+        // Which object changed is told by the lists of its parts. When one of those lists is missing, nobody can
+        // say which object changed, so every object is read again: an old file must not stand in for a new one.
+        if (OBJECT_PARTS.some((child) => listing.get(child)?.status !== 'complete')) members = all;
+        else {
+          // an object is read again when one of its parts changed, appeared or went away
+          for (const child of OBJECT_PARTS) for (const it of listing.get(child).items) { if (changedListed(`${child}:${it.name}`, it)) members.push(`CustomObject:${it.name.split('.')[0]}`); }
+          for (const [ref, p] of before) if (OBJECT_PARTS.includes(p.type) && p.state === 'present' && wasListed(p) && !listedRefs.has(ref)) members.push(`CustomObject:${p.full_name.split('.')[0]}`);
+        }
+      }
+      // a mark names a component: it is read again whatever the list says about its date
+      for (const ref of dirty) { const m = ref === '*' ? null : memberOf(ref); if (m && parseRef(m).type === type && listedRefs.has(m)) members.push(m); }
       members = uniq(members);
     }
-    if (type === 'CustomObject') members = uniq([...members, ...(mode === 'full' ? set.standard_objects.map((x) => `CustomObject:${x}`) : set.standard_objects.map((x) => `CustomObject:${x}`).filter((ref) => dirty.has(ref) || dirty.has('*') || !before.has(ref)))]);
+    // the list has no date for a standard object that can be trusted: a standard object is read every time
+    if (type === 'CustomObject') members = uniq([...members, ...standardRefs]);
     for (const m of members) refetch.add(m);
     for (let i = 0; i < members.length; i += CHUNK) {
       const part = members.slice(i, i + CHUNK);
@@ -378,10 +414,18 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
       if (!r.ok) { quota = quota || r.kind === 'quota'; fetchNotes.set(type, { status: r.kind === 'denied' ? 'denied' : 'failed', reason: `Retrieve of ${part.length > 3 ? `${part.slice(0, 3).join(', ')} and ${part.length - 3} more` : part.join(', ')} failed: ${r.message}` }); }
     }
   }
-  if (named.length) { const r = retrieveInto(root, cfg, o, mirror, named, api); if (!r.ok) fetchNotes.set('(named)', { status: 'failed', reason: r.message }); }
-  // what a complete listing no longer holds is removed from the mirror; what an incomplete listing does not show is not kept either,
-  // because an older generation must never fill a hole of a newer one
-  if (mode === 'incremental') for (const [ref, p] of before) { const t = parseRef(ref).type; const l = listing.get(t); if (l && p.state === 'present' && !listedRefs.has(ref) && !CHILD_OF[t]) removeComponent(source, p, ref); }
+  // members the configuration names one by one. What was there before is taken out first: when the org does not
+  // hand a named member out, the older file must not be taken for the answer.
+  const stillToGet = named.filter((m) => !refetch.has(m) && !(mode === 'full' && refetch.has(parseRef(m).type) && !standardRefs.includes(m)));
+  if (stillToGet.length) {
+    if (mode === 'incremental') for (const m of stillToGet) removeComponent(source, before.get(m), m);
+    for (const m of stillToGet) refetch.add(m);
+    const r = retrieveInto(root, cfg, o, mirror, stillToGet, api);
+    if (!r.ok) { quota = quota || r.kind === 'quota'; for (const m of stillToGet) failedRefs.set(m, { status: r.kind === 'denied' ? 'denied' : 'failed', reason: `Retrieve of ${m} failed: ${r.message}` }); }
+  }
+  // What a list held before and no longer holds is taken out of the mirror: either the org no longer has it, or the
+  // list is not complete, and then an older generation must not fill the hole of a newer one.
+  if (mode === 'incremental') for (const [ref, p] of before) { const t = parseRef(ref).type; if (listing.get(t) && p.state === 'present' && wasListed(p) && !listedRefs.has(ref) && !CHILD_OF[t] && !refetch.has(ref)) removeComponent(source, p, ref); }
 
   // ---- C + D: read the mirror, attribute flow bodies, build the graph
   const comps = parseSource(root, cfg, source);
@@ -430,38 +474,67 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
     const leaf = c.name.split('.').pop();
     const ns = it?.namespace || /^([A-Za-z][A-Za-z0-9]{0,14})__[A-Za-z]/.exec(leaf.replace(/__(c|mdt|e|b|x)$/i, ''))?.[1] || '';
     const fv = c.type === 'Flow' ? flows.get(c.name)?.identity : null;
-    compRows.push({ ref, type: c.type, namespace: ns, full_name: c.name, org_component_id: it?.id || null, version_id: fv?.active_version_id || null, digest: c.sha256, active: c.type === 'Flow' ? (fv ? (fv.active_version_id ? 'active' : 'inactive') : 'unknown') : null, state: 'present', modified_at: it?.modified || null, detail: { files: c.files } });
+    compRows.push({ ref, type: c.type, namespace: ns, full_name: c.name, org_component_id: it?.id || null, version_id: fv?.active_version_id || null, digest: c.sha256, active: c.type === 'Flow' ? (fv ? (fv.active_version_id ? 'active' : 'inactive') : 'unknown') : null, state: 'present', modified_at: it?.modified || null, detail: { files: c.files, listed: Boolean(it) } });
   }
-  const typeStatus = (type) => { const l = listing.get(type) || listing.get(CHILD_OF[type]); const f = fetchNotes.get(type) || fetchNotes.get(CHILD_OF[type]); return { listed: l, fetch: f, ok: Boolean(l) && l.status === 'complete' && !f }; };
-  const changes = { added: [], changed: [], deleted: [], renamed: [], restricted: [], unknown: [], relinked: [], flows: [] };
+  /**
+   * What the org's answers allow to be said about one component that was not handed out.
+   * "ok" means: the list that covers it came back whole and no retrieve failed. Only then is "not in the list" a fact.
+   * A type that has no list of its own (it came with another type) is never ok.
+   */
+  const judge = (ref, type) => {
+    const l = listing.get(type);
+    const f = failedRefs.get(ref) || failedRefs.get(memberOf(ref) || '') || fetchNotes.get(type) || fetchNotes.get(CHILD_OF[type]);
+    // a list that is whole covers its type; a list in folders covers every folder that was read
+    const covered = Boolean(l) && (l.status === 'complete' || (l.status === 'partial' && Boolean(FOLDER_TYPES[type]) && !(l.gaps || []).some((g) => g.folder === folderOfRef(ref))));
+    return { listed: l, fetch: f, ok: covered && !f };
+  };
+  const changes = { added: [], changed: [], deleted: [], renamed: [], restricted: [], unknown: [], relinked: [], flows: [], out_of_scope: [] };
   const byOrgId = new Map([...listedRefs].filter(([, it]) => it.id).map(([ref, it]) => [`${it.type}|${id15(it.id)}`, ref]));
   for (const [ref, p] of before) {
     if (present.has(ref) || outside(ref)) continue;
-    const st = typeStatus(p.type);
+    // the configuration no longer asks for it. That is not a deletion, and nothing is kept about it.
+    if (!inScopeNow(ref)) { if (p.state === 'present') changes.out_of_scope.push(ref); continue; }
     const stillListed = listedRefs.has(ref);
-    if (p.state === 'deleted') { compRows.push({ ...p, detail: p.detail }); continue; } // a tombstone stays a tombstone
-    if (st.ok && !stillListed) {
-      // a complete listing no longer holds it. Same org id under another name: it was renamed, not deleted.
+    if (p.state === 'deleted' && !stillListed) { compRows.push({ ...p, detail: p.detail }); continue; } // a tombstone stays a tombstone
+    const st = judge(ref, p.type);
+    const lastSeen = p.state === 'present' ? head.id : p.detail?.last_seen || null;
+    if (st.ok && !stillListed && wasListed(p)) {
+      // the list held it and a complete list no longer does. Same org id under another name: it was renamed, not deleted.
       const now2 = p.org_component_id ? byOrgId.get(`${p.type}|${id15(p.org_component_id)}`) : null;
       if (now2 && now2 !== ref) changes.renamed.push({ from: ref, to: now2, semantic: S.REINDEX_BOTH });
       else changes.deleted.push({ ref, semantic: S.TOMBSTONE });
-      compRows.push({ ref, type: p.type, namespace: p.namespace, full_name: p.full_name, org_component_id: p.org_component_id, version_id: null, digest: null, active: null, state: 'deleted', modified_at: p.modified_at, detail: { last_seen: p.state === 'present' ? head.id : p.detail?.last_seen || null, renamed_to: now2 && now2 !== ref ? now2 : undefined } });
+      compRows.push({ ref, type: p.type, namespace: p.namespace, full_name: p.full_name, org_component_id: p.org_component_id, version_id: null, digest: null, active: null, state: 'deleted', modified_at: p.modified_at, detail: { last_seen: lastSeen, listed: true, renamed_to: now2 && now2 !== ref ? now2 : undefined } });
       continue;
     }
-    // not handed out, and no complete listing says it is gone: it is not deleted
-    const why = st.fetch?.reason || st.listed?.reason || (st.listed?.gaps || []).find((g) => g.folder === folderOfRef(ref))?.reason || (stillListed ? 'the org lists it and did not hand it out' : 'the listing of its type was not complete');
-    const denied = st.fetch?.status === 'denied' || st.listed?.status === 'denied' || (st.listed?.gaps || []).some((g) => g.folder === folderOfRef(ref) && g.kind === 'denied');
+    // not handed out, and no list that held it says it is gone: it is not deleted
+    const why = st.fetch?.reason
+      || (st.ok && !stillListed ? `The org's list of ${p.type} never held this component, so the list cannot say that it is gone. It was not in what the org handed out this time.` : null)
+      || (stillListed ? null : st.listed?.reason) || (st.listed?.gaps || []).find((g) => g.folder === folderOfRef(ref))?.reason
+      || (stillListed ? 'the org lists it and did not hand it out' : st.listed ? 'the listing of its type was not complete' : `the org was not asked for a list of ${p.type}, so nothing says whether it is gone`);
+    const denied = st.fetch?.status === 'denied' || (!stillListed && st.listed?.status === 'denied') || (st.listed?.gaps || []).some((g) => g.folder === folderOfRef(ref) && g.kind === 'denied');
     (denied ? changes.restricted : changes.unknown).push({ ref, semantic: denied ? S.RESTRICTED_NOT_DELETED : S.UNKNOWN, reason: why });
     restricted.push({ ref, reason: why });
-    compRows.push({ ref, type: p.type, namespace: p.namespace, full_name: p.full_name, org_component_id: p.org_component_id, version_id: null, digest: null, active: null, state: denied ? 'restricted' : 'unknown', modified_at: p.modified_at, detail: { reason: why, last_seen: p.state === 'present' ? head.id : p.detail?.last_seen || null } });
+    compRows.push({ ref, type: p.type, namespace: p.namespace, full_name: p.full_name, org_component_id: p.org_component_id, version_id: null, digest: null, active: null, state: denied ? 'restricted' : 'unknown', modified_at: p.modified_at, detail: { reason: why, last_seen: lastSeen, listed: stillListed || wasListed(p) } });
   }
   // listed now, and not handed out: restricted too (a first snapshot has no "before" to compare with)
+  const rowOf = new Set(compRows.map((r) => r.ref));
   for (const [ref, it] of listedRefs) {
-    if (present.has(ref) || before.has(ref) || CHILD_OF[it.type] || outside(ref)) continue;
-    const st = typeStatus(it.type);
+    if (present.has(ref) || rowOf.has(ref) || outside(ref)) continue;
+    const st = judge(ref, it.type);
     const why = st.fetch?.reason || 'the org lists it and the retrieve did not return it';
     restricted.push({ ref, reason: why });
-    compRows.push({ ref, type: it.type, namespace: it.namespace, full_name: it.name, org_component_id: it.id, version_id: null, digest: null, active: null, state: st.fetch?.status === 'denied' ? 'restricted' : 'unknown', modified_at: it.modified, detail: { reason: why } });
+    compRows.push({ ref, type: it.type, namespace: it.namespace, full_name: it.name, org_component_id: it.id, version_id: null, digest: null, active: null, state: st.fetch?.status === 'denied' ? 'restricted' : 'unknown', modified_at: it.modified, detail: { reason: why, listed: true } });
+    rowOf.add(ref);
+  }
+  // named in the configuration, in no list, and not handed out
+  for (const m of named) {
+    if (present.has(m) || rowOf.has(m) || outside(m)) continue;
+    const { type, name } = parseRef(m);
+    const f = failedRefs.get(m) || fetchNotes.get(type);
+    const why = f?.reason || 'it is named in brain.types and the org did not hand it out';
+    restricted.push({ ref: m, reason: why });
+    compRows.push({ ref: m, type, namespace: '', full_name: name, org_component_id: null, version_id: null, digest: null, active: null, state: f?.status === 'denied' ? 'restricted' : 'unknown', modified_at: null, detail: { reason: why, listed: false } });
+    rowOf.add(m);
   }
   for (const [ref, c] of present) { const p = before.get(ref); if (!p || p.state !== 'present') changes.added.push(ref); else if (p.digest !== c.sha256) changes.changed.push(ref); }
   const beforeFlows = sameOrg ? new Map(snapDb(root).all('SELECT * FROM flow_versions WHERE snapshot_id = ?', head.id).map((r) => [r.api_name, r])) : new Map();
@@ -471,21 +544,28 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
   }
 
   const invRows = [];
-  const allTypes = uniq([...listTypes, ...Object.keys(retrievedBy)]).sort();
+  const allTypes = uniq([...listTypes, ...Object.keys(retrievedBy), ...compRows.map((r) => r.type)]).sort();
   for (const type of allTypes) {
     const l = listing.get(type);
     const f = fetchNotes.get(type) || fetchNotes.get(CHILD_OF[type]);
-    const st = !l ? (listing.get(CHILD_OF[type])?.status === 'complete' && !f ? 'complete' : listing.get(CHILD_OF[type])?.status || 'complete') : f && l.status === 'complete' ? f.status : l.status;
+    const notCome = [...failedRefs].filter(([ref]) => parseRef(ref).type === type);
+    const lost = compRows.filter((r) => r.type === type && (r.state === 'restricted' || r.state === 'unknown'));
+    // a type the org was not asked to list came with another type: nothing says whether some of it is missing
+    // a retrieve that failed for some of the type, while others of it are in the mirror, leaves the type in part
+    let st = !l ? 'partial' : f && l.status === 'complete' ? ((retrievedBy[type] || 0) > 0 ? 'partial' : f.status) : l.status;
+    if (st === 'complete' && (notCome.length || lost.length)) st = 'partial';
     const ns = {};
     for (const it of l?.items || []) ns[it.namespace || '(none)'] = (ns[it.namespace || '(none)'] || 0) + 1;
-    const lost = compRows.filter((r) => r.type === type && (r.state === 'restricted' || r.state === 'unknown'));
     invRows.push({
       type, status: st, planned: planned[type] ?? (l ? l.items.length : null), visible: l && !['denied', 'failed', 'not_supported'].includes(l.status) ? l.items.length : null,
       retrieved: retrievedBy[type] || 0, parsed: 0,
       denied: lost.filter((r) => r.state === 'restricted').length + (l?.gaps || []).filter((g) => g.kind === 'denied').length + (st === 'denied' && !lost.length ? 1 : 0),
       failed: (l?.gaps || []).filter((g) => g.kind === 'failed').length + (st === 'failed' ? 1 : 0),
       not_supported: st === 'not_supported' ? 1 : 0, unknown: lost.filter((r) => r.state === 'unknown').length,
-      namespaces: ns, api_version: api, reason: f?.reason || l?.reason || null, gaps: l?.gaps || [], pagination: { calls: l?.calls || 0, complete: l ? l.status === 'complete' : null, folders: l?.folders?.length },
+      namespaces: ns, api_version: api,
+      reason: f?.reason || l?.reason || notCome[0]?.[1].reason || (!l ? `The org was not asked for a list of ${type}: its components came with another type. Whether some are missing is not known.` : lost.length ? `${lost.length} component(s) of this type were not handed out.` : null),
+      gaps: [...(l?.gaps || []), ...notCome.map(([ref, x]) => ({ member: ref, kind: x.status, reason: x.reason, semantic: x.status === 'denied' ? S.RESTRICTED : S.UNKNOWN }))],
+      pagination: { calls: l?.calls || 0, complete: l ? l.status === 'complete' : null, folders: l?.folders?.length },
     });
   }
   if (identityStart.ok && identityStart.partial) { const r = invRows.find((x) => x.type === 'Flow'); if (r) { r.status = r.status === 'complete' ? 'partial' : r.status; r.gaps = [...r.gaps, { kind: 'truncated', reason: 'The answer about flow versions was cut short by the org. Some flows have no version identity in this snapshot.', semantic: S.PARTIAL }]; r.reason = r.reason || 'The answer about flow versions was cut short.'; } }
@@ -517,12 +597,30 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
     for (const r of flowRows) s.run('INSERT INTO flow_versions (snapshot_id, api_name, namespace, active_version_id, active_version_number, active_status, active_modified_at, active_body, active_digest, latest_version_id, latest_version_number, latest_status, latest_modified_at, latest_body, latest_digest, checked_at, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       id, r.api_name, r.namespace, r.active_version_id, r.active_version_number, r.active_status, r.active_modified_at, r.active_body, r.active_digest, r.latest_version_id, r.latest_version_number, r.latest_status, r.latest_modified_at, r.latest_body, r.latest_digest, endedAt, r.note);
   });
+  // ---- which marks this read answers. A component was read again when it was asked for in this run; a component the
+  // snapshot does not cover, or one the org did not hand out, is answered by nothing here.
+  const stateOf = new Map(compRows.map((r) => [r.ref, r.state]));
+  const readAgain = (ref) => { const { type, name } = parseRef(ref); return mode === 'full' || refetch.has(ref) || ALWAYS_READ.includes(type) || (CHILD_OF[type] === 'CustomObject' && refetch.has(`CustomObject:${name.split('.')[0]}`)); };
+  const answers = (ref) => {
+    if (!/^[A-Za-z]+:.+/.test(String(ref)) || outside(ref) || !inScopeNow(ref)) return false;
+    const { type, name } = parseRef(ref);
+    const state = stateOf.get(ref);
+    // a flow is only answered when the org also said which of its versions is active
+    if (state === 'present') return readAgain(ref) && (type !== 'Flow' || Boolean(identityStart.off) || (identityStart.ok && identityStart.flows.has(name)));
+    if (state === 'deleted') return true;
+    if (state) return false;
+    // never seen and not in a list that came back whole: the org does not have it
+    return judge(ref, type).ok && !listedRefs.has(ref);
+  };
+  // everything the configuration asks for was read: a type is whole, or the only thing left out is what the configuration leaves out
+  const allRead = invRows.every((r) => r.status === 'complete' || (r.status === 'partial' && r.gaps.length > 0 && r.gaps.every((g) => ['out_of_scope', 'not_scanned'].includes(g.kind)) && !r.denied && !r.failed && !r.unknown));
   const checkpoint = {
+    scope: scopeDigest,
     flows: identityStart.ok ? Object.fromEntries([...identityStart.flows].map(([k, v]) => [k, [v.active_version_id, v.latest_version_id]])) : null,
     listing: Object.fromEntries([...listing].map(([t, l]) => [t, { status: l.status, count: l.items.length, digest: sha256(JSON.stringify(l.items.map((i) => [i.name, i.id, i.modified]).sort())) }])),
     namespaces, api_version: api, parser_rev: PARSER_REV, started_at: startedAt, ended_at: endedAt,
   };
-  return { snapshot: snapRow(s.get('SELECT * FROM snapshots WHERE id = ?', id)), raced, quota, changes, checkpoint, mode: { mode, reason: modeReason, semantic: modeSemantic }, restricted };
+  return { snapshot: snapRow(s.get('SELECT * FROM snapshots WHERE id = ?', id)), raced, quota, changes, checkpoint, mode: { mode, reason: modeReason, semantic: modeSemantic }, restricted, answers, all_read: allRead };
 }
 
 /** Remove the files of one component from a mirror (before it is fetched again, or because the org no longer has it). */
@@ -599,8 +697,14 @@ export function publishSnapshot(root, cfg, orgName, staged, { lease } = {}) {
   const s = snapDb(root);
   const snap = staged.snapshot;
   const discard = (semantic, reason) => {
-    s.tx(() => s.run("UPDATE snapshots SET status = 'discarded', reason = ? WHERE id = ? AND status = 'staged'", reason.slice(0, 400), snap.id));
-    fs.rmSync(snapshotDir(root, orgName, snap.id), { recursive: true, force: true });
+    // Only a build that is still staged is thrown away. One that was published before (the same build handed in a
+    // second time) keeps its row and its files: they are the current snapshot.
+    const was = s.tx(() => {
+      const cur = s.get('SELECT status FROM snapshots WHERE id = ?', snap.id)?.status;
+      if (cur === 'staged') s.run("UPDATE snapshots SET status = 'discarded', reason = ? WHERE id = ? AND status = 'staged'", reason.slice(0, 400), snap.id);
+      return cur;
+    });
+    if (was === 'staged') fs.rmSync(snapshotDir(root, orgName, snap.id), { recursive: true, force: true });
     return { status: 'discarded', semantic, reason, snapshot: view(root, getSnapshot(root, snap.id)), head: currentSnapshot(root, orgName) };
   };
   const at = nowIso();
@@ -627,14 +731,20 @@ export function publishSnapshot(root, cfg, orgName, staged, { lease } = {}) {
     if (head) s.run("UPDATE snapshots SET status = 'superseded' WHERE id = ? AND status = 'published'", head.snapshot_id);
     s.run('INSERT INTO snapshot_heads (org_name, snapshot_id, seq, published_at, checkpoint) VALUES (?, ?, ?, ?, ?) ON CONFLICT (org_name) DO UPDATE SET snapshot_id = excluded.snapshot_id, seq = excluded.seq, published_at = excluded.published_at, checkpoint = excluded.checkpoint',
       orgName, snap.id, snap.seq, at, JSON.stringify(staged.checkpoint || {}));
-    // marks older than the start of this read are answered by it, except for what it could not read
-    const blind = new Set((staged.restricted || []).map((r) => r.ref));
-    const allRead = Object.values(snap.coverage || {}).every((st) => st === 'complete');
-    for (const m of s.all("SELECT ref, event_id, track FROM dirty_marks WHERE org_name = ? AND track = 'live' AND cleared_at IS NULL AND since <= ?", orgName, snap.started_at)) {
-      if (blind.has(m.ref) || (m.ref === '*' && !allRead)) continue;
-      s.run('UPDATE dirty_marks SET cleared_at = ?, cleared_by = ? WHERE org_name = ? AND ref = ? AND track = ? AND event_id = ?', at, snap.id, orgName, m.ref, m.track, m.event_id);
+    // A mark from before this read began is cleared only when the read answers it: the component was read again, or
+    // a list that came back whole shows the org does not have it. A component the org did not hand out keeps its
+    // mark, and so does one the snapshot does not cover. A deployment that was accepted keeps its mark until the
+    // job ends. What was marked because it depends on a changed component is cleared together with that component.
+    const answers = typeof staged.answers === 'function' ? staged.answers : () => false;
+    const open = s.all("SELECT m.ref, m.event_id, m.track, m.depth, e.kind FROM dirty_marks m LEFT JOIN change_events e ON e.id = m.event_id WHERE m.org_name = ? AND m.track = 'live' AND m.cleared_at IS NULL AND m.since <= ?", orgName, snap.started_at);
+    const clear = (m) => s.run('UPDATE dirty_marks SET cleared_at = ?, cleared_by = ? WHERE org_name = ? AND ref = ? AND track = ? AND event_id = ?', at, snap.id, orgName, m.ref, m.track, m.event_id);
+    const kept = new Set();
+    for (const m of open.filter((x) => Number(x.depth) === 0)) {
+      if (m.kind !== 'deploy_accepted' && (m.ref === '*' ? staged.all_read === true : answers(m.ref))) clear(m);
+      else kept.add(m.event_id);
     }
-    s.run("UPDATE change_events SET status = 'applied', applied_by = ? WHERE org_name = ? AND status = 'new' AND clock <= ? AND kind != 'local_save'", snap.id, orgName, snap.started_at);
+    for (const m of open.filter((x) => Number(x.depth) > 0)) if (!kept.has(m.event_id)) clear(m);
+    s.run("UPDATE change_events SET status = 'applied', applied_by = ? WHERE org_name = ? AND status = 'new' AND clock <= ? AND kind != 'local_save' AND NOT EXISTS (SELECT 1 FROM dirty_marks d WHERE d.org_name = change_events.org_name AND d.event_id = change_events.id AND d.cleared_at IS NULL)", snap.id, orgName, snap.started_at);
     const line = (ref, kind, detail) => s.run("INSERT INTO timeline (org_name, track, at, ref, kind, snapshot_id, detail) VALUES (?, 'structural', ?, ?, ?, ?, ?)", orgName, snap.ended_at, ref, kind, snap.id, JSON.stringify(detail || {}));
     line(null, 'snapshot_published', { seq: snap.seq, mode: snap.mode, window: { from: snap.started_at, to: snap.ended_at } });
     const c = staged.changes || {};
@@ -643,6 +753,7 @@ export function publishSnapshot(root, cfg, orgName, staged, { lease } = {}) {
     for (const x of c.deleted || []) line(x.ref, 'deleted', { semantic: x.semantic });
     for (const x of c.renamed || []) { line(x.from, 'renamed', { to: x.to, semantic: x.semantic }); line(x.to, 'renamed', { from: x.from, semantic: x.semantic }); }
     for (const x of [...(c.restricted || []), ...(c.unknown || [])]) line(x.ref, 'not_handed_out', { semantic: x.semantic, reason: x.reason });
+    for (const ref of c.out_of_scope || []) line(ref, 'out_of_scope', { reason: 'The configuration no longer asks for it. It was not deleted in the org.' });
     for (const x of c.relinked || []) line(x.ref, 'relinked', { semantic: x.semantic, by: x.by.map((b) => b.ref) });
     // another version of a flow is active now: every conclusion that rested on the flow is withdrawn in the same commit
     for (const f of c.flows || []) {
@@ -708,8 +819,14 @@ export function refreshSnapshot(root, cfg, orgName, { full = false, holder } = {
       if (staged.raced && attempt < tries) { s.tx(() => s.run("UPDATE snapshots SET status = 'discarded', reason = 'the org changed while it was being read; read again' WHERE id = ?", staged.snapshot.id)); fs.rmSync(snapshotDir(root, orgName, staged.snapshot.id), { recursive: true, force: true }); continue; }
       if (staged.raced) break;
       if (fault('snapshot:before-publish')) throw new Error('simulated stop just before the snapshot is published');
+      if (fault('snapshot:broken-build')) fs.rmSync(path.join(root, staged.snapshot.graph_file), { force: true }); // a build that lost a file on the way
       const out = publishSnapshot(root, cfg, orgName, staged, { lease });
-      s.tx(() => s.run("INSERT INTO scans (org_name, kind, at, ok, found, covers, error, code, next_after) VALUES (?, 'refresh', ?, 1, ?, ?, ?, ?, ?)", orgName, nowIso(), (staged.changes.added.length + staged.changes.changed.length + staged.changes.deleted.length), JSON.stringify(Object.keys(staged.snapshot.coverage || {})), staged.quota ? 'The org refused some calls: the request limit is used up.' : null, staged.quota ? 'REQUEST_LIMIT_EXCEEDED' : null, staged.quota ? backoff(root, cfg, orgName) : null));
+      // a look only counts as a look when what it found was kept: a build that was not published checked nothing
+      const kept = out.status === 'published';
+      s.tx(() => s.run("INSERT INTO scans (org_name, kind, at, ok, found, covers, error, code, next_after) VALUES (?, 'refresh', ?, ?, ?, ?, ?, ?, ?)", orgName, nowIso(), kept ? 1 : 0,
+        kept ? (staged.changes.added.length + staged.changes.changed.length + staged.changes.deleted.length) : null, kept ? JSON.stringify(Object.keys(staged.snapshot.coverage || {})) : '[]',
+        staged.quota ? 'The org refused some calls: the request limit is used up.' : kept ? null : String(out.reason || 'the snapshot was not published').slice(0, 300),
+        staged.quota ? 'REQUEST_LIMIT_EXCEEDED' : kept ? null : 'NOT_PUBLISHED', staged.quota ? backoff(root, cfg, orgName) : null));
       return out;
     }
     // the org did not hold still: nothing is published, the old head stays, and the answer says so
@@ -803,7 +920,8 @@ export function pollChanges(root, cfg, orgName) {
     const before = componentsOf(root, head.id);
     for (const it of items) { const p = before.get(`${type}:${it.name}`); if (!p || p.modified_at !== it.modified || (p.org_component_id || null) !== (it.id || null)) changed.push(`${type}:${it.name}`); }
     const names = new Set(items.map((i) => `${type}:${i.name}`));
-    for (const [ref, p] of before) if (p.type === type && p.state === 'present' && !names.has(ref)) changed.push(ref);
+    // only what the list held before can be missed in it now
+    for (const [ref, p] of before) if (p.type === type && p.state === 'present' && p.detail?.listed !== false && !names.has(ref)) changed.push(ref);
   }
   const refs = uniq(changed);
   s.tx(() => s.run("INSERT INTO scans (org_name, kind, at, ok, found, covers) VALUES (?, 'poll', ?, 1, ?, ?)", orgName, nowIso(), refs.length, JSON.stringify(covers)));

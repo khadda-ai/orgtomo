@@ -51,7 +51,8 @@ if (!orgDir) out(null, 1, `No authorization found for ${alias}`, 'NamedOrgNotFou
     ['dashboards/', 'DashboardFolder', /\.dashboardFolder-meta\.xml$/], ['dashboards/', 'Dashboard', /\.dashboard-meta\.xml$/],
     ['email/', 'EmailFolder', /\.emailFolder-meta\.xml$/], ['email/', 'EmailTemplate', /\.email(-meta\.xml)?$/],
   ];
-  const OBJECT_PARTS = [['fields', 'CustomField', '.field-meta.xml'], ['validationRules', 'ValidationRule', '.validationRule-meta.xml'], ['recordTypes', 'RecordType', '.recordType-meta.xml'], ['listViews', 'ListView', '.listView-meta.xml']];
+  const OBJECT_PARTS = [['fields', 'CustomField', '.field-meta.xml'], ['validationRules', 'ValidationRule', '.validationRule-meta.xml'], ['recordTypes', 'RecordType', '.recordType-meta.xml'], ['listViews', 'ListView', '.listView-meta.xml'],
+    ['compactLayouts', 'CompactLayout', '.compactLayout-meta.xml'], ['webLinks', 'WebLink', '.webLink-meta.xml'], ['fieldSets', 'FieldSet', '.fieldSet-meta.xml'], ['businessProcesses', 'BusinessProcess', '.businessProcess-meta.xml']];
   const FOLDERED = { Report: 'ReportFolder', Dashboard: 'DashboardFolder', EmailTemplate: 'EmailFolder' };
   /** The component a file of the stand-in org belongs to. */
   const componentOf = (file) => {
