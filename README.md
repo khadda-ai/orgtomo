@@ -117,7 +117,7 @@ orgtomo brain unknowns uat                       # where the map is blind
 orgtomo brain health uat                         # the map's own checks
 ```
 
-Every answer starts with counts. A link is `confirmed` (the source and the org's own dependency data agree), `proven` (one reader, exact file and line) or `inferred` (a weaker signal). The same answers are pictures in the control panel under **Org map**, and `Org-Xray.html` in the vault is a one-page report on the org.
+Every answer starts with counts. A link is `proven` (one reader, exact file and line) or `inferred` (a weaker signal). A third kind, `confirmed` (the source and the org's own dependency data agree), appears only when you switch the experimental dependency witness on (`brain.dependency_witness: true`, or `--dependencies`); it is off by default. The same answers are pictures in the control panel under **Org map**, and `Org-Xray.html` in the vault is a one-page report on the org.
 
 ## What you type
 

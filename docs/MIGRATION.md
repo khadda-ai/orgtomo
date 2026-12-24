@@ -39,6 +39,10 @@ The old files are not rewritten by the upgrade. If the process stops before step
 | A deploy pack for any ticket in handoff | Made only when the approvals still fit the plan and the review as they are now, and (for work built in 0.4) the test run on record belongs to the build that is packed |
 | A flow whose newest version is not active in the target: a warning | The ticket waits (`PARITY_HOLD`) until the person who deployed corrects the target and confirms again |
 | `/orgtomo:deployed` records "deployed" | It also records who, the reference of your tool, and the digest of the pack |
+| A resume with a direction set the repair count back to zero | The count stays with the ticket. After the limit (2 repairs, or fewer if you set that) a resume with a direction is refused. Take the ticket over, or, when the requirement changed and the change was adopted, open a new line of work: `orgtomo human new-line <KEY> <what changed>` |
+| `brain.witness: true` also asked the org for its dependency data | The setting is still read, and means normal discovery only (active flow versions, counts, record totals). A dependency query is sent only with `brain.dependency_witness: true` in `pipeline.yaml`, or with `--dependencies`. Without it no link of the map is `confirmed` |
+| A lesson worded from your feedback applied at once | It waits for your approval (`/orgtomo:lessons approve <id>`), like a lesson about safety or policy and a lesson that makes less of something. A rule you state yourself (`/orgtomo:rule`) still applies at once |
+| The hook judged the shell, the file tools, web fetch, sub-agents and MCP tools | It also judges the `Skill` and `PowerShell` tools. A role uses only the Salesforce plugin skills on its list; a PowerShell command that names the Salesforce CLI, the engine or protected files is refused. Installed Salesforce plugins that are not the pinned pair keep their tools closed |
 
 Old completed work stays what it was. The upgrade gives it no new certification.
 

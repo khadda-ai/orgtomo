@@ -12,6 +12,7 @@ import { makeWorkspace, cleanup, HERE } from './helpers.mjs';
 import { discoverTests } from '../scripts/tests-list.mjs';
 import { scanText, scanTree, scanCommits, branchState, branchProblems, packProblems, extraPatterns, preflight, SECRET_PATTERNS } from '../scripts/preflight.mjs';
 import { conformance, LEVELS } from '../engine/lib/hosts/conformance.js';
+import { witnessSettings } from '../engine/lib/graph/witness.js';
 
 const REPO = path.join(HERE, '..');
 const json = (p) => JSON.parse(fs.readFileSync(path.join(REPO, p), 'utf8'));
@@ -159,6 +160,29 @@ test('release: no coding tool is called verified without a recorded check by a p
     assert.match(ver, /never a real browser/);
     assert.match(ver, /None of this was run against a real org in this release/);
   } finally { cleanup(ws); }
+});
+
+test('release: what breaks a habit of 0.3 is named under "Changed" and in the upgrade page', () => {
+  const version = json('package.json').version;
+  const entry = text('CHANGELOG.md').split(/^## \[/m).find((part) => part.startsWith(`${version}]`));
+  const changed = entry.split(/^### /m).find((part) => part.startsWith('Changed'));
+  const upgrade = text('docs/MIGRATION.md');
+  // the facts in the engine, each next to the words both pages must hold
+  assert.deepEqual(witnessSettings({ pipeline: { brain: { witness: true } } }), { discovery: true, dependencies: false }, 'the 0.3 setting alone asks for no dependency data');
+  assert.deepEqual(witnessSettings({ pipeline: { brain: { witness: true, dependency_witness: true } } }), { discovery: true, dependencies: true });
+  const matcher = json('hooks/hooks.json').hooks.PreToolUse[0].matcher.split('|');
+  assert.ok(matcher.includes('Skill') && matcher.includes('PowerShell'));
+  assert.match(text('engine/lib/ticket.js'), /'REPAIR_LIMIT'/);
+  for (const [what, words] of Object.entries({
+    'the dependency witness': ['brain.witness', 'brain.dependency_witness', '--dependencies', '`confirmed`'],
+    'the repair count after a resume': ['resume', 'orgtomo human new-line'],
+    'a lesson worded from feedback': ['feedback', '/orgtomo:rule'],
+    'the tools the hook judges': ['`Skill`', '`PowerShell`', 'pinned pair'],
+  })) for (const page of [['CHANGELOG.md, Changed', changed], ['docs/MIGRATION.md', upgrade]]) for (const w of words) assert.ok(page[1].includes(w), `${page[0]} says what changed for ${what}: "${w}"`);
+  // and the readme does not present "confirmed" as a kind of link every map has
+  const readme = text('README.md');
+  assert.doesNotMatch(readme, /A link is `confirmed`/);
+  assert.match(readme, /`confirmed`[^\n]*appears only when you switch the experimental dependency witness on/);
 });
 
 test('preflight: private words, secrets, a protected branch, a branch behind its base and uncommitted work stop publication', () => {
