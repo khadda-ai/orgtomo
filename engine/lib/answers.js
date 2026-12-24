@@ -34,6 +34,7 @@ import { consumers, sameName } from './graph/explain.js';
 import { fieldAccess } from './graph/access.js';
 import { S, DEFINITE_WRITES } from './graph/semantics.js';
 import { freshness, currentSnapshot, pollChanges } from './snapshots.js';
+import { openDirtyMarks } from './snapshot-store.js';
 import { observedActor } from './decisions.js';
 import { redactInside } from './mask.js';
 import { maskAddress } from './guards/data.js';
@@ -275,8 +276,14 @@ function platformFacts(text, apiVersion) {
 // ------------------------------------------------------------------ the service
 
 const apiVersionOf = (root, cfg) => { if (cfg.pipeline.api_version) return Number(cfg.pipeline.api_version); const f = path.join(root, cfg.pipeline.source_dir || 'source', cfg.pipeline.build_org, 'sfdx-project.json'); return exists(f) ? Number(readJson(f, {}).sourceApiVersion) : NaN; };
-/** What an answer rests on: the snapshot, the local map, the policy and the API version of the project. When one changes, a stored answer and an open cursor are no longer good. */
-const basisOf = (root, cfg, orgName, head) => sha256(JSON.stringify([head?.id || null, quietly(() => G.graphSummary(root, orgName).built_at), policyRev(cfg), String(apiVersionOf(root, cfg)), Object.keys(cfg.orgs?.orgs?.[orgName]?.personas || {})])).slice(0, 16);
+/** The changes that were reported for an org and are still open: which component, since when, by which event. */
+const reportedChanges = (root, orgName) => openDirtyMarks(root, orgName).map((m) => [String(m.ref).toLowerCase(), m.since, m.event_id ?? null, m.track ?? null]);
+/**
+ * What an answer rests on: the snapshot, the local map, the policy, the API version of the project, and the changes
+ * that were reported for the org since it was read. When one changes, a stored answer and an open cursor are no longer good:
+ * a stored answer that calls a component "verified" must not outlive the report that it was changed.
+ */
+const basisOf = (root, cfg, orgName, head) => sha256(JSON.stringify([head?.id || null, quietly(() => G.graphSummary(root, orgName).built_at), policyRev(cfg), String(apiVersionOf(root, cfg)), Object.keys(cfg.orgs?.orgs?.[orgName]?.personas || {}), reportedChanges(root, orgName)])).slice(0, 16);
 const quietly = (fn, otherwise = null) => { try { return fn(); } catch { return otherwise; } };
 const snippetOf = (root, cfg, src) => { try { const line = fs.readFileSync(path.join(root, src.ref), 'utf8').split('\n')[src.line - 1]; return line ? redactInside(line.trim().slice(0, 160), cfg.safety) : undefined; } catch { return undefined; } };
 const KIND_ORDER = { configuration: 0, 'observed-run': 1, 'platform-rule': 2, suggestion: 3 };
@@ -306,7 +313,7 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
     if (from.expires_at <= nowIso()) fail(`This cursor is older than ${CURSOR_MINUTES} minutes. Ask the question again.`, 'STALE_CURSOR');
     if (org && getOrg(cfg, org).name !== from.org) fail(`This cursor continues an answer about "${from.org}".`, 'CURSOR_SCOPE');
     const still = basisOf(root, cfg, from.org, quietly(() => currentSnapshot(root, from.org)));
-    if (still !== from.basis) fail('What this answer rested on has changed since the cursor was given (the map was built again, the org was read again, or the settings changed). The rest of the old answer is not handed out. Ask the question again.', 'STALE_CURSOR');
+    if (still !== from.basis) fail('What this answer rested on has changed since the cursor was given (the map was built again, the org was read again, a change was reported for the org, or the settings changed). The rest of the old answer is not handed out. Ask the question again.', 'STALE_CURSOR');
     text = from.question; org = from.org; offset = from.offset; limit = from.page;
   }
   if (text.length < 3) fail('Ask a question in words.', 'BAD_QUESTION');

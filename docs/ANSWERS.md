@@ -52,7 +52,8 @@ A fact also has a state: `verified` (the local files and the org agree), `local-
 - **Answer for several projects.** An answer is about one project and one org.
 - **Say "nothing uses this".** It lists the uses it found and the places the map cannot see: text built at run time, integrations, reports outside the read folders, record sharing.
 - **State a platform rule from memory.** A rule that is not in the verified list is answered with `UNKNOWN`. The list is in `engine/lib/answers.js` and its sources are in [VERIFICATION.md](VERIFICATION.md).
-- **Give you someone else's page.** A cursor works for the user it was given to, in the project it came from, for 15 minutes, and only while the map and the snapshot it rested on are unchanged.
+- **Give you someone else's page.** A cursor works for the user it was given to, in the project it came from, for 15 minutes, and only while the map and the snapshot it rested on are unchanged and no new change was reported for the org.
+- **Hand out an old answer as current.** The same question gets the stored answer only while nothing it rested on moved: the snapshot, the local map, the settings, and the changes reported for the org. After a reported change the answer is worked out again, and it says that the subject may be out of date.
 
 ## Local files and the org
 

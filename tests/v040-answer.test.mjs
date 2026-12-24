@@ -407,6 +407,30 @@ test('budgets: the cost of an answer is measured, the same question is not worke
   } finally { cleanup(ws); }
 });
 
+test('budgets: a stored answer is not handed out again once its subject was reported changed, and neither is the rest of a cut answer', () => {
+  const ws = withSnapshot();
+  const { root, cfg } = ws;
+  try {
+    const q = 'What writes Shipment__c.Status__c?';
+    const brief = (a) => [a.status, a.cost.cache, [...new Set(a.facts.map((f) => f.state))].sort(), a.gaps.some((g) => /may be out of date/.test(g))];
+    assert.deepEqual(brief(ask(root, cfg, { question: q, limit: 30 })), ['ANSWERED', 'miss', ['verified'], false]);
+    assert.deepEqual(brief(ask(root, cfg, { question: q, limit: 30 })), ['ANSWERED', 'hit', ['verified'], false], 'control: with nothing changed, the stored answer is used');
+    const cut = ask(root, cfg, { question: q, limit: 2 });
+    assert.match(cut.next.cursor, /^cur_/);
+    // somebody reports that the field was changed in the org. No file changes, the map is not built again, the org is not read again.
+    SN.recordChange(root, cfg, 'dev', { kind: 'human_confirmed', refs: [FIELD], source: 'terminal', payload: { note: 'the field was changed by hand' } });
+    assert.equal(SN.freshness(root, cfg, 'dev', [FIELD]).items[0].semantic, 'STALE');
+    const after = ask(root, cfg, { question: q, limit: 30 });
+    assert.deepEqual(brief(after), ['PARTIAL', 'miss', ['stale'], true], 'the same question is worked out again and says that the subject may be out of date');
+    assert.throws(() => ask(root, cfg, { cursor: cut.next.cursor }), (e) => e.code === 'STALE_CURSOR' && /a change was reported/.test(e.message));
+    // asked once more with nothing new: the answer that is stored now is the one that says "out of date"
+    assert.deepEqual(brief(ask(root, cfg, { question: q, limit: 30 })), ['PARTIAL', 'hit', ['stale'], true]);
+    // a change reported for another component of the same org is also a reason to work the answer out again: the stored one says nothing about it
+    SN.recordChange(root, cfg, 'dev', { kind: 'human_confirmed', refs: ['ApexClass:ShipmentService'], source: 'terminal', payload: { note: 'a writer was changed by hand' } });
+    assert.equal(ask(root, cfg, { question: q, limit: 30 }).cost.cache, 'miss');
+  } finally { cleanup(ws); }
+});
+
 test('cursors: a cursor of another user, of another project, an old one, or one from before the files changed is refused', () => {
   const ws = makeWorkspace({ production: null });
   const other = makeWorkspace({ production: null, company: 'Other Co' });
