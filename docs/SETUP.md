@@ -40,7 +40,7 @@ The wizard asks for:
 - **Orgs**: a short name, the CLI alias, and a role.
   - `build`: your dev sandbox. Agents deploy and create test data here.
   - `test`: UAT or QA. You deploy; agents retest.
-  - `production`: never written. By default it is not connected: Orgtomo does not contact it at all. With `production.access: read-parity` or `masked-read` in `safety.yaml` it is read, read-only and masked ([CONFIGURATION.md](CONFIGURATION.md#production-and-logins-04)).
+  - `production`: never written. By default it is not connected: Orgtomo does not contact it at all. It is read only after you allow it with `production.access` in `safety.yaml`: its metadata for the comparison after your deploy (`read-parity`), or also masked records (`masked-read`). See [CONFIGURATION.md](CONFIGURATION.md#production-and-logins-04).
   - `reference`: any other org, read-only.
 - **My Domain host** of each sandbox, if you want browser steps (for example `acme--dev.sandbox.my.salesforce.com`).
 - **How you deploy** to each non-build org: `blue-canvas`, `change-set`, `git-cli` or `generic`.

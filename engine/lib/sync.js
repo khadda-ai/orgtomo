@@ -32,7 +32,7 @@ function splitTemplate(text) {
 /** Values available to agent templates as {{name}}. */
 export function templateVars(cfg, agent) {
   // What an agent is told about production follows the setting: a read is named only where the engine allows one.
-  const production = { disconnected: 'not connected: nothing is read or written here, and a refused read is correct', 'read-parity': 'never written; read only by a retrieve through the engine', 'masked-read': 'never written; read-only and masked, through the engine' }[productionAccess(cfg)];
+  const production = { disconnected: 'not connected: nothing is read or written here, and a refused read is correct', 'read-parity': 'never written; metadata is read only where the engine allows it, and a refused read is correct', 'masked-read': 'never written; read-only and masked, through the engine' }[productionAccess(cfg)];
   const orgRows = orgNames(cfg).map((n) => { const o = getOrg(cfg, n); return `| ${n} | ${o.alias} | ${o.role} | ${o.role === 'production' ? production : o.role === 'build' ? 'agents build and test here' : o.role === 'test' ? 'humans deploy; agents retest' : 'read-only'} |`; });
   const s = cfg.safety;
   return {

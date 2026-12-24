@@ -18,7 +18,7 @@ import * as G from '../engine/lib/graph/query.js';
 import { buildPack } from '../engine/lib/deploypack.js';
 import { listEvidence, readEvidencePayload } from '../engine/lib/evidence.js';
 import { loadConfig, validateConfig, orgByAlias, setConfigValue } from '../engine/lib/config.js';
-import { sync } from '../engine/lib/sync.js';
+import { sync, templateVars } from '../engine/lib/sync.js';
 import { HOST_IDS } from '../engine/lib/hosts/index.js';
 import { projectOf, registerProject, resolveProject, listProjects, adoptProject, assertScope, assertInside, inside } from '../engine/lib/scope.js';
 import { currentBinding, listBindings, scopeReceipts, epochCurrent, preflight } from '../engine/lib/binding.js';
@@ -383,6 +383,14 @@ test('logins and production: a generated agent or skill file names a read of pro
     // the Lead's table of orgs says what is true here
     const lead = fs.readFileSync(path.join(root, '.claude', 'agents', 'tomo-lead.md'), 'utf8');
     assert.match(lead, /\| prod \| t-prod \| production \| not connected: nothing is read or written here, and a refused read is correct \|/);
+    // ... and follows the setting; a value the engine does not know is read as "not connected"
+    const row = (access) => templateVars({ ...cfg, safety: { ...cfg.safety, production: { access } } }, 'lead').orgs_table.split('\n').find((l) => l.startsWith('| prod |')).split('|')[4].trim();
+    assert.deepEqual(['disconnected', 'read-parity', 'masked-read', 'everything'].map(row), [
+      'not connected: nothing is read or written here, and a refused read is correct',
+      'never written; metadata is read only where the engine allows it, and a refused read is correct',
+      'never written; read-only and masked, through the engine',
+      'not connected: nothing is read or written here, and a refused read is correct',
+    ]);
     // and the texts are right about the engine: both reads are refused and production is not contacted
     assert.throws(() => O.query(root, cfg, { org: 'prod', soql: 'SELECT Id FROM Case LIMIT 1', actor: 'reproducer' }), code('PRODUCTION_DISCONNECTED'));
     assert.throws(() => O.retrieve(root, cfg, { org: 'prod', refs: ['ApexClass:CaseService'], actor: 'cartographer' }), code('PRODUCTION_DISCONNECTED'));

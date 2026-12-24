@@ -17,7 +17,7 @@ These rules are enforced by guards and gates. Knowing them saves you a rejected 
 
 ## 2. Orgs
 
-- Production is never written. It is read only when this workspace allows it (`safety.production.access` in `safety.yaml`), and then only through the engine: `orgtomo org retrieve <prod> ...` with `read-parity` or `masked-read`, and `orgtomo org query <prod> ...` (always masked) with `masked-read`. By default production is not connected. Then every read is refused, and that is correct: do not look for another way.
+- Production is never written. It is read only when this workspace allows it (`safety.production.access` in `safety.yaml`), and then only through the engine: `orgtomo org retrieve <prod> ...` for metadata, and `orgtomo org query <prod> ...` for records, which are always masked. By default production is not connected. When the engine refuses a read of production, that is correct: do not look for another way.
 - Metadata is deployed by agents only to the build org, through `orgtomo org deploy`, after a backup. Every other org is deployed by a human.
 - Always name the org. There is no default org.
 
