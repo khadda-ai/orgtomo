@@ -3,6 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exists, fail } from './util.js';
 
+/** How a ticket key looks. One rule for every module that names a ticket folder. */
+export const TICKET_KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
+
 /** Root of the installed plugin (the repo). */
 export const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const SPEC_DIR = path.join(PLUGIN_ROOT, 'spec');
@@ -41,7 +44,8 @@ export function layout(root) {
     vault,
     tickets: path.join(vault, 'tickets'),
     claude: path.join(root, '.claude'),
-    ticketDir: (key) => path.join(vault, 'tickets', key),
+    // A ticket key is a name, never a path: anything else ("../x", a lower-case twin of another key, an empty text) has no folder.
+    ticketDir: (key) => (TICKET_KEY.test(String(key ?? '')) ? path.join(vault, 'tickets', String(key)) : fail(`"${key}" is not a ticket key (ABC-123). Nothing is read or written for it.`, 'BAD_KEY')),
     ticketState: (key) => path.join(state, 'tickets', `${key}.json`),
     orgVault: (org) => path.join(vault, 'orgs', org),
   };

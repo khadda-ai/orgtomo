@@ -439,3 +439,29 @@ test('withdrawal: work from before the upgrade keeps its history and certifies n
   } finally { cleanupV3(ws); }
 });
 
+
+test('receipts: evidence belongs to a ticket that exists; a key that is a typo, another letter case or a path gets no receipt and no folder', () => {
+  const ws = makeWorkspace();
+  const { root } = ws;
+  try {
+    T.openTicket(root, ws.cfg, { key: 'KEY-1' });
+    const first = O.query(root, ws.cfg, { org: 'dev', soql: 'SELECT Id FROM Case LIMIT 1', key: 'KEY-1', actor: 'tester' });
+    const payload = path.join(ws.L.ticketDir('KEY-1'), 'evidence', `${first.evidence}.json`);
+    const before = fs.readFileSync(payload, 'utf8');
+    const outside = path.join(root, '..', `escape-${path.basename(root)}`);
+    const folders = () => fs.readdirSync(path.join(root, 'vault', 'tickets')).sort();
+    const seen = folders();
+    for (const [key, code] of [['NOPE-9', 'NO_TICKET'], ['key-1', 'BAD_KEY'], ['Key-1', 'BAD_KEY'], ['../x', 'BAD_KEY'], [`../../../escape-${path.basename(root)}`, 'BAD_KEY'], ['KEY-1/../KEY-2', 'BAD_KEY'], ['', 'BAD_KEY']]) {
+      assert.throws(() => addEvidence(root, key, { kind: 'soql', org: 'dev', actor: 'tester', summary: 'x', payload: { records: [] } }), (e) => e.code === code, `${JSON.stringify(key)} -> ${code}`);
+    }
+    // through the org layer the read may happen, and nothing is kept for a ticket that is not one
+    for (const key of ['NOPE-9', 'key-1', '../x']) assert.throws(() => O.query(root, ws.cfg, { org: 'dev', soql: 'SELECT Id FROM Case LIMIT 1', key, actor: 'tester' }), (e) => ['NO_TICKET', 'BAD_KEY'].includes(e.code), key);
+    assert.deepEqual(folders(), seen, 'no folder was made for a ticket that does not exist');
+    assert.ok(!fs.existsSync(outside) && !fs.existsSync(path.join(root, 'vault', 'x')), 'nothing was written outside the tickets folder');
+    assert.equal(fs.readFileSync(payload, 'utf8'), before, 'the saved result of the real ticket was not touched');
+    assert.equal(verifyReceipt(root, 'KEY-1', first.evidence).ok, true);
+    assert.deepEqual(listReceipts(root, 'NOPE-9'), []);
+    // a folder is named by a ticket key only
+    for (const bad of ['../x', 'key-1', 'KEY-1/..', 'KEY 1', null]) assert.throws(() => ws.L.ticketDir(bad), (e) => e.code === 'BAD_KEY', String(bad));
+  } finally { cleanup(ws); }
+});

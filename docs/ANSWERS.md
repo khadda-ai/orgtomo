@@ -94,4 +94,3 @@ What the rows say:
 - One label of the development set was corrected while building (it had left out an active validation rule and a queued job). That is what a development set is for; the history is in the file.
 
 Median time per question in that run: search 4.2 to 4.5 ms, map 0.7 ms, this service 8.7 to 10.4 ms, on the machine of the build. Size returned or read: the search read 86,862 and 115,816 characters of files for its three and four questions; this service returned 10,773 and 5,847 characters for six and six.
-

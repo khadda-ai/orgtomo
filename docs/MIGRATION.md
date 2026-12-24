@@ -65,6 +65,7 @@ Two limits:
 
 - **A rollback cannot undo what happened in an org.** If something was deployed or run in a sandbox after the upgrade, the rollback lists it and leaves the decision to you.
 - A rollback is refused while an action on an org is still open (started, result not known). Settle it first.
+- **A rollback puts back the engine's state, not the vault.** Evidence files and ticket files that were written under 0.4 stay where they are in `vault/tickets/`. Orgtomo 0.3 shows them; it does not know the checks 0.4 made with them.
 
 ## Reading an old workspace without upgrading
 

@@ -12,7 +12,8 @@
 // marked "legacy".
 import fs from 'node:fs';
 import path from 'node:path';
-import { layout } from './paths.js';
+import { layout, TICKET_KEY } from './paths.js';
+import { ticketExists } from './ticketstore.js';
 import { defineSchema, openStore, hasStore } from './store.js';
 import { exists, readJson, nowIso, sha256, pad, fail } from './util.js';
 
@@ -71,6 +72,9 @@ const fault = (name) => (process.env.ORGTOMO_FAULT || '').split(',').includes(na
  */
 export function addReceipt(root, key, entry) {
   if (!KINDS.includes(entry.kind)) fail(`Unknown evidence kind "${entry.kind}".`);
+  // Evidence belongs to a ticket that exists. A key that is not one (a typo, another letter case, a path) gets no receipt and no folder.
+  if (!TICKET_KEY.test(String(key ?? ''))) fail(`"${key}" is not a ticket key (ABC-123). No evidence was recorded.`, 'BAD_KEY');
+  if (!ticketExists(root, key)) fail(`There is no ticket ${key} in this workspace. No evidence was recorded. Open it first: orgtomo ticket open ${key}`, 'NO_TICKET');
   const s = db(root);
   const at = nowIso();
   const actor = entry.actor || 'engine';
