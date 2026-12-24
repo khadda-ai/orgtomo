@@ -89,6 +89,13 @@ Some actions are **human only**: approve, reject, hold, resume, answer, deployed
 
 Operators: `equals`, `not_equals`, `is_null`, `not_null`, `contains`, `not_contains`, `in`, `gte`, `lte`, `count_equals`, `count_gte`, `changed`, `unchanged`. A claim is asserted by the Tester, the Lead, the Reviewer or a human; never by the Builder.
 
+### Effects (0.4)
+
+Before the engine deploys, runs or clicks something that cannot be taken back, it writes the action down; afterwards it writes down how it ended.  
+`orgtomo effects list [--ticket <KEY>] [--open]` shows the actions and their state: `intended`, `committed`, `failed`, `uncertain`, `absent`. `orgtomo effects show <id>` shows one.  
+`orgtomo effects interrupted` marks actions that were cut off (still `intended` after a restart) as `uncertain`.  
+`orgtomo effects reconcile <id> --observed committed|absent --evidence <E###>` records what a look at the target showed. The evidence must be newer than the action. Only `absent` allows the action to be tried again. An action whose end is not known is never repeated without that look.
+
 ### Evidence
 
 | Command | Purpose |

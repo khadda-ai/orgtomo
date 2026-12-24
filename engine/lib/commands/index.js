@@ -7,6 +7,7 @@ import project from './project.js';
 import scope from './scope.js';
 import jobs from './jobs.js';
 import claim from './claim.js';
+import effects from './effects.js';
 
 export const COMMANDS = {
   migrate,
@@ -14,4 +15,5 @@ export const COMMANDS = {
   scope,
   jobs,
   claim,
+  effects,
 };
