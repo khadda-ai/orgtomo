@@ -11,6 +11,9 @@ import effects from './effects.js';
 import repair from './repair.js';
 import qa from './qa.js';
 import journey from './journey.js';
+import usage from './usage.js';
+import evalCommand from './eval.js';
+import retention from './retention.js';
 
 export const COMMANDS = {
   migrate,
@@ -22,4 +25,7 @@ export const COMMANDS = {
   repair,
   qa,
   journey,
+  usage,
+  eval: evalCommand,
+  retention,
 };

@@ -50,6 +50,7 @@ Some actions are **human only**: approve, reject, hold, resume, answer, deployed
 | `orgtomo project adopt` | Give a copied workspace its own identity |
 | `orgtomo org login <org>` | Log in to one org in the login folder of this project and org (only with `credentials.isolation: per-org`) |
 | `orgtomo project forget <project id>` | Remove a workspace from the registry of this machine (the folder is not touched) |
+| `orgtomo project export <folder>` | Write everything Orgtomo holds about this project into an empty folder, with a manifest of SHA-256 digests. Never a login, a login folder or a browser profile. See [OPERATIONS.md](OPERATIONS.md#export) |
 
 ### Human actions since 0.4
 
@@ -63,6 +64,10 @@ Actions that only a person may take and that have no slash command of their own.
 | `orgtomo human new-line <KEY> <what changed>` | Open a new line of work after an adopted change of the requirement. Its repair count starts at zero; the old line and its repairs stay on record. Refused when the requirement has not changed |
 | `orgtomo human browser-signed-in <job id>` | Confirm that you finished a sign-in (for example a second step) for a paused journey job. Only then may it resume |
 | `orgtomo human browser-approve-image <sha256> [note]` | Approve one picture, named by its digest, so that an export of a journey run may name it |
+| `orgtomo human budget-extend <KEY> <sf_calls\|browser_seconds\|tokens> <how many more> <why>` | Let one ticket use more than its budget limit, with the reason. The limit of every other ticket stays as it is. A budget never changes a model |
+| `orgtomo human retention-apply <digest>` | Remove what the retention plan with this digest lists. Refused when the workspace changed since the plan was shown. See the plan first: `orgtomo retention plan` |
+| `orgtomo human project-revoke <project id> [force]` | Remove what gives a project access to its orgs on this machine: its login folders, its browser profiles, its org locks, its entry in the registry. The workspace folder is not touched. Also removes the leftovers of a project that is not on this machine any more |
+| `orgtomo human project-delete-data <project id> export=<folder>` or `... without-export` | Remove the store, the engine state and the vault of this project. Needs an export that is still complete and current, or the word `without-export`. Access is revoked first. Refused while an action on an org has no known end |
 
 ## Engine commands (agents)
 
@@ -232,6 +237,26 @@ Orgtomo deploys nothing to a target org. There is no command for it.
 `orgtomo learn list | patterns | observations [KEY] | propose <KEY>`  
 `orgtomo people list | show <Name> | brief <Name> ... | propose --person <Name> --note <text> --basis <where>`  
 `orgtomo meetings plan | list | pending | ingest --file <contract.json>` (`--file -` reads standard input)
+
+### Measuring, cost and retention (0.4)
+
+See [OPERATIONS.md](OPERATIONS.md).
+
+| Command | Purpose |
+|---|---|
+| `orgtomo eval journeys --routes <module> [--runs n] [--seed n] [--route <id> ...] [--out <file>]` | Play every route of a routes module five times, each run in its own process and workspace, and judge it. Writes one result file with every run. Verdict `pass`, `below_target`, `incomplete` or `blocked` (one wrong-target action or one leaked secret blocks, whatever the success rate). Exit code 1 unless `pass` |
+| `orgtomo eval hosts` | How far each host was really tried. A host whose files were only generated is never shown as verified |
+| `orgtomo eval release` | What stops a release of this installation: a failed or half-done upgrade, a store or layout file that cannot be read, a login folder, profile or lock nobody owns, an action on an org whose end is not known. Each with what to do. Exit code 1 while there is one |
+| `orgtomo eval rank --file <candidates.json> [--provider <module>] [--ticket <KEY>] [--fallback pause]` | Order candidates with the help of a provider, or with the engine's own fixed order when the provider is off, fails, answers with other candidates, or the budget has no room. The answer says which way was used |
+| `orgtomo usage report [--ticket <KEY>]` | Usage per ticket: CLI calls, failures, retries and wall time; journey runs; human reviews; answers given; tokens as a host reported them (`not reported` otherwise) |
+| `orgtomo usage record --ticket <KEY> --source <name> [--stage <stage>] [--agent <agent>] [--tokens-in n] [--tokens-out n] [--cache-read n] [--cache-write n]` | Store token numbers that a host reported. Without `--source` nothing is stored. Refused for an agent: an agent does not report numbers about itself |
+| `orgtomo usage budget <KEY>` | Where a ticket stands against its limits: used, left, `ok`, `warning`, `reached`, or `cannot be checked` |
+| `orgtomo usage allow <KEY> --work <name> [--optional]` | Ask before work. `run`; `pause` or `refuse` for optional work at a limit; `wait_for_human` for mandatory work at a limit (the ticket is then blocked; nothing is skipped) |
+| `orgtomo retention plan` | What a retention run would remove and why, and what it keeps and why. Changes nothing. `orgtomo retention apply` prints the same plan and how a person applies it; it removes nothing itself |
+| `orgtomo retention history` | Earlier retention runs |
+| `orgtomo retention receipt <KEY> <E###>` | Whether an evidence entry can still stand behind a claim, and why not (for example: its saved result was removed by retention) |
+| `orgtomo project verify-export <folder>` | Read an export back: every file as its manifest says |
+| `orgtomo project orphans` | Login folders, browser profiles and locks under the machine-level folder that belong to no project of this machine, with the command that removes them |
 
 ### Workspace and project
 
