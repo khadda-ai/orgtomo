@@ -18,8 +18,8 @@
 // are observed, the read-back, the assertions) must stay byte for byte the
 // same, and a repaired locator may not be weaker than the old one.
 import fs from 'node:fs';
-import path from 'node:path';
 import { validateContract } from '../schema.js';
+import { assertInside } from '../scope.js';
 import { hasStore } from '../store.js';
 import { browserDb } from './identity.js';
 import { locatorProblems, bindLocator, weakerThan, describe } from './locator.js';
@@ -191,9 +191,9 @@ export function registerJourney(root, j, { by = null, origin = 'authored', heale
 
 /** Read a journey file of the workspace (JSON). */
 export function readJourneyFile(root, file) {
-  const abs = path.resolve(root, String(file));
+  const abs = assertInside(root, String(file), 'journey file');
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) fail(`Journey file not found: ${file}`, 'NOT_FOUND');
-  try { return JSON.parse(fs.readFileSync(abs, 'utf8')); } catch (e) { return fail(`${file} is not valid JSON: ${e.message}`, 'BAD_JSON'); }
+  try { return JSON.parse(fs.readFileSync(abs, 'utf8')); } catch { return fail(`${file} is not valid JSON.`, 'BAD_JSON'); }
 }
 
 /**

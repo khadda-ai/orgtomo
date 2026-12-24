@@ -254,7 +254,7 @@ const RUNNERS = {
       return { ...brief(r), record: saved(c, 'Case', caseId), tasks, second_edit: second?.outcome, tasks_after_second: c.world.rows('Task', (t) => t.WhatId === caseId).length };
     });
     const good = await play({});
-    const suppressed = await play({ overbroad_fix: true });
+    const suppressed = await play({ default_off: true });
     const twice = await play({ duplicate_child: true });
     return {
       oracle: { ok: good.outcome === 'PASS' && good.record.Escalation_Reason__c === 'Auto' && good.tasks === 1 && good.second_edit === 'PASS' && good.tasks_after_second === 1, ...good },
@@ -432,7 +432,7 @@ const RUNNERS = {
     };
   },
   // The login runs out during a look at the page and the org then wants a second sign-in step: only this job waits,
-  // it resumes only after a person signed in, and its identity is checked first. Control: the sign-in comes back in another org.
+  // it resumes only after a person signed in, and its identity is checked first. Control: the person's sign-in lands in a different org.
   async 'session-expiry-second-step'(seed) {
     const play = (wrongOrg) => scene({ seed, orgs: ['dev', 'uat'], rules: {} }, async (c) => {
       const caseId = seedCase(c.world);

@@ -159,7 +159,7 @@ export function saveCase(s, caseId, changes, userId) {
   for (const [k, v] of Object.entries(real)) history(s, caseId, k, was[k], v);
   const toHigh = 'Priority' in real && real.Priority === 'High';
   // The intended rule: a case that becomes High without a reason gets the reason "Auto" and one follow-up task.
-  if (s.rules.default_reason && !s.rules.overbroad_fix && toHigh && blank(rec.Escalation_Reason__c)) {
+  if (s.rules.default_reason && !s.rules.default_off && toHigh && blank(rec.Escalation_Reason__c)) {
     rec.Escalation_Reason__c = 'Auto';
     const id = nextId(s, 'Task');
     s.records.Task[id] = { Id: id, WhatId: caseId, Subject: 'Escalation follow-up', Status: 'Open', Task_Number__c: `T-${String(Object.keys(s.records.Task).length + 1).padStart(4, '0')}` };

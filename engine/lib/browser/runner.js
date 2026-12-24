@@ -36,11 +36,12 @@ import { checkBrowserUrl } from '../guards/mcp.js';
 import { scanText, describeFindings } from '../guards/data.js';
 import { readTicket } from '../ticketstore.js';
 import { hasStore, newId } from '../store.js';
+import { assertInside } from '../scope.js';
 import { browserDb } from './identity.js';
 import { getJourney, registerJourney, bindParams, filler, fillValue, bindLocator } from './journey.js';
 import { resolveOne, countVisible, describe, Hold } from './locator.js';
 import { openSession, verifySession, assertSafeForEffect, closeSession, keepAlive, journeySettings } from './session.js';
-import { assertExportable, safeEvent, summarizeTrace, approvedImages, artifactPolicy, ARTIFACT_KINDS } from './proof.js';
+import { assertExportable, findBlocked, safeEvent, safeText, summarizeTrace, approvedImages, artifactPolicy, ARTIFACT_KINDS } from './proof.js';
 import { sha256, sha256File, nowIso, readJson, writeText, exists, fail, OrgtomoError } from '../util.js';
 
 const PAUSE = ['SESSION_EXPIRED', 'LOGIN_NEEDS_HUMAN'];
@@ -413,8 +414,12 @@ function conclude(env, hold = null) {
   return { outcome, reasons, receipt, readback, assertions, related, hold };
 }
 
+/** What a caller (and so a model) gets to see of a run. It passes the same filter as a receipt; what does not pass is not shown. */
 function result(run, j, extra = {}) {
-  return { run: run.id, journey: j.id, version: j.version, org: run.org, persona: run.persona, job: run.job, outcome: run.outcome, steps_done: run.step, steps: j.steps.length, ...extra };
+  const out = { run: run.id, journey: j.id, version: j.version, org: run.org, persona: run.persona, job: run.job, outcome: run.outcome, steps_done: run.step, steps: j.steps.length, ...extra };
+  const hits = findBlocked(out);
+  if (!hits.length) return out;
+  return { run: run.id, journey: j.id, version: j.version, org: run.org, persona: run.persona, job: run.job, outcome: run.outcome, ...(extra.code ? { code: extra.code } : {}), evidence: extra.evidence, reasons: [`Part of this answer was held back because it carried ${[...new Set(hits.map((h) => h.kind))].join(', ')}. See the receipt and: orgtomo journey runs`] };
 }
 
 // ------------------------------------------------------------------ run and resume
@@ -450,7 +455,7 @@ async function drive(env) {
     }
   } catch (e) {
     let err = e;
-    if (!(err instanceof OrgtomoError) && !err.hold) err = new Hold(err.code || 'DRIVER_ERROR', `The browser failed (${err.code || err.name}): ${String(err.message).slice(0, 300)}`);
+    if (!(err instanceof OrgtomoError) && !err.hold) err = new Hold(err.code || 'DRIVER_ERROR', `The browser failed (${err.code || err.name}): ${safeText(err.message)}`);
     // A page that fell back to the login screen makes every control "not found". Say what really happened.
     if (!PAUSE.includes(err.code) && !session.closed) {
       const state = session.handle ? await session.handle.signedIn().catch(() => 'unknown') : 'unknown';
@@ -574,8 +579,8 @@ async function start(env, { link, resuming = false }) {
     if (getJob(root, run.job).state !== 'running') setJob(root, run.job, 'running', { detail: { resumed_at: nowIso() } });
     saveRun(root, run, { state: 'running', outcome: null });
   } catch (e) {
-    if (!(e instanceof OrgtomoError) && !e.hold) throw e;
-    hold = e.hold ? e : new Hold(e.code, e.message);
+    // Whatever goes wrong before the first step, the run is closed properly: a browser that does not start is a hold, not a run left open.
+    hold = e.hold ? e : e instanceof OrgtomoError ? new Hold(e.code, e.message) : new Hold(e.code || 'DRIVER_ERROR', `The browser could not be started (${e.code || e.name}): ${safeText(e.message)}`);
   }
   if (!hold) return drive(env);
   if (resuming) return stayPaused(env, hold, { linkFailed: link === 'fresh' && hold.code === 'SESSION_EXPIRED' });
@@ -641,10 +646,10 @@ export function exportRun(root, cfg, runId, { trace = null, images = [] } = {}) 
   const p = v.payload;
   const out = { kind: 'orgtomo-journey-export', exported_at: nowIso(), ticket: run.ticket, receipt: run.receipt, journey: p.journey, run: p.run, outcome: p.outcome, reasons: p.reasons, scope: p.scope, events: p.events, session_events: p.session_events, effects: p.effects, readback: p.readback || null, assertions: p.assertions, related: p.related };
   if (trace) {
-    const raw = readJson(path.resolve(root, String(trace)));
+    const raw = readJson(assertInside(root, String(trace), 'trace file'));
     out.trace_summary = summarizeTrace(Array.isArray(raw) ? raw : raw.events, { safety: cfg.safety });
   }
-  if (images.length) out.images = images.map((f) => { const abs = path.resolve(root, String(f)); if (!exists(abs)) fail(`File not found: ${f}`, 'NOT_FOUND'); return { type: 'image', file: path.basename(abs), sha256: sha256File(abs) }; });
+  if (images.length) out.images = images.map((f) => { const abs = assertInside(root, String(f), 'picture'); if (!exists(abs)) fail(`File not found: ${f}`, 'NOT_FOUND'); return { type: 'image', file: path.basename(abs), sha256: sha256File(abs) }; });
   assertExportable(out, { approvedImages: approvedImages(root) });
   const file = path.join(layout(root).ticketDir(run.ticket), 'exports', `journey-${run.id}.json`);
   writeText(file, JSON.stringify(out, null, 2) + '\n');

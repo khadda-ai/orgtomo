@@ -106,9 +106,11 @@ export function ensureIdentity(root, who) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     assertDedicated(root, dir);
     fs.writeFileSync(path.join(dir, MARKER), JSON.stringify({ id, project: projectOf(root).projectId, org: who.org, org_id: who.orgId, persona, principal: who.principal, created_at: nowIso() }, null, 2) + '\n', { mode: 0o600 });
-    s.tx(() => s.run("INSERT INTO browser_identities (id, org_name, persona, org_id, principal, status, created_at) VALUES (?, ?, ?, ?, ?, 'active', ?)", id, who.org, persona, who.orgId, who.principal, nowIso()));
-    row = s.get('SELECT * FROM browser_identities WHERE id = ?', id);
-    created = true;
+    // Two processes can ask for the same new identity at once. Only one row can be the active one; the other process uses it and drops its own folder.
+    const won = s.tx(() => Number(s.run("INSERT OR IGNORE INTO browser_identities (id, org_name, persona, org_id, principal, status, created_at) VALUES (?, ?, ?, ?, ?, 'active', ?)", id, who.org, persona, who.orgId, who.principal, nowIso()).changes) === 1);
+    if (!won) fs.rmSync(dir, { recursive: true, force: true });
+    row = s.get("SELECT * FROM browser_identities WHERE org_name = ? AND persona = ? AND status = 'active'", who.org, persona);
+    created = won;
   }
   const identity = { ...view(root, row), created };
   checkMarker(root, identity);

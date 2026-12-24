@@ -6,5 +6,5 @@ export { openSession, verifySession, assertSafeForEffect, closeSession, listSess
 export { journeyProblems, assertJourney, registerJourney, getJourney, listJourneys, readJourneyFile, applyHeal, digestOf, assertionDigestOf, bindParams } from './journey.js';
 export { resolveOne, describe, locatorProblems, weakerThan, Hold, ROLES } from './locator.js';
 export { runJourney, resumeJourney, markSignedIn, pausedJobs, listRuns, getRun, exportRun } from './runner.js';
-export { assertExportable, findBlocked, summarizeTrace, safeLocation, artifactPolicy, approveImage, approvedImages, ARTIFACT_KINDS } from './proof.js';
+export { assertExportable, findBlocked, summarizeTrace, safeLocation, safeText, artifactPolicy, approveImage, approvedImages, ARTIFACT_KINDS } from './proof.js';
 export { loadDriver, assertHandle, HANDLE_METHODS } from './driver.js';

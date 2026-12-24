@@ -217,6 +217,34 @@ test('sessions: a redirect or a new window that leaves the org stops the journey
   assert.deepEqual([inside.outcome, inside.saves], ['PASS', 1], show({ ...inside, stored: undefined }));
 });
 
+test('sessions: a browser that fails closes the run properly, and its error text never carries the login link', async () => {
+  const c = makeClient({ seed: 10 });
+  try {
+    const caseId = seedCase(c.world);
+    const wrap = (change) => ({ name: 'failing', open: async (o) => { const h = await c.driver.open(o); change(h); return h; } });
+    const ended = (r) => ({ outcome: r.outcome, code: r.code, run: J.getRun(c.root, r.run).state, job: getJob(c.root, r.job).state, leases: listLeases(c.root).filter((l) => l.live).length, text: JSON.stringify([r, payloadOf(c, r.evidence)]) });
+    // The browser does not start at all.
+    const noStart = ended(await c.run(JOURNEYS['scoped-save'], { caseId, subject: 'No browser' }, { driver: { name: 'broken', open: async () => { throw new Error("browserType.launchPersistentContext: Chromium distribution 'chrome' is not found"); } } }));
+    assert.deepEqual([noStart.outcome, noStart.code, noStart.run, noStart.job, noStart.leases], ['HOLD', 'DRIVER_ERROR', 'held', 'failed', 0], show(noStart));
+    assert.match(noStart.text, /The browser could not be started/);
+    // The browser fails on the login link and quotes the address in its error.
+    const onLogin = ended(await c.run(JOURNEYS['scoped-save'], { caseId, subject: 'No login' }, { driver: wrap((h) => { const goto = h.goto.bind(h); h.goto = async (u) => { if (u.includes('frontdoor')) throw new Error(`page.goto: net::ERR_CONNECTION_RESET at ${u}`); return goto(u); }; }) }));
+    assert.deepEqual([onLogin.outcome, onLogin.code, onLogin.run, onLogin.job, onLogin.leases], ['HOLD', 'LOGIN_FAILED', 'held', 'failed', 0], show(onLogin));
+    assert.doesNotMatch(onLogin.text, /otp=|OTP\d|frontdoor/);
+    // The browser fails in the middle of a step and quotes an address with a session value.
+    let looks = 0;
+    const midStep = ended(await c.run(JOURNEYS['scoped-save'], { caseId, subject: 'Lost page' }, { driver: wrap((h) => { const resolve = h.resolve.bind(h); h.resolve = async (l, o) => { looks += 1; if (looks === 2) throw Object.assign(new Error(`locator.count: Target page closed while loading https://${c.world.lightningHost}/lightning/r/Case/${caseId}/view?sid=00Dxx0000001gPL!AR8AQOnlyForThisTest.0000000001`), { name: 'TargetClosedError' }); return resolve(l, o); }; }) }));
+    assert.deepEqual([midStep.outcome, midStep.code, midStep.run, midStep.job, midStep.leases], ['HOLD', 'DRIVER_ERROR', 'held', 'failed', 0], show(midStep));
+    // An address that carried a session value keeps its host only.
+    assert.ok(midStep.text.includes(`The browser failed (TargetClosedError): locator.count: Target page closed while loading https://${c.world.lightningHost} [login link removed]`), midStep.text.slice(0, 400));
+    assert.doesNotMatch(midStep.text, /OnlyForThisTest|sid=/);
+    assert.equal(c.activations('Save'), 0);
+    assert.equal(J.safeText('see https://a.example.test/p/q?x=1#frag and https://b.example.test/secur/frontdoor.jsp?otp=abc then sid=abcdefghijkl'), 'see https://a.example.test/p/q and https://b.example.test [login link removed] then sid [removed]');
+    // After all three failures the same journey still runs: nothing was left locked or half open.
+    assert.equal((await c.run(JOURNEYS['scoped-save'], { caseId, subject: 'After the failures' })).outcome, 'PASS');
+  } finally { c.close(); }
+});
+
 // ------------------------------------------------------------------ executable journeys
 
 test('journeys: the same scoped action replays after every element got a new id, with the same data', async () => {
@@ -293,6 +321,10 @@ test('journeys: ids, CSS, positions and undeclared saves are refused when a jour
     assert.throws(() => J.registerJourney(c.root, changed), code('JOURNEY_CHANGED'));
     assert.throws(() => J.bindParams(base(), { caseId: seedCase(c.world), subject: 'write to someone.real@client.example' }, c.cfg.safety), code('BAD_PARAMS'));
     assert.throws(() => J.bindParams(base(), { caseId: 'not-an-id', subject: 'x' }, c.cfg.safety), code('BAD_PARAMS'));
+    // A journey file is read from inside the workspace only.
+    fs.writeFileSync(path.join(path.dirname(c.root), `outside-${path.basename(c.root)}.json`), JSON.stringify(base()));
+    assert.throws(() => J.readJourneyFile(c.root, `../outside-${path.basename(c.root)}.json`), code('OUTSIDE_ROOT'));
+    fs.rmSync(path.join(path.dirname(c.root), `outside-${path.basename(c.root)}.json`));
   } finally { c.close(); }
 });
 

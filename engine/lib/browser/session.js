@@ -156,7 +156,8 @@ export async function openSession(root, cfg, { org: orgName, persona = null, dri
     const foreign = (await session.handle.sessionHosts()).map((h) => String(h).toLowerCase().replace(/^\./, '')).filter((h) => !sameOrgHost(hosts, h));
     if (foreign.length) stop('SESSION_LEAK', `The browser profile of "${orgName}" holds a session of another site (${foreign.length} host(s)). One profile is never used for two orgs. Nothing was opened.`, { hosts: foreign.length });
     if (url) {
-      await session.handle.goto(url, { secret: true });
+      // An error of the browser can quote the address it was given. The link is a credential, so the error text is not passed on.
+      try { await session.handle.goto(url, { secret: true }); } catch (e) { url = null; stop('LOGIN_FAILED', `The browser could not open the one-time login link of "${orgName}" (${e.code || e.name || 'error'}). Nothing was clicked.`); }
       url = null;
       note(session, { type: 'login', host: hosts[0], note: 'signed in through a one-time link; the link is not kept' });
       touchIdentity(root, identity.id, 'login');

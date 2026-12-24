@@ -43,6 +43,18 @@ export function safeLocation(url) {
   return { host: u.hostname.toLowerCase(), origin: u.origin, path: login ? LOGIN_LINK : u.pathname, login };
 }
 
+/**
+ * Text that came from a driver or a browser error, made safe to keep or show:
+ * every address loses its query string, a login link loses its path too, and a
+ * session value written as name=value is cut out.
+ */
+export function safeText(text, max = 300) {
+  return String(text ?? '')
+    .replace(/https?:\/\/[^\s"'<>)]+/g, (u) => { const l = safeLocation(u); return l ? `${l.origin}${l.login ? ` ${LOGIN_LINK}` : l.path}` : '[address removed]'; })
+    .replace(/\b(sid|sid_Client|otp|access_token|refresh_token|sessionId)=[^\s;&"']+/gi, '$1 [removed]')
+    .slice(0, max);
+}
+
 // ------------------------------------------------------------------ the export gate
 
 const COOKIE_KEY = /^(cookie|cookies|set-cookie|cookiejar|storagestate|storage_state)$/i;
