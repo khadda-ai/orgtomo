@@ -89,6 +89,19 @@ if (topic.startsWith('project deploy start')) {
   }
   out({ status: 'Succeeded', files: copied.map((f) => ({ filePath: f, state: 'Changed' })) });
 }
+// ---- browser journeys (0.4): a login link that works once, on the host the test gave this org.
+// Same answer shape as the real CLI: { url, orgId, username } (plugin-org, lib/commands/org/open.js).
+if (topic.startsWith('org open') && state.browser?.hosts?.[alias]) {
+  if (!args.includes('--url-only')) out(null, 1, 'fake sf: only --url-only is supported');
+  const file = `${process.env.FAKE_SF_STATE}.links.json`;
+  const links = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const otp = `OTP${Object.keys(links).length + 1}X${alias.replace(/[^a-z0-9]/gi, '')}`;
+  const username = state.usernames?.[alias] || `${alias}@example.test`;
+  links[otp] = { alias, username, used: false };
+  fs.writeFileSync(file, JSON.stringify(links));
+  out({ url: `https://${state.browser.hosts[alias]}/secur/frontdoor.jsp?otp=${otp}&startURL=${encodeURIComponent(flag('--path') || '/lightning/page/home')}`, orgId: state.org_ids?.[alias] || '00D000000000001AAA', username });
+}
+// ---- end of the browser journeys block
 if (topic.startsWith('org open')) {
   if (!args.includes('--url-only')) out(null, 1, 'fake sf: only --url-only is supported');
   out({ url: `https://${alias}.sandbox.my.salesforce.com/secur/frontdoor.jsp?otp=ONE-TIME&startURL=${encodeURIComponent(flag('--path') || '/')}`, orgId: '00D000000000001AAA', username: `${alias}@example.test` });
