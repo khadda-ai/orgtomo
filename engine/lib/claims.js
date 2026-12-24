@@ -79,6 +79,55 @@ const TWO_READINGS = ['changed', 'unchanged'];
 const isPair = (a) => Boolean(a) && typeof a === 'object' && !Array.isArray(a) && Object.hasOwn(a, 'before') && Object.hasOwn(a, 'after');
 const oneReading = (what, op) => `${what} holds one reading, and "${op}" compares two. Read the record before the action and again after it, naming the first read (orgtomo org read ... --before <E###>), then assert on the second read`;
 
+/** Operators that ask how many rows a query found. */
+const COUNTS = ['count_equals', 'count_gte'];
+const flat = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
+const sameText = (a, b) => flat(a).toLowerCase() === flat(b).toLowerCase();
+
+/**
+ * What a stored query is about: the object it reads, its filter, its LIMIT, and whether its total is a number of
+ * records. Read from the query text the engine itself sent. Words inside a quoted text or inside brackets (a
+ * sub-query, a list of values) are not parts of the query.
+ * @param {string} soql
+ * @returns {{object: string, where: string|null, limit: number|null, counts_rows: boolean, other: string|null}|null}
+ *   other: a part that changes which rows come back and is not the filter (USING SCOPE, WITH DATA CATEGORY, OFFSET).
+ *   null: not a query this engine can read.
+ */
+export function queryShape(soql) {
+  const text = String(soql || '').trim();
+  const word = /(select|from|where|with|group\s+by|having|order\s+by|limit|offset|for)\b/iy;
+  const marks = [];
+  let depth = 0;
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) { if (ch === '\\') i += 1; else if (ch === "'") quoted = false; continue; }
+    if (ch === "'") { quoted = true; continue; }
+    if (ch === '(') { depth += 1; continue; }
+    if (ch === ')') { depth -= 1; continue; }
+    if (depth !== 0 || !/[A-Za-z]/.test(ch) || (i > 0 && /[A-Za-z0-9_.]/.test(text[i - 1]))) continue;
+    word.lastIndex = i;
+    const m = word.exec(text);
+    if (m) { marks.push({ word: m[1].toLowerCase().replace(/\s+/g, ' '), at: i, end: i + m[0].length }); i += m[0].length - 1; }
+  }
+  const from = marks.find((m) => m.word === 'from');
+  if (marks[0]?.word !== 'select' || marks[0].at !== 0 || !from) return null;
+  const part = (name) => { const k = marks.findIndex((m) => m.word === name && m.at > from.at); return k < 0 ? null : flat(text.slice(marks[k].end, marks[k + 1]?.at ?? text.length)); };
+  const source = flat(text.slice(from.end, marks.find((m) => m.at > from.at)?.at ?? text.length));
+  const object = /^[A-Za-z][A-Za-z0-9_]*/.exec(source)?.[0];
+  if (!object) return null;
+  const limit = /^\d+/.exec(part('limit') ?? '')?.[0];
+  // COUNT() counts records. COUNT(Id), SUM(...) and a GROUP BY give result lines: one line also when no record matches.
+  const sums = /\b(count_distinct|count|sum|avg|min|max)\s*\(\s*[^)\s]/i.test(text.slice(marks[0].end, from.at)) || marks.some((m) => m.word === 'group by');
+  const beside = source.slice(object.length).trim();
+  const other = [
+    /^((as\s+)?[A-Za-z][A-Za-z0-9_]*)?$/i.test(beside) ? null : beside,
+    part('with') && !/^(security_enforced|user_mode|system_mode)$/i.test(part('with')) ? `WITH ${part('with')}` : null,
+    part('offset') !== null ? `OFFSET ${part('offset')}` : null,
+  ].filter(Boolean).join(', ');
+  return { object, where: part('where') || null, limit: limit === undefined ? null : Number(limit), counts_rows: !sums, other: other || null };
+}
+
 /**
  * What a receipt is about and the value it holds for a field. The engine reads
  * this from the payload it stored; nothing an agent says afterwards changes it.
@@ -107,10 +156,19 @@ export function observationOf(receipt, payload) {
     }
     case 'soql': {
       const rows = p.records || [];
+      const q = queryShape(receipt.command);
       return {
-        subjects: ['query', ...rows.map((r) => r.Id).filter(Boolean)],
+        subjects: [...(q ? [`query:${q.object}`] : []), ...rows.map((r) => r.Id).filter(Boolean)],
         value(field, op, subject) {
-          if (op === 'count_equals' || op === 'count_gte') return { found: true, value: Number(p.total ?? rows.length) };
+          if (COUNTS.includes(op)) {
+            // A count is a count of something: the query of the receipt has to be the query the claim describes.
+            if (!q) return missing('the query of this receipt cannot be read, so it is not known what it counted');
+            if (q.other) return missing(`this query also narrows its rows with "${q.other}", which a count claim cannot name. Count with a plain query: SELECT COUNT() FROM ${q.object} WHERE ...`);
+            if (!q.counts_rows) return missing(`this query groups or sums its rows, so its total is the number of result lines, not the number of ${q.object} records. Count with SELECT COUNT() FROM ${q.object} ..., or select the rows themselves`);
+            if (!sameText(field, q.where)) return missing(!q.where ? `the query has no filter, the claim is about ${q.object} rows where "${flat(field)}"` : !flat(field) ? `the query counts ${q.object} rows where "${q.where}", and the claim names no filter. Say what was counted: --where "${q.where}"` : `the query counts ${q.object} rows where "${q.where}", the claim is about rows where "${flat(field)}"`);
+            const total = Number(p.total ?? rows.length);
+            return Number.isInteger(total) && total >= 0 ? { found: true, value: total, query: q } : missing('the receipt holds no total');
+          }
           if (TWO_READINGS.includes(op)) return missing(oneReading('a query result', op));
           const row = rows.find((r) => r.Id === subject);
           if (!row) return missing(`the query result holds no row ${subject}`);
@@ -159,6 +217,41 @@ function deployedAt(t, org) {
   const target = (t?.handoff?.targets || []).find((x) => x.org === org);
   return target?.deployed_at || null;
 }
+/** Why a receipt says nothing about the org as it is now, or null: it is older than the build, the last human deploy or a change a human made there. */
+function staleWhy(t, build, r) {
+  if (build && r.org === build.org && r.at <= build.at) return `is older than the current build (${build.id}). Observe again on the new build`;
+  const handed = deployedAt(t, r.org);
+  if (handed && r.at <= handed) return `is older than the human deploy to "${r.org}". Observe again after the deploy`;
+  if (t.fresh_after?.[r.org] && r.at <= t.fresh_after[r.org]) return `is older than the change a human made in "${r.org}". Observe again`;
+  return null;
+}
+
+/**
+ * A count of zero needs a control: a query on the same object, in the same org, on the same build, that does find
+ * rows. Without it nobody knows whether the filter matched nothing or the query could not see anything.
+ * @returns {string|null} why the zero cannot be accepted, or null when the control stands
+ */
+function controlProblem(root, key, c, r, q, { t, build }) {
+  const how = `A zero shows nothing until a query on ${q.object} in "${r.org}" is seen to find rows. Run one (orgtomo org query ${r.org} "SELECT Id FROM ${q.object} LIMIT 1" --ticket ${key}) and name its receipt: --control <E###>`;
+  if (!c.control) return `${c.receipt} found no ${q.object} rows, and the claim names no control. ${how}`;
+  const v = verifyReceipt(root, key, c.control);
+  if (!v.ok) return `the control ${c.control} cannot be used: ${v.reason}`;
+  const k = v.receipt;
+  const name = `the control ${c.control}`;
+  if (k.kind !== 'soql') return `${name} is "${k.kind}" evidence, not a query. ${how}`;
+  const kq = queryShape(k.command);
+  if (!kq) return `${name} is a query this engine cannot read. ${how}`;
+  if (k.origin === 'v3') return `${name} was recorded by Orgtomo 0.3 and proves nothing now`;
+  if (!k.ok) return `${name} records a query that did not succeed`;
+  if (k.actor === 'builder') return `${name} was produced by the builder. A control is run by whoever checks the change`;
+  if (k.org !== r.org) return `${name} is from "${k.org}", the count is from "${r.org}"`;
+  if (kq.object.toLowerCase() !== q.object.toLowerCase()) return `${name} reads ${kq.object}, the count is about ${q.object}`;
+  if (!kq.counts_rows) return `${name} groups or sums its rows, so it gives a result line also when no record matches. ${how}`;
+  if (!(Number(v.payload?.total ?? (v.payload?.records || []).length) > 0)) return `${name} found no rows either, so it shows nothing. ${how}`;
+  const old = staleWhy(t, build, k);
+  return old ? `${name} ${old}` : null;
+}
+
 function acceptanceIds(root, key) {
   const dir = layout(root).ticketDir(key);
   const u = readJson(path.join(dir, '01-understanding.json'), null);
@@ -176,7 +269,8 @@ export const getClaim = (root, key, id) => row(db(root).get('SELECT * FROM claim
  * Check one claim against a receipt and store the result.
  * @param {string} root
  * @param {string} key ticket key
- * @param {{acceptance?: string, subject: string, field?: string, operator: string, expected?: unknown, receipt: string, org?: string, persona?: string, critical?: boolean, depends_on?: string[]}} c
+ * @param {{acceptance?: string, subject: string, field?: string, operator: string, expected?: unknown, receipt: string, org?: string, persona?: string, critical?: boolean, depends_on?: string[], where?: string, control?: string}} c
+ *   A count (count_equals, count_gte) has the subject "query:<Object>", the filter of the query as `where`, and for a result of zero rows a `control`.
  * @param {{actor?: string}} who
  * @returns {object} the stored claim, with outcome PASS, FAIL or HOLD
  */
@@ -187,6 +281,13 @@ export function assertClaim(root, key, c, { actor = null } = {}) {
   if (!OPERATORS.includes(c.operator)) fail(`operator must be one of ${OPERATORS.join(', ')}.`, 'BAD_CLAIM');
   if (!/^E[0-9]{3,}$/.test(String(c.receipt || ''))) fail('A claim names the receipt that shows it (E###).', 'BAD_CLAIM');
   needExpected(c.operator, c.expected);
+  const counting = COUNTS.includes(c.operator);
+  if (counting && !/^query:[A-Za-z][A-Za-z0-9_]*$/.test(String(c.subject))) fail('A count claim says what was counted: --subject query:<Object> (for example query:Case), and --where "<condition>" when the query has a filter. The receipt has to be exactly that query.', 'BAD_CLAIM');
+  if (!counting && c.where !== undefined) fail('--where belongs to a count claim (count_equals, count_gte): it is the filter of the query that was counted.', 'BAD_CLAIM');
+  if (!counting && c.control !== undefined) fail('--control belongs to a count claim (count_equals, count_gte): it is the query that shows a zero is real.', 'BAD_CLAIM');
+  if (c.control !== undefined && !/^E[0-9]{3,}$/.test(String(c.control))) fail('The control of a count is a receipt of a query (--control E###).', 'BAD_CLAIM');
+  // For a count the "field" of the claim is the filter of the query: it is part of what the claim is about.
+  const field = counting ? flat(c.where ?? c.field) || null : c.field || null;
   if (actor === 'builder') fail('The Builder does not check its own work. A claim is asserted by the Tester, the Lead or a human.', 'WRONG_ACTOR');
   const holds = [];
   let actual;
@@ -205,21 +306,29 @@ export function assertClaim(root, key, c, { actor = null } = {}) {
     if (c.org && r.org !== c.org) holds.push(`${c.receipt} is from "${r.org}", the claim is about "${c.org}"`);
     if (c.persona && scope.persona !== c.persona) holds.push(`${c.receipt} was observed ${scope.persona ? `as "${scope.persona}"` : 'as the administrator login'}, the claim is about "${c.persona}"`);
     if (c.acceptance && !acceptanceIds(root, key).has(c.acceptance)) holds.push(`${c.acceptance} is not an acceptance criterion of this ticket`);
-    if (build && r.org === build.org && r.at <= build.at) holds.push(`${c.receipt} is older than the current build (${build.id}). Observe again on the new build`);
-    const handed = deployedAt(t, r.org);
-    if (handed && r.at <= handed) holds.push(`${c.receipt} is older than the human deploy to "${r.org}". Observe again after the deploy`);
-    if (t.fresh_after?.[r.org] && r.at <= t.fresh_after[r.org]) holds.push(`${c.receipt} is older than the change a human made in "${r.org}". Observe again`);
+    const old = staleWhy(t, build, r);
+    if (old) holds.push(`${c.receipt} ${old}`);
     // A test run that reported its methods did observe something, also when a method failed: that failure is the observation.
     const reported = ['apex-test', 'jest'].includes(r.kind) && (v.payload?.methods || []).length > 0;
     if (!toolOk && !reported) holds.push(`${c.receipt} records a tool run that did not succeed, so nothing was observed`);
     const obs = observationOf(r, v.payload);
-    if (!obs.subjects.includes(c.subject)) holds.push(`${c.receipt} is about ${obs.subjects.slice(0, 3).join(', ') || 'something else'}, not about ${c.subject}`);
+    // an object name is the same name in any letter case
+    const about = (x) => (counting ? String(x).toLowerCase() : x);
+    if (!obs.subjects.some((x) => about(x) === about(c.subject))) holds.push(`${c.receipt} is about ${obs.subjects.slice(0, 3).join(', ') || 'something else'}, not about ${c.subject}`);
     if (!holds.length) {
-      const got = obs.value(c.field || null, c.operator, c.subject);
+      const got = obs.value(field, c.operator, c.subject);
       if (!got.found) holds.push(got.why);
       // whatever kind the receipt is: without a value from before there is nothing to compare with
       else if (TWO_READINGS.includes(c.operator) && !isPair(got.value)) holds.push(oneReading(c.receipt, c.operator));
-      else actual = got.value;
+      else if (counting) {
+        const q = got.query;
+        const n = got.value;
+        scope.query = { object: q.object, where: q.where, limit: q.limit };
+        // A result that reached its LIMIT is "at least this many". That is enough for count_gte when the number is reached, and for nothing else.
+        if (q.limit !== null && n >= q.limit && !(c.operator === 'count_gte' && n >= c.expected)) holds.push(`${c.receipt} stopped at its LIMIT of ${q.limit}, so the result may be cut: there can be more than ${n} row(s). Count without a row limit (SELECT COUNT() FROM ${q.object}${q.where ? ` WHERE ${q.where}` : ''}), or raise the LIMIT above the number you expect`);
+        if (n === 0) { const why = controlProblem(root, key, c, r, q, { t, build }); if (why) holds.push(why); else scope.control = c.control; }
+        if (!holds.length) actual = n;
+      } else actual = got.value;
     }
   }
   const outcome = holds.length ? 'HOLD' : COMPARE[c.operator](actual, c.expected) ? 'PASS' : 'FAIL';
@@ -229,16 +338,17 @@ export function assertClaim(root, key, c, { actor = null } = {}) {
     const cid = `CL-${s.nextCounter(`claim:${key}`)}`;
     // An earlier check of the same thing: a hold is replaced by the new check. A pass or a fail is replaced only by a check on a newer build;
     // on the same build both stay, so a result that flips without a change cannot quietly turn green.
-    for (const old of s.all("SELECT id, outcome, scope FROM claims WHERE ticket = ? AND status = 'current' AND COALESCE(acceptance, '') = ? AND subject = ? AND COALESCE(field, '') = ? AND operator = ?", key, c.acceptance || '', String(c.subject), c.field || '', c.operator)) {
+    for (const old of s.all("SELECT id, outcome, scope FROM claims WHERE ticket = ? AND status = 'current' AND COALESCE(acceptance, '') = ? AND subject = ? AND COALESCE(field, '') = ? AND operator = ?", key, c.acceptance || '', String(c.subject), field || '', c.operator)) {
       const o = JSON.parse(old.scope);
       if ((o.want?.org || null) !== (c.org || null) || (o.want?.persona || null) !== (c.persona || null)) continue;
       if (old.outcome === 'HOLD' || (o.artifact || null) !== (build?.id || null)) s.run("UPDATE claims SET status = 'superseded', revoked_at = ?, revoked_reason = ? WHERE ticket = ? AND id = ?", nowIso(), `checked again as ${cid}`, key, old.id);
     }
     s.run('INSERT INTO claims (ticket, id, acceptance, subject, field, operator, expected, actual, receipt, outcome, tool_ok, reasons, scope, critical, deps_complete, asserted_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      key, cid, c.acceptance || null, String(c.subject), c.field || null, c.operator, JSON.stringify(c.expected ?? null), actual === undefined ? null : JSON.stringify(actual), c.receipt, outcome,
+      key, cid, c.acceptance || null, String(c.subject), field, c.operator, JSON.stringify(c.expected ?? null), actual === undefined ? null : JSON.stringify(actual), c.receipt, outcome,
       toolOk === null ? null : toolOk ? 1 : 0, JSON.stringify(holds), JSON.stringify({ ...scope, want: { org: c.org || null, persona: c.persona || null } }), c.critical === false ? 0 : 1, deps.length ? 1 : 0, actor, nowIso());
     const link = (kind, to) => s.run('INSERT OR IGNORE INTO deps (ticket, from_kind, from_id, to_kind, to_id) VALUES (?, ?, ?, ?, ?)', key, 'claim', cid, kind, to);
     link('receipt', c.receipt);
+    if (scope.control) link('receipt', scope.control);
     if (c.acceptance) link('intent', `${key}:${c.acceptance}`);
     if (build) link('artifact', build.id);
     for (const d of deps) link('component', d);

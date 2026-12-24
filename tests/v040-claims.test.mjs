@@ -10,7 +10,7 @@ import { makeWorkspace, cleanup, fakeState, HERE } from './helpers.mjs';
 import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
 import { addEvidence } from '../engine/lib/evidence.js';
-import { assertClaim, acceptanceStatus } from '../engine/lib/claims.js';
+import { assertClaim, acceptanceStatus, dependenciesOf, queryShape } from '../engine/lib/claims.js';
 import { closeStore } from '../engine/lib/store.js';
 
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
@@ -119,5 +119,164 @@ test('claim assert on the command line: --expected is asked for, and nothing is 
     assert.deepEqual(JSON.parse(cli(['claim', 'list', 'EXP-2']).stdout), [], 'a refused claim leaves no record');
     const ok = cli([...base, '--field', 'Status', '--op', 'equals', '--expected', 'null']);
     assert.equal(JSON.parse(ok.stdout).outcome, 'PASS', ok.stderr);
+  } finally { cleanup(ws); }
+});
+
+// ------------------------------------------------------------------ counting rows
+
+const MEDIUM = "FROM Case WHERE Priority = 'Medium'";
+const twoMedium = [{ attributes: { type: 'Case' }, Id: '500000000000001AAA' }, { attributes: { type: 'Case' }, Id: '500000000000002AAA' }];
+const ask = (ws, key, soql, more = {}) => O.query(ws.root, ws.cfg, { org: 'dev', soql, key, actor: 'tester', ...more });
+const held = (x, re) => { assert.equal(x.outcome, 'HOLD', `${x.id}: ${JSON.stringify([x.actual, x.reasons])}`); assert.match(x.reasons.join(' | '), re); assert.equal(x.actual, undefined, 'a hold takes no value from the receipt'); return x; };
+
+test('count claims: the claim says what was counted, and the receipt has to be exactly that query', () => {
+  const ws = makeWorkspace();
+  try {
+    builtTicket(ws, 'CNT-1');
+    fakeState(ws, { queries: { [MEDIUM]: twoMedium, "FROM Case c WHERE Priority = 'Medium'": twoMedium, "FROM Case USING SCOPE mine WHERE Priority = 'Medium'": twoMedium } });
+    const two = ask(ws, 'CNT-1', "SELECT Id FROM Case WHERE Priority = 'Medium' LIMIT 50");
+    assert.equal(two.total, 2);
+    const count = (c) => claim(ws, 'CNT-1', { operator: 'count_equals', expected: 2, receipt: two.evidence, critical: false, ...c });
+    // "some query returned 2 rows" is not a claim: it has to say which rows
+    for (const subject of ['query', 'query:', 'Case', CASE]) assert.throws(() => count({ subject }), (e) => e.code === 'BAD_CLAIM' && /A count claim says what was counted: --subject query:<Object>/.test(e.message), subject);
+    assert.throws(() => claim(ws, 'CNT-1', { subject: CASE, field: 'Status', operator: 'is_null', where: "Priority = 'Medium'", receipt: two.evidence }), (e) => e.code === 'BAD_CLAIM' && /--where belongs to a count/.test(e.message));
+    // the object and the filter of the claim are the object and the filter of the query
+    const ok = count({ acceptance: 'AC1', subject: 'query:Case', where: "Priority = 'Medium'", critical: true });
+    assert.deepEqual([ok.outcome, ok.actual, ok.subject, ok.field], ['PASS', 2, 'query:Case', "Priority = 'Medium'"]);
+    assert.deepEqual(ok.scope.query, { object: 'Case', where: "Priority = 'Medium'", limit: 50 });
+    assert.equal(count({ subject: 'query:case', where: "priority  =  'Medium'" }).outcome, 'PASS', 'letter case and spacing of the query text do not matter');
+    assert.deepEqual([count({ subject: 'query:Case', where: "Priority = 'Medium'", expected: 3 }).outcome, count({ subject: 'query:Case', where: "Priority = 'Medium'", operator: 'count_gte', expected: 2 }).outcome], ['FAIL', 'PASS']);
+    // a sound receipt about something else
+    held(count({ subject: 'query:Account', where: "Priority = 'Medium'" }), /is about query:Case, .*not about query:Account/);
+    held(count({ subject: 'query:Case', where: "Priority = 'High'" }), /counts Case rows where "Priority = 'Medium'", the claim is about rows where "Priority = 'High'"/);
+    held(count({ subject: 'query:Case' }), /counts Case rows where "Priority = 'Medium'", and the claim names no filter/);
+    held(count({ subject: 'query:Case', where: 'Priority != null', receipt: ask(ws, 'CNT-1', 'SELECT Id FROM Case LIMIT 50').evidence, expected: 1 }), /has no filter, the claim is about Case rows where "Priority != null"/);
+    // a narrower query does not count what the claim says, also when the claim's words are inside it
+    const narrow = ask(ws, 'CNT-1', "SELECT Id FROM Case WHERE Priority = 'Medium' AND Status = 'Closed' LIMIT 50");
+    held(count({ subject: 'query:Case', where: "Priority = 'Medium'", receipt: narrow.evidence }), /the claim is about rows where "Priority = 'Medium'"/);
+    // words inside a text or inside a sub-query are not parts of the query
+    const tricky = ask(ws, 'CNT-1', "SELECT Id, (SELECT Id FROM Contacts LIMIT 1) FROM Case WHERE Priority = 'Medium' AND Subject != 'from Account where x limit 1' ORDER BY Id LIMIT 50");
+    assert.equal(count({ subject: 'query:Case', where: "Priority = 'Medium' AND Subject != 'from Account where x limit 1'", receipt: tricky.evidence }).outcome, 'PASS');
+    // the total of a query that groups or sums is the number of result lines, not of records
+    const summed = ask(ws, 'CNT-1', "SELECT COUNT(Id) FROM Case WHERE Priority = 'Medium'");
+    held(count({ subject: 'query:Case', where: "Priority = 'Medium'", receipt: summed.evidence }), /groups or sums its rows/);
+    const grouped = ask(ws, 'CNT-1', "SELECT Status FROM Case WHERE Priority = 'Medium' GROUP\n      BY Status LIMIT 50");
+    held(count({ subject: 'query:Case', where: "Priority = 'Medium'", receipt: grouped.evidence }), /groups or sums its rows/);
+    // a part of the query that changes which rows come back, and that the claim cannot name
+    for (const [soql, re] of [["SELECT Id FROM Case USING SCOPE mine WHERE Priority = 'Medium' LIMIT 50", /also narrows its rows with "USING SCOPE mine"/], ["SELECT Id FROM Case WHERE Priority = 'Medium' LIMIT 50 OFFSET 10", /also narrows its rows with "OFFSET 10"/]]) held(count({ subject: 'query:Case', where: "Priority = 'Medium'", receipt: ask(ws, 'CNT-1', soql).evidence }), re);
+    assert.equal(count({ subject: 'query:Case', where: "Priority = 'Medium'", receipt: ask(ws, 'CNT-1', "SELECT Id FROM Case c WHERE Priority = 'Medium' WITH SECURITY_ENFORCED LIMIT 50").evidence }).outcome, 'PASS', 'an alias and a security clause do not change what is counted');
+    const counted = ask(ws, 'CNT-1', "SELECT COUNT() FROM Case WHERE Priority = 'Medium'");
+    assert.equal(count({ subject: 'query:Case', where: "Priority = 'Medium'", receipt: counted.evidence }).outcome, 'PASS');
+    assert.deepEqual(acceptanceStatus(ws.root, 'CNT-1', { org: 'dev' }).map((a) => `${a.id}:${a.outcome}`), ['AC1:PASS', 'AC2:NONE']);
+  } finally { cleanup(ws); }
+});
+
+test('count claims: the object, the filter and the LIMIT are read from the query text the engine sent', () => {
+  const shape = (q) => { const x = queryShape(q); return x && [x.object, x.where, x.limit, x.counts_rows, x.other]; };
+  assert.deepEqual(shape("SELECT Id FROM Case WHERE Priority = 'Medium' LIMIT 5"), ['Case', "Priority = 'Medium'", 5, true, null]);
+  assert.deepEqual(shape('select id from case limit 1'), ['case', null, 1, true, null]);
+  assert.deepEqual(shape('SELECT COUNT() FROM Case'), ['Case', null, null, true, null]);
+  assert.deepEqual(shape("SELECT Id FROM Order WHERE Status = 'Draft' ORDER BY CreatedDate DESC LIMIT 20"), ['Order', "Status = 'Draft'", 20, true, null], 'an object called Order is not the start of ORDER BY');
+  assert.deepEqual(shape("SELECT Id FROM Group WHERE Type = 'Queue' LIMIT 3"), ['Group', "Type = 'Queue'", 3, true, null]);
+  assert.deepEqual(shape("SELECT Id, Limit__c, (SELECT Id FROM Cases WHERE IsClosed = false LIMIT 2) FROM Account WHERE Id IN (SELECT AccountId FROM Case WHERE Origin = 'Web' LIMIT 9) AND Name != 'It''s from here where limit 1' LIMIT 7"), ['Account', "Id IN (SELECT AccountId FROM Case WHERE Origin = 'Web' LIMIT 9) AND Name != 'It''s from here where limit 1'", 7, true, null]);
+  assert.deepEqual(shape("SELECT Id FROM Case WHERE Subject = 'a \\' limit 1 from x' LIMIT 4"), ['Case', "Subject = 'a \\' limit 1 from x'", 4, true, null], 'a quote with a backslash before it does not end the text');
+  assert.deepEqual(shape('SELECT Status, COUNT(Id) n FROM Case GROUP BY Status LIMIT 5'), ['Case', null, 5, false, null]);
+  assert.deepEqual(shape('SELECT MAX(CreatedDate) FROM Case'), ['Case', null, null, false, null]);
+  for (const q of ['', 'UPDATE Case SET x = 1', 'SELECT Id', 'SELECT Id FROM (', "FIND {x} IN ALL FIELDS"]) assert.equal(queryShape(q), null, q);
+});
+
+test('count claims: a result that reached its LIMIT may be cut; it shows "at least", never "exactly"', () => {
+  const ws = makeWorkspace();
+  try {
+    builtTicket(ws, 'CNT-2');
+    fakeState(ws, { queries: { [MEDIUM]: twoMedium } });
+    const about = { subject: 'query:Case', where: "Priority = 'Medium'" };
+    const cut = ask(ws, 'CNT-2', "SELECT Id FROM Case WHERE Priority = 'Medium' LIMIT 2");
+    assert.equal(cut.total, 2);
+    held(claim(ws, 'CNT-2', { acceptance: 'AC1', ...about, operator: 'count_equals', expected: 2, receipt: cut.evidence }), /stopped at its LIMIT of 2, so the result may be cut.*SELECT COUNT\(\) FROM Case WHERE Priority = 'Medium'/);
+    assert.equal(acceptanceStatus(ws.root, 'CNT-2', { org: 'dev' }).find((a) => a.id === 'AC1').outcome, 'HOLD');
+    // "at least 2" is shown by two rows, cut or not; "at least 3" is not shown and not refuted
+    assert.equal(claim(ws, 'CNT-2', { ...about, operator: 'count_gte', expected: 2, receipt: cut.evidence, critical: false }).outcome, 'PASS');
+    held(claim(ws, 'CNT-2', { ...about, operator: 'count_gte', expected: 3, receipt: cut.evidence, critical: false }), /stopped at its LIMIT of 2/);
+    // the same rows under a LIMIT they do not reach are an exact count
+    const whole = ask(ws, 'CNT-2', "SELECT Id FROM Case WHERE Priority = 'Medium' LIMIT 3");
+    const exact = claim(ws, 'CNT-2', { acceptance: 'AC1', ...about, operator: 'count_equals', expected: 2, receipt: whole.evidence });
+    assert.deepEqual([exact.outcome, exact.actual], ['PASS', 2]);
+    assert.equal(acceptanceStatus(ws.root, 'CNT-2', { org: 'dev' }).find((a) => a.id === 'AC1').outcome, 'PASS');
+  } finally { cleanup(ws); }
+});
+
+test('count claims: zero rows need a control: a query on the same object in the same org that does find rows', () => {
+  const ws = makeWorkspace();
+  try {
+    builtTicket(ws, 'CNT-3');
+    fakeState(ws, { queries: { "FROM Case WHERE Priority = 'Urgent'": [], 'FROM Account WHERE Name': [], 'FROM Case WHERE IsClosed': [] } });
+    const about = { acceptance: 'AC1', subject: 'query:Case', where: "Priority = 'Urgent'", operator: 'count_equals', expected: 0 };
+    const zero = ask(ws, 'CNT-3', "SELECT Id FROM Case WHERE Priority = 'Urgent' LIMIT 5");
+    assert.equal(zero.total, 0);
+    // a query about something else that matches nothing is not "there are no such cases"
+    const other = ask(ws, 'CNT-3', "SELECT Id FROM Account WHERE Name = 'no such account' LIMIT 5");
+    held(claim(ws, 'CNT-3', { ...about, receipt: other.evidence }), /is about query:Account, not about query:Case/);
+    held(claim(ws, 'CNT-3', { ...about, subject: 'query:Account', where: "Name = 'no such account'", receipt: other.evidence, acceptance: undefined, critical: false }), /found no Account rows, and the claim names no control/);
+    // the right query, and still: zero by itself shows nothing
+    held(claim(ws, 'CNT-3', { ...about, receipt: zero.evidence }), /found no Case rows, and the claim names no control.*--control <E###>/);
+    assert.equal(acceptanceStatus(ws.root, 'CNT-3', { org: 'dev' }).find((a) => a.id === 'AC1').outcome, 'HOLD');
+    // a zero is not a failure either: "at least one" is not refuted by a query nobody showed to work
+    held(claim(ws, 'CNT-3', { ...about, operator: 'count_gte', expected: 1, receipt: zero.evidence, acceptance: undefined, critical: false }), /names no control/);
+    // controls that show nothing
+    const withControl = (control, more = {}) => claim(ws, 'CNT-3', { ...about, receipt: zero.evidence, control, ...more });
+    const accounts = ask(ws, 'CNT-3', 'SELECT Id FROM Account LIMIT 1');
+    const empty = ask(ws, 'CNT-3', 'SELECT Id FROM Case WHERE IsClosed = true LIMIT 5');
+    const summed = ask(ws, 'CNT-3', 'SELECT COUNT(Id) FROM Case');
+    const inUat = O.query(ws.root, ws.cfg, { org: 'uat', soql: 'SELECT Id FROM Case LIMIT 1', key: 'CNT-3', actor: 'tester' });
+    const byBuilder = ask(ws, 'CNT-3', 'SELECT Id FROM Case LIMIT 1', { actor: 'builder' });
+    caseIs(ws, { Subject: 'Printer', Status: 'New' });
+    const aRead = read(ws, 'CNT-3');
+    held(withControl(accounts.evidence), /the control E\d+ reads Account, the count is about Case/);
+    held(withControl(empty.evidence), /the control E\d+ found no rows either/);
+    held(withControl(zero.evidence), /the control E\d+ found no rows either/);
+    held(withControl(summed.evidence), /the control E\d+ groups or sums its rows/);
+    held(withControl(inUat.evidence), /the control E\d+ is from "uat", the count is from "dev"/);
+    held(withControl(byBuilder.evidence), /the control E\d+ was produced by the builder/);
+    held(withControl(aRead.evidence), /the control E\d+ is "record-read" evidence, not a query/);
+    held(withControl('E777'), /the control E777 cannot be used: E777 is not in the ledger/);
+    assert.throws(() => withControl('the query above'), (e) => e.code === 'BAD_CLAIM' && /--control E###/.test(e.message));
+    assert.throws(() => claim(ws, 'CNT-3', { subject: CASE, field: 'Status', operator: 'not_null', receipt: aRead.evidence, control: accounts.evidence }), (e) => e.code === 'BAD_CLAIM' && /--control belongs to a count/.test(e.message));
+    // the control that does: Case rows exist and can be read in dev
+    const cases = ask(ws, 'CNT-3', 'SELECT Id FROM Case LIMIT 1');
+    assert.equal(cases.total, 1);
+    const pass = withControl(cases.evidence);
+    assert.deepEqual([pass.outcome, pass.actual, pass.scope.control], ['PASS', 0, cases.evidence]);
+    assert.deepEqual(dependenciesOf(ws.root, 'CNT-3', { kind: 'claim', id: pass.id }).filter((d) => d.kind === 'receipt').map((d) => d.id).sort(), [zero.evidence, cases.evidence].sort(), 'the claim rests on both receipts');
+    assert.equal(acceptanceStatus(ws.root, 'CNT-3', { org: 'dev' }).find((a) => a.id === 'AC1').outcome, 'PASS');
+    // with a control the zero is an observation, so an expectation of more is a real failure
+    assert.equal(claim(ws, 'CNT-3', { ...about, operator: 'count_gte', expected: 1, receipt: zero.evidence, control: cases.evidence, acceptance: undefined, critical: false }).outcome, 'FAIL');
+    // a control from before the current build says nothing about the org as it is now
+    fs.appendFileSync(path.join(ws.root, 'source/dev/force-app/main/default/classes/CaseService.cls'), '\n// second build\n');
+    O.deploy(ws.root, ws.cfg, { key: 'CNT-3', paths: ['source/dev/force-app/main/default/classes/CaseService.cls'], actor: 'builder', ticket: T.loadTicket(ws.root, 'CNT-3') });
+    const zeroAgain = ask(ws, 'CNT-3', "SELECT Id FROM Case WHERE Priority = 'Urgent' LIMIT 5");
+    held(claim(ws, 'CNT-3', { ...about, receipt: zeroAgain.evidence, control: cases.evidence }), /the control E\d+ is older than the current build/);
+  } finally { cleanup(ws); }
+});
+
+test('claim assert on the command line: a count names its object, its filter and, for zero, its control', () => {
+  const ws = makeWorkspace();
+  try {
+    builtTicket(ws, 'CNT-4');
+    fakeState(ws, { queries: { "FROM Case WHERE Priority = 'Urgent'": [] } });
+    const zero = ask(ws, 'CNT-4', "SELECT Id FROM Case WHERE Priority = 'Urgent' LIMIT 5");
+    const cases = ask(ws, 'CNT-4', 'SELECT Id FROM Case LIMIT 1');
+    closeStore(ws.root);
+    const cli = (args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', cwd: ws.root, env: { ...process.env, ORGTOMO_WORKSPACE: ws.root, ORGTOMO_ACTOR: 'tester' } });
+    const base = ['claim', 'assert', 'CNT-4', '--ac', 'AC1', '--op', 'count_equals', '--expected', '0', '--evidence', zero.evidence, '--org', 'dev'];
+    const bare = cli([...base, '--subject', 'query']);
+    assert.deepEqual([bare.status, JSON.parse(bare.stderr).code], [2, 'BAD_CLAIM'], bare.stdout);
+    const noControl = JSON.parse(cli([...base, '--subject', 'query:Case', '--where', "Priority = 'Urgent'"]).stdout);
+    assert.equal(noControl.outcome, 'HOLD');
+    assert.match(noControl.reasons.join(' '), /names no control/);
+    const done = cli([...base, '--subject', 'query:Case', '--where', "Priority = 'Urgent'", '--control', cases.evidence]);
+    assert.equal(JSON.parse(done.stdout).outcome, 'PASS', done.stderr);
+    const listed = JSON.parse(cli(['claim', 'list', 'CNT-4', '--current']).stdout);
+    assert.deepEqual(listed.map((c) => [c.subject, c.field, c.operator, c.expected, c.actual, c.outcome, c.control]), [['query:Case', "Priority = 'Urgent'", 'count_equals', 0, 0, 'PASS', cases.evidence]]);
   } finally { cleanup(ws); }
 });

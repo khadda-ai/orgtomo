@@ -1,4 +1,6 @@
 // orgtomo claim assert | list | show | status
+//   assert <KEY> --ac <id> --subject <record id | Test.method | Type:Name> [--field <name>] --op <operator> [--expected <JSON>] --evidence <E###>
+//   a count:  --subject query:<Object> [--where "<filter of the query>"] --op count_equals|count_gte --expected <n> --evidence <E###> [--control <E###>]
 import { assertClaim, listClaims, getClaim, acceptanceStatus, OPERATORS } from '../claims.js';
 import { loadTicket } from '../ticket.js';
 import { fail } from '../util.js';
@@ -17,13 +19,15 @@ export default function claim({ root, sub, pos, opt, actor, need, list }) {
       acceptance: text(opt.ac), subject: need(text(opt.subject), '--subject <record id, test name or component>'), field: text(opt.field),
       operator: need(text(opt.op), `--op <${OPERATORS.join('|')}>`), expected: parseExpected(opt.expected), receipt: need(text(opt.evidence), '--evidence <E###>'),
       org: text(opt.org), persona: text(opt.persona), critical: opt['not-critical'] ? false : true, depends_on: list(opt['depends-on']),
+      // a count: the filter of the query that was counted, and the query that shows a zero is real
+      where: text(opt.where), control: text(opt.control),
     }, { actor });
     return {
       claim: c.id, outcome: c.outcome, acceptance: c.acceptance, expected: c.expected, actual: c.actual, tool_succeeded: c.tool_ok, reasons: c.reasons.length ? c.reasons : undefined,
       next: c.outcome === 'PASS' ? `Name ${c.id} under "checks" of the result that covers ${c.acceptance || 'it'}.` : c.outcome === 'FAIL' ? 'The org does not hold the expected value. Report it as a failure; do not look for another receipt that agrees.' : 'This receipt cannot stand behind the claim. Read the reasons, observe again the right way, and assert again.',
     };
   }
-  if (!sub || sub === 'list') return listClaims(root, key, { acceptance: text(opt.ac), current: Boolean(opt.current) }).map(({ id, acceptance, subject, field, operator, expected, actual, receipt, outcome, status, reasons, scope }) => ({ id, acceptance, subject, field, operator, expected, actual, receipt, outcome, status, org: scope.org, persona: scope.persona, observer: scope.observer, reasons: reasons.length ? reasons : undefined }));
+  if (!sub || sub === 'list') return listClaims(root, key, { acceptance: text(opt.ac), current: Boolean(opt.current) }).map(({ id, acceptance, subject, field, operator, expected, actual, receipt, outcome, status, reasons, scope }) => ({ id, acceptance, subject, field, operator, expected, actual, receipt, control: scope.control || undefined, outcome, status, org: scope.org, persona: scope.persona, observer: scope.observer, reasons: reasons.length ? reasons : undefined }));
   if (sub === 'show') return getClaim(root, key, need(pos[1], 'claim id (CL-n)')) || fail(`No claim ${pos[1]} on ${key}.`, 'NO_CLAIM');
   if (sub === 'status') return acceptanceStatus(root, key, { org: text(opt.org) });
   return fail('Use: orgtomo claim assert|list|show|status <KEY> ...');

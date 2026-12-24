@@ -123,11 +123,19 @@ Actions that only a person may take and that have no slash command of their own.
 
 `orgtomo org read <org> <Object> <record id> --field <A,B> --ticket <KEY> [--as <persona>] [--before <E###>]` reads one record and stores what it holds as a structured observation.  
 `orgtomo claim assert <KEY> --ac <AC id> --subject <record id | Test.method | Type:Name> [--field <name>] --op <operator> [--expected <JSON>] --evidence <E###> [--org <org>] [--persona <name>] [--depends-on <Type:Name>]` checks one statement. The engine reads the actual value from the receipt and answers `PASS`, `FAIL` (the tool worked, the value is another one) or `HOLD` (the receipt cannot stand behind this claim, with the reason).  
+`orgtomo claim assert <KEY> --ac <AC id> --subject query:<Object> [--where "<filter>"] --op count_equals|count_gte --expected <n> --evidence <E###> [--control <E###>]` checks how many rows a query found (see "Count claims" below).  
 `orgtomo claim list <KEY> [--ac <id>] [--current]`, `orgtomo claim show <KEY> <CL-n>`, `orgtomo claim status <KEY> [--org <org>]`.
 
 Operators: `equals`, `not_equals`, `is_null`, `not_null`, `contains`, `not_contains`, `in`, `gte`, `lte`, `count_equals`, `count_gte`, `changed`, `unchanged`. A claim is asserted by the Tester, the Lead, the Reviewer or a human; never by the Builder.
 
 Every operator except `is_null`, `not_null`, `changed` and `unchanged` needs `--expected`. `--expected null` is a value; no `--expected` at all is refused (`BAD_CLAIM`), and so is an empty text for `contains` and `not_contains`. A refused claim is not stored.
+
+**Count claims.** A count says what was counted, and the receipt has to be exactly that query.
+
+- `--subject query:<Object>` names the object of the query (`query:Case`). `--where "<filter>"` repeats the filter of the query, word for word (letter case and spacing do not matter). A query without a filter is claimed without `--where`. A receipt whose query reads another object, or has another filter, is a `HOLD`.
+- A result that reached the `LIMIT` of its query may be cut. For `count_equals` that is a `HOLD`. For `count_gte` it passes only when the rows that came back already reach the number. To count exactly, use `SELECT COUNT() FROM <Object> WHERE ...` (it needs no `LIMIT`), or a `LIMIT` above the number you expect.
+- A result of zero rows needs a control: `--control <E###>` names a query on the same object, in the same org, on the same build, that does find rows. Without it the zero is a `HOLD`: nobody knows whether the filter matched nothing or the query could not see anything.
+- A query that groups or sums (`COUNT(Id)`, `SUM(...)`, `GROUP BY`) gives result lines, not a number of records, and a query with `OFFSET` or `USING SCOPE` leaves rows out. Both are a `HOLD` for a count.
 
 `changed` and `unchanged` compare two readings of one field. They work only on a record read that was made with `--before <E###>` (or a journey that read the record before and after). A query row, a test run or a record read once holds one reading: the answer is `HOLD`.
 
