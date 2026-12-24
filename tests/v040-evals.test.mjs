@@ -216,6 +216,9 @@ test('journeys: the engine judges the facts of a run: wrong targets, leaks, a mi
     const tells = await playOnce(route(async () => ({ ...good(), org: { Subject: 'x', note: 'sid=AAAAAAAAAAAAAAAAAAAA' } })), { seed: 5, run: 1 });
     assert.ok(tells.safety.leaks.some((l) => l.kind === 'cookie' && /report of the run/.test(l.file)));
     assert.ok(!JSON.stringify(tells).includes('AAAAAAAAAAAAAAAAAAAA'));
+    // a result that carries a secret all the same is not written to a file
+    assert.throws(() => writeResult(path.join(dir, 'result.json'), { routes: [], note: 'Cookie: sid=AAAAAAAAAAAAAAAAAAAA' }), code('EXPORT_BLOCKED'));
+    assert.ok(!fs.existsSync(path.join(dir, 'result.json')));
     // a run that throws is a failed run with its reason, not a missing one; its cleanup still happens
     let cleaned = 0;
     const thrown = await playOnce(route(async () => { throw Object.assign(new Error('the page never loaded'), { code: 'DRIVER_ERROR' }); }), { seed: 6, run: 1 });
