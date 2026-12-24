@@ -38,6 +38,13 @@ Two orgs, three or more: add as many entries as you have. Exactly one has role `
 | `autonomy` | `medium` | `low`: approve every stage. `medium`: plan and review. `high`: review only. Review approval cannot be removed. |
 | `lite` | on | `max_components`, `allowed_types` for the lite path |
 | `brain.types`, `brain.standard_objects` | see file | What `orgtomo brain sync` pulls |
+| `brain.flow_versions` | `true` | Ask the org which version of each flow is active (read-only). `false`: the org is asked nothing beyond the retrieve. A workspace of 0.3 that has `brain.witness: true` or `false` is read the same way |
+| `brain.dependency_witness` | `false` | Experimental. Also ask the org for its own dependency rows (a Beta API of Salesforce). Off in the standard product: no dependency query is sent unless this is `true` or a command is given `--dependencies` |
+| `brain.exclude_folders` | `[]` | Folders of reports, dashboards and e-mail templates that are left out on purpose. Names or patterns. What sits in them is not read, not shown and not counted |
+| `brain.snapshots.keep` | 3 | Generations of an org snapshot whose files are kept |
+| `brain.snapshots.race_retries` | 2 | Times a refresh reads the org again when flow versions change while it reads |
+| `brain.snapshots.flow_bodies` | `true` | Ask the org for the body of an active flow version that the retrieve did not hand out |
+| `brain.snapshots.backoff_minutes` | 15 | Wait after the org refuses for its request limit; twice as long after each further refusal, four hours at most |
 | `discover.org` | empty | The org studied by business discovery |
 | `discover.types` | see file | Extra metadata a discovery run retrieves: process, access and app metadata |
 | `baseline.max_test_classes` | 40 | A longer regression list is a human decision before it is run |
