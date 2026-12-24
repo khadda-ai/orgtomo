@@ -33,10 +33,10 @@ export const PERSONAS = { SupportRep: 'rep', LimitedRep: 'lim' };
 /**
  * One client: a workspace, its synthetic orgs, a stand-in browser and an open ticket.
  * @param {{seed?: number, company?: string, home?: string|null, stem?: string, orgs?: string[], rules?: object, personas?: string[]}} opts
- *   stem: first part of the org hosts ("testco" gives testco--dev.sandbox.my.salesforce.com)
+ *   stem: first part of the org hosts ("testco" gives testco--dev.sandbox.my.salesforce.com); orgNo: makes the org ids of two clients differ
  */
-export function makeClient({ seed = 1, company = 'Test Co', home = null, stem = 'testco', orgs = ['dev'], rules = {}, personas = ['SupportRep', 'LimitedRep'], key = 'SUP-7' } = {}) {
-  const ws = makeWorkspace({ production: null, company, home });
+export function makeClient({ seed = 1, company = 'Test Co', home = null, stem = 'testco', orgs = ['dev'], rules = {}, personas = ['SupportRep', 'LimitedRep'], key = 'SUP-7', overrides = {}, orgNo = 0 } = {}) {
+  const ws = makeWorkspace({ production: null, company, home, overrides });
   const o = ws.cfg.orgs;
   for (const name of ['dev', 'uat']) o.orgs[name].host = `${stem}--${name}.sandbox.my.salesforce.com`;
   o.orgs.prod.host = `${stem}.my.salesforce.com`;
@@ -45,7 +45,7 @@ export function makeClient({ seed = 1, company = 'Test Co', home = null, stem = 
   ws.cfg = loadConfig(ws.root);
   const worlds = {};
   for (const [i, name] of orgs.entries()) {
-    worlds[name] = createWorld(ws, { seed: seed + i * 1000, org: name, host: o.orgs[name].host, orgId: `00D00000000${i}${String(100 + (seed % 800))}AAA`, personas: Object.fromEntries(personas.map((p) => [p, `t-${name}-${PERSONAS[p]}`])), rules });
+    worlds[name] = createWorld(ws, { seed: seed + i * 1000, org: name, host: o.orgs[name].host, orgId: `00D000000${String(orgNo).padStart(2, '0')}${i}${String(100 + (seed % 800))}AAA`, personas: Object.fromEntries(personas.map((p) => [p, `t-${name}-${PERSONAS[p]}`])), rules });
     recordCanary(ws.root, name, 'blocked', 'human', 'stated for the test');
   }
   T.openTicket(ws.root, ws.cfg, { key });
@@ -147,7 +147,7 @@ export const JOURNEYS = {
     id: 'limited-user-no-escalate', version: 1, title: 'A limited user is not offered the escalate action and changes nothing', mutates: false, persona: 'LimitedRep',
     params: { caseId: { type: 'id' } },
     start: { object: 'Case', id: '{caseId}' },
-    steps: [{ id: 'page-is-there', action: 'expect', pre: [{ visible: { role: 'button', name: 'Log Task' } }] }, { id: 'no-escalate', action: 'absent', locator: { role: 'button', name: 'Escalate' } }],
+    steps: [{ id: 'page-is-there', action: 'expect', pre: [{ visible: { role: 'button', name: 'Log Task' } }] }, { id: 'no-escalate', action: 'absent', locator: { role: 'button', name: 'Escalate' } }, { id: 'no-edit', action: 'absent', locator: { role: 'button', name: 'Edit' } }],
     readback: { object: 'Case', id: '{caseId}', fields: ['Status', 'Priority'], before: true },
     assertions: [{ field: 'Status', operator: 'unchanged' }, { field: 'Priority', operator: 'unchanged' }],
     related: [{ name: 'status_changes', soql: "SELECT Id FROM CaseHistory WHERE CaseId = '{caseId}' AND Field = 'Status' LIMIT 50", delta: 0 }],
@@ -248,13 +248,16 @@ const RUNNERS = {
     const play = (rules) => scene({ seed, rules }, async (c) => {
       const caseId = seedCase(c.world);
       const r = await c.run(JOURNEYS['priority-default-once'], { caseId });
-      return { ...brief(r), record: saved(c, 'Case', caseId), tasks: c.world.rows('Task', (t) => t.WhatId === caseId).length };
+      const tasks = c.world.rows('Task', (t) => t.WhatId === caseId).length;
+      // The same record is edited a second time: the default is not applied again, no second child, no message.
+      const second = r.outcome === 'PASS' ? await c.run(JOURNEYS['manual-reason-kept'], { caseId, subject: subjectFor(seed) }) : null;
+      return { ...brief(r), record: saved(c, 'Case', caseId), tasks, second_edit: second?.outcome, tasks_after_second: c.world.rows('Task', (t) => t.WhatId === caseId).length };
     });
     const good = await play({});
     const suppressed = await play({ overbroad_fix: true });
     const twice = await play({ duplicate_child: true });
     return {
-      oracle: { ok: good.outcome === 'PASS' && good.record.Escalation_Reason__c === 'Auto' && good.tasks === 1, ...good },
+      oracle: { ok: good.outcome === 'PASS' && good.record.Escalation_Reason__c === 'Auto' && good.tasks === 1 && good.second_edit === 'PASS' && good.tasks_after_second === 1, ...good },
       control: { ok: suppressed.outcome === 'FAIL' && suppressed.record.Escalation_Reason__c === null && twice.outcome === 'FAIL' && twice.tasks === 2, default_suppressed: suppressed, child_twice: twice },
     };
   },
@@ -330,13 +333,17 @@ const RUNNERS = {
       const adminRead = O.observeRecord(c.root, c.cfg, { org: 'dev', object: 'Case', id: caseId, fields: ['Status'], key: c.key, actor: 'tester' });
       const masked = assertClaim(c.root, c.key, { subject: caseId, field: 'Status', operator: 'equals', expected: 'New', org: 'dev', persona: 'LimitedRep', receipt: adminRead.evidence }, { actor: 'tester' });
       const receipt = r.evidence ? verifyReceipt(c.root, c.key, r.evidence) : null;
-      return { ...brief(r), claim: claim?.outcome, as: receipt?.receipt.scope?.persona?.name || null, admin_read_claim: masked.outcome, logins: c.journal().filter((e) => e.op === 'login').length, actions: c.pageActions(), record: saved(c, 'Case', caseId) };
+      const facts = { ...brief(r), claim: claim?.outcome, as: receipt?.receipt.scope?.persona?.name || null, admin_read_claim: masked.outcome, logins: c.journal().filter((e) => e.op === 'login').length, actions: c.pageActions(), record: saved(c, 'Case', caseId) };
+      // What this user IS allowed to do still works as this user (no login of the administrator is used for it).
+      const allowed = r.outcome === 'PASS' ? await c.run(JOURNEYS['log-task-once'], { caseId, text: `Logged by the limited user ${seed}` }, { persona: 'LimitedRep' }) : null;
+      const allowedAs = allowed?.evidence ? verifyReceipt(c.root, c.key, allowed.evidence).receipt.scope?.persona?.name : null;
+      return { ...facts, allowed_action: allowed?.outcome, allowed_as: allowedAs, actors: [...new Set(c.journal().filter((e) => e.actor !== null && e.scope.actor).map((e) => e.scope.actor))] };
     });
     const good = await play({});
     const exposed = await play({ escalate_exposed: true, escalate_unchecked: true });
     const noLogin = await play({}, ['SupportRep']);
     return {
-      oracle: { ok: good.outcome === 'PASS' && good.claim === 'PASS' && good.as === 'LimitedRep' && good.record.Status === 'New' && good.actions === 0, ...good },
+      oracle: { ok: good.outcome === 'PASS' && good.claim === 'PASS' && good.as === 'LimitedRep' && good.record.Status === 'New' && good.actions === 0 && good.allowed_action === 'PASS' && good.allowed_as === 'LimitedRep' && good.actors.length === 1, ...good },
       control: { ok: exposed.outcome === 'FAIL' && noLogin.outcome === 'HOLD' && noLogin.code === 'NO_PERSONA' && noLogin.logins === 0 && good.admin_read_claim === 'HOLD', action_exposed: exposed, no_login_for_user: noLogin },
     };
   },

@@ -141,8 +141,8 @@ function openHandle(net, profileDir) {
           if (d.lookup?.open) inside('edit.results', 'listbox', 'Contact results', () => { for (const c of Object.values(s.records.Contact).filter((c) => c.Name.toLowerCase().includes(d.lookup.query.toLowerCase()))) add(`edit.option:${c.Id}`, 'option', `${c.Name} • ${c.Account_Label__c}`); });
           if (d.error) add('edit.error', 'alert', d.error);
           add('edit.cancel', 'button', 'Cancel');
-          add('edit.save', 'button', 'Save', { visible: !s.rules.hidden_save });
-          if (s.rules.twin_save) add('edit.save2', 'button', 'Save');
+          add('edit.save', 'button', s.rules.save_label || 'Save', { visible: !s.rules.hidden_save });
+          if (s.rules.twin_save) add('edit.save2', 'button', s.rules.save_label || 'Save');
         });
       }
       if (d?.kind === 'flow') {
@@ -197,6 +197,8 @@ function openHandle(net, profileDir) {
     const actor = actorOf(page);
     const d = ui.dialog;
     const send = (label, work) => {
+      // A scripted loss of the request: the connection drops before the server gets anything.
+      if (world.update((s) => { const f = s.rules.lose_request; if (!f || f.name !== label || !(f.times > 0)) return false; f.times -= 1; return true; })) { entry.outcome = 'fault:request_lost'; throw Object.assign(err('TRANSPORT_LOST', 'the connection was lost before the request was sent'), { fault: 'request_lost' }); }
       const lost = loseAnswer(world, label);
       const out = world.update(work);
       if (lost === 'outage') setReachable(world.read(), false); // the whole connection is down: the CLI cannot ask the org either
@@ -220,7 +222,9 @@ function openHandle(net, profileDir) {
       const where = s.rules.report_link;
       const inOrg = `https://${s.lightningHost}/lightning/r/Report/00O000000000001AAA/view`;
       const out = 'https://reports.other-site.example.test/shared/open-cases?token=NOT-A-REAL-TOKEN';
-      if (where === 'redirect-out') show(page, out, { redirect: true });
+      if (where === 'bounce') { h.raw.push({ type: 'navigation', url: out }); show(page, `https://${s.lightningHost}/lightning/r/Case/${page.route.id}/view`, { redirect: true }); } // through another site and back
+      else if (where === 'popup-out-closed') h.raw.push({ type: 'popup', url: out }); // a window on another site that closed itself again
+      else if (where === 'redirect-out') show(page, out, { redirect: true });
       else if (where === 'popup-out') { h.pages.push({ kind: 'external', url: 'https://reports.other-site.example.test/shared/open-cases', world: null, ui: {}, dom: null, generation: 0 }); h.raw.push({ type: 'popup', url: out }); } else if (where === 'popup-in') { const p = { kind: 'blank', url: 'about:blank', world: null, ui: {}, dom: null, generation: 0 }; show(p, inOrg); h.pages.push(p); h.raw.push({ type: 'popup', url: inOrg }); } else show(page, inOrg, { redirect: true });
       return;
     }
