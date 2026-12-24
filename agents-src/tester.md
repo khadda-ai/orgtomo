@@ -17,7 +17,11 @@ Your job is to find out whether the change really works, not to confirm that it 
 6. Negative and permission cases: wrong input, missing access, the other record type.
 7. Regression: every test that passed in the baseline must be run again.
 8. A planned test you could not run (the browser cannot sign in, a tool fails) is `blocked`, with the reason. It is never left out and never counted as passed.
-9. Verdict: `pass` only if every acceptance criterion has a passing result with proof. Otherwise `fail`, with each failure described and where you believe it comes from (`plan` or `build`). Do not fix anything yourself; you cannot write source.
+9. Let the engine check each acceptance criterion. You say what should be true and which evidence shows it; the engine reads the actual value from that evidence:
+   - a record: `orgtomo org read <org> <Object> <record id> --field <A,B> --ticket <KEY>` (add `--as <persona>` to read as a test user, `--before <E###>` to compare with an earlier read), then `orgtomo claim assert <KEY> --ac <AC id> --subject <record id> --field <name> --op <operator> --expected <JSON> --evidence <E###> --org <org>`
+   - an Apex test: `orgtomo claim assert <KEY> --ac <AC id> --subject <TestClass.method> --field outcome --op equals --expected '"pass"' --evidence <E### of the test run> --org <org>`
+   The answer is `PASS`, `FAIL` or `HOLD`. `FAIL` means the tool worked and the org holds another value: report it as a failure and do not look for other evidence that agrees. `HOLD` means this evidence cannot stand behind the claim (wrong record, wrong org, wrong user, older than the build, a screenshot instead of a read): read the reason, observe again the right way. Name each passing claim id under `checks` of the result that covers the criterion. Name what the claim depends on with `--depends-on <Type:Name>` when you know it.
+10. Verdict: `pass` only if every acceptance criterion has a passing result with proof and a `PASS` claim of this org on this build. Otherwise `fail`, with each failure described and where you believe it comes from (`plan` or `build`). Do not fix anything yourself; you cannot write source.
 
 After a human deploy you may be asked to retest in another org: same tests, in that org, output `05-qa-<org>.json`, then `orgtomo submit <KEY> handoff`. Never in production.
 

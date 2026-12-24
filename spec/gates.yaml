@@ -29,6 +29,7 @@ gates:
   forbidden-lint:        { type: lint,     impl: forbiddenLint,        why: "Forbidden patterns such as hard-coded record ids are absent." }
   deploy-check:          { type: org-check, impl: deployCheck,         why: "The change was deployed to the build org by the engine and the deploy succeeded." }
   assertion-referee:     { type: evidence, impl: assertionReferee,     why: "Every acceptance criterion has a passing result with proof; the verdict matches the results." }
+  claim-proof:           { type: evidence, impl: claimProof,           why: "Each acceptance criterion is checked by the engine: it reads the actual value from a receipt of this org, this build and an independent observer. A missing or unfit receipt is a hold, never a pass." }
   rerun:                 { type: rerun,    impl: rerun,                why: "The reproduction scenario was executed again after the build." }
   no-regression:         { type: diff,     impl: noRegression,         why: "Tests that passed in the baseline still pass." }
   test-quality:          { type: lint,     impl: testQuality,          why: "Apex tests assert, avoid SeeAllData and cover bulk when automation changed." }

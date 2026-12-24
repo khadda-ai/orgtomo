@@ -252,6 +252,7 @@ async function run() {
       if (sub === 'apex-run') return print(O.apexRun(root, cfg, { org: need(pos[0], 'org'), file: need(opt.file, '--file'), key, actor }));
       if (sub === 'test') return print(O.apexTest(root, cfg, { org: need(pos[0], 'org'), classes: list(opt.class), tests: list(opt.test), key, actor }));
       if (sub === 'canary') return print(O.canary(root, cfg, need(pos[0], 'org')));
+      if (sub === 'read') return print(O.observeRecord(root, cfg, { org: need(pos[0], 'org'), object: need(pos[1], 'object'), id: need(pos[2], 'record id'), fields: list(opt.field).flatMap((x) => String(x).split(',')).map((x) => x.trim()).filter(Boolean), key, actor, persona: opt.as && opt.as !== true ? opt.as : null, before: opt.before && opt.before !== true ? opt.before : null }));
       if (sub === 'login') { requireHuman('orgtomo org login'); return print(O.login(root, cfg, need(pos[0], 'org'))); }
       break;
     }

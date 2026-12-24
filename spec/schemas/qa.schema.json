@@ -55,6 +55,13 @@
           },
           "notes": {
             "type": "string"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^CL-[0-9]+$"
+            }
           }
         }
       }

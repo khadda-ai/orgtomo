@@ -13,6 +13,8 @@ import { listObservations } from './learning.js';
 import { newFindings } from './backups.js';
 import { testsFor } from './brain.js';
 import { layout } from './paths.js';
+import { verifyReceipt } from './receipts.js';
+import { listClaims, acceptanceStatus } from './claims.js';
 
 const pass = (details = []) => ({ ok: true, details });
 const failG = (details, extra = {}) => ({ ok: false, details: [].concat(details), ...extra });
@@ -74,7 +76,12 @@ export const GATES = {
 
   evidence(ctx) {
     const problems = [];
-    for (const id of new Set(collectProof(ctx.contract))) if (!ev(ctx, id)) problems.push(`${id} is cited but is not in the evidence ledger`);
+    for (const id of new Set(collectProof(ctx.contract))) {
+      if (!ev(ctx, id)) { problems.push(`${id} is cited but is not in the evidence ledger`); continue; }
+      // The entry must still be the one that was recorded: its saved result present and unchanged.
+      const v = verifyReceipt(ctx.root, ctx.key, id);
+      if (!v.ok) problems.push(`${id} cannot be used as proof: ${v.reason}`);
+    }
     for (const c of ctx.contract.claims || []) {
       const bad = c.proof.map((id) => ev(ctx, id)).filter((e) => e && e.ok === false);
       if (bad.length) problems.push(`claim ${c.id} cites failed evidence ${bad.map((e) => e.id).join(', ')}`);
@@ -376,6 +383,37 @@ export const GATES = {
       }
     }
     return problems.length ? failG(problems) : pass();
+  },
+
+  claimProof(ctx) {
+    const u = ctx.read('01-understanding');
+    if (!u) return failG('01-understanding.json not found.');
+    const c = ctx.contract;
+    const problems = [];
+    const claims = listClaims(ctx.root, ctx.key);
+    const byId = new Map(claims.map((x) => [x.id, x]));
+    const status = acceptanceStatus(ctx.root, ctx.key, { org: c.org });
+    for (const r of c.results) {
+      for (const id of r.checks || []) {
+        const cl = byId.get(id);
+        if (!cl) { problems.push(`${r.test}: ${id} is not a claim the engine checked`); continue; }
+        if (cl.status !== 'current') problems.push(`${r.test}: ${id} was withdrawn (${cl.revoked_reason || cl.status}). Observe and assert again`);
+        if (cl.scope.org && c.org && cl.scope.org !== c.org) problems.push(`${r.test}: ${id} was observed in ${cl.scope.org}, this run is in ${c.org}`);
+        if (cl.acceptance && !r.covers.includes(cl.acceptance)) problems.push(`${r.test}: ${id} is about ${cl.acceptance}, which this result does not cover`);
+        if (r.outcome === 'pass' && cl.status === 'current' && cl.outcome !== 'PASS') problems.push(`${r.test} is marked pass, but the engine's check ${id} says ${cl.outcome}${cl.reasons.length ? `: ${cl.reasons[0]}` : ` (expected ${JSON.stringify(cl.expected)}, the org holds ${JSON.stringify(cl.actual)})`}`);
+      }
+    }
+    if (c.verdict === 'pass') {
+      for (const a of status) {
+        const cited = c.results.filter((r) => r.covers.includes(a.id)).flatMap((r) => r.checks || []);
+        if (a.outcome === 'NONE') problems.push(`${a.id} has no check by the engine in ${c.org}. Observe the result (orgtomo org read, a test run, a journey with a read-back) and assert it: orgtomo claim assert ${ctx.key} --ac ${a.id} ...`);
+        else if (a.outcome === 'FAIL') problems.push(`${a.id}: the engine's check failed (${a.claims.filter((id) => byId.get(id).outcome === 'FAIL').join(', ')}), so the verdict cannot be pass`);
+        else if (a.outcome === 'HOLD') problems.push(`${a.id}: the engine could not accept the proof (${a.claims.filter((id) => byId.get(id).outcome === 'HOLD').map((id) => `${id}: ${byId.get(id).reasons[0]}`).join('; ')})`);
+        else if (!cited.some((id) => a.claims.includes(id))) problems.push(`${a.id}: no result names its check in "checks" (${a.claims.join(', ')})`);
+      }
+    }
+    const n = status.filter((a) => a.outcome === 'PASS').length;
+    return problems.length ? failG(problems) : pass([`${n} of ${status.length} acceptance criteria checked by the engine against ${c.org}`]);
   },
 
   rerun(ctx) {

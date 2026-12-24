@@ -6,10 +6,12 @@ import migrate from './migrate.js';
 import project from './project.js';
 import scope from './scope.js';
 import jobs from './jobs.js';
+import claim from './claim.js';
 
 export const COMMANDS = {
   migrate,
   project,
   scope,
   jobs,
+  claim,
 };

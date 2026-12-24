@@ -2,7 +2,7 @@
 // the "explain" block filled in. Used by the page tests and the panel tests.
 import fs from 'node:fs';
 import path from 'node:path';
-import { writeOut, intakeOf, SELF_REVIEW } from '../helpers.mjs';
+import { writeOut, intakeOf, SELF_REVIEW, claimTestPassed } from '../helpers.mjs';
 import * as T from '../../engine/lib/ticket.js';
 import * as O from '../../engine/lib/org.js';
 import * as B from '../../engine/lib/brain.js';
@@ -128,7 +128,7 @@ export function runStoryTicket(ws, key, { until = 'review', title = 'Escalated c
   const tr = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key, actor: 'tester' });
   const rr = O.query(root, cfg, { org: 'dev', soql: "SELECT Id, Escalation_Reason__c FROM Case WHERE Subject = 'Orgtomo retest medium case' LIMIT 1", key, actor: 'tester' });
   put('05-qa', {
-    key, org: 'dev', results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof: [tr.evidence] }],
+    key, org: 'dev', results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof: [tr.evidence], checks: [claimTestPassed(ws, key, 'AC1', tr.evidence)] }],
     regression: [{ name: 'CaseServiceTest.appliesEscalationInBulk', outcome: 'pass', evidence: tr.evidence }],
     repro_rerun: { outcome: 'fixed', proof: [rr.evidence] }, bulk: { tested: true, records: 200, proof: [tr.evidence] }, verdict: 'pass', failures: [],
     claims: [{ id: 'C1', text: 'CaseServiceTest passes in the org after the change.', proof: [tr.evidence] }],

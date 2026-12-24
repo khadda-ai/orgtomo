@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { org as getOrg, isProduction, canWriteData, canWriteMetadata, buildOrg } from './config.js';
 import { layout, rel } from './paths.js';
-import { addEvidence, listEvidence } from './evidence.js';
+import { addEvidence, listEvidence, verifyReceipt } from './evidence.js';
 import { maskRecords, redactInside, redactDeep } from './mask.js';
 import { scanText, describeFindings } from './guards/data.js';
 import { emailGate, recordCanary } from './canary.js';
@@ -19,7 +19,7 @@ import { newFindings } from './backups.js';
 import { refFromPath, parseRef, sourceGlobsFor } from './metadata.js';
 import { spawnSync } from 'node:child_process';
 import { runSf as runCli, sfRunner, authHome, childEnv } from './sfcli.js';
-import { preflight, confirmOrgChange, currentBinding, productionAccess } from './binding.js';
+import { preflight, confirmOrgChange, currentBinding, productionAccess, identify } from './binding.js';
 import { productionGate } from './prodread.js';
 import { withOrgWriter } from './leases.js';
 import { readTickets, readTicket, writeTicket } from './ticketstore.js';
@@ -382,3 +382,68 @@ export function login(root, cfg, orgName) {
   if (r.error) fail(`Could not run the Salesforce CLI: ${r.error.message}`, 'NO_SF');
   return { org: orgName, alias: o.alias, logged_in: r.status === 0, login_folder: 'kept apart for this project and org', next: r.status === 0 ? `orgtomo org verify ${orgName}` : 'The login did not finish. Run the command again.' };
 }
+
+const IDENT = /^[A-Za-z][A-Za-z0-9_]*$/;
+const FIELD = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*){0,4}$/;
+
+/**
+ * Read one record and store what it holds as a structured observation: the
+ * record, the fields that were asked for, their values, who read it and as
+ * which user. Claims are checked against this, not against a sentence.
+ *
+ * persona: read as a named test user of this org (orgs.yaml: personas). The
+ * user's own login must answer from the same org; what that user is not
+ * allowed to see comes back as "not readable", never as a guessed value.
+ * before: the id of an earlier read of the same record, so that "changed" and
+ * "unchanged" can be checked.
+ */
+export function observeRecord(root, cfg, { org: orgName, object, id, fields = [], key, actor, persona = null, before = null }) {
+  const o = getOrg(cfg, orgName);
+  if (!IDENT.test(String(object || ''))) fail('Name the object by its API name.', 'BAD_READ');
+  if (!/^[a-zA-Z0-9]{15,18}$/.test(String(id || ''))) fail('Name the record by its 15 or 18 character id.', 'BAD_READ');
+  if (!fields.length || !fields.every((f) => FIELD.test(f))) fail('Name the fields to read by their API names.', 'BAD_READ');
+  if (!key) fail('A record observation belongs to a ticket (--ticket).', 'BAD_READ');
+  const receipt = checkOrg(root, cfg, o, 'read', { actor, key });
+  let reader = o;
+  let as = null;
+  if (persona) {
+    const p = o.personas?.[persona];
+    if (!p?.alias) fail(`"${orgName}" has no test user called "${persona}" (orgs.yaml: personas). Without it nothing can be observed as that user.`, 'NO_PERSONA');
+    reader = { ...o, alias: p.alias };
+    const who = identify(sfRunner(root, cfg), reader);
+    const bound = currentBinding(root, orgName);
+    if (!bound || who.org_id !== bound.org_id) fail(`The login of "${persona}" (${p.alias}) answers from another org than "${orgName}". Nothing was read.`, 'PERSONA_ORG_MISMATCH');
+    as = { name: persona, principal: who.principal };
+  }
+  const cols = [...new Set(['Id', ...fields])];
+  const q = `SELECT ${cols.join(', ')} FROM ${object} WHERE Id = '${id}' LIMIT 1`;
+  const r = sf(root, cfg, reader, ['data', 'query', '--target-org', reader.alias, '--query', q]);
+  // A field or object the reading user may not see makes the query fail. That is an observation too: "not readable as this user".
+  const denied = !r.ok && /INVALID_FIELD|No such column|INVALID_TYPE|sObject type .* is not supported|insufficient access/i.test(r.message || '');
+  if (!r.ok && !denied) fail(`Read failed on "${orgName}": ${r.message}`, 'SF_ERROR');
+  const raw = r.ok ? (r.result?.records || [])[0] : null;
+  const shown = raw ? (isProduction(o) || cfg.safety.mask?.mask_sandbox_reads !== false ? maskRecords([raw], cfg.safety)[0] : (({ attributes, ...rest }) => rest)(raw)) : null;
+  const values = {};
+  const masked = [];
+  for (const f of fields) {
+    if (!raw) continue;
+    const rawValue = getDeep(raw, f);
+    const shownValue = getDeep(shown, f);
+    values[f] = shownValue === undefined ? null : shownValue;
+    if (JSON.stringify(rawValue ?? null) !== JSON.stringify(values[f])) masked.push(f);
+  }
+  let prior;
+  if (before) {
+    const b = verifyReceipt(root, key, before);
+    if (!b.ok || b.receipt.kind !== 'record-read' || b.payload?.subject !== id) fail(`${before} is not an earlier read of ${id}.`, 'BAD_READ');
+    prior = b.payload.fields;
+  }
+  const payload = { subject: id, object, found: Boolean(raw), readable: !denied, fields: values, masked, ...(prior ? { before: prior, before_receipt: before } : {}), ...(denied ? { not_readable: String(r.message).slice(0, 300) } : {}) };
+  const ev = addEvidence(root, key, {
+    kind: 'record-read', org: orgName, actor, ok: !denied, command: q,
+    summary: denied ? `${object} ${id} is not readable${as ? ` as ${as.name}` : ''} on ${orgName}` : raw ? `${fields.length} field(s) of ${object} ${id} read${as ? ` as ${as.name}` : ''} on ${orgName}` : `${object} ${id} not found on ${orgName}`,
+    payload, meta: { object, subject: id, persona: as?.name || null, found: Boolean(raw) }, scope: { ...scopeOf(receipt), ...(as ? { persona: as } : {}) },
+  });
+  return { ...payload, org: orgName, persona: as?.name || null, evidence: ev.id };
+}
+const getDeep = (obj, dotted) => dotted.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);

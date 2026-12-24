@@ -451,7 +451,7 @@ function submitRetest(root, cfg, t, { actor }) {
   const def = { id: 'handoff', contract: 'qa', output: `05-qa-${target.org}` };
   const ctx = ctxFor(root, cfg, t, def, def.output);
   if (ctx.contract?.__invalid_json) ctx.contract = null;
-  const results = runGates(ctx, ['contract', 'evidence', 'assertion-referee', 'data-safe']);
+  const results = runGates(ctx, ['contract', 'evidence', 'assertion-referee', 'claim-proof', 'data-safe']);
   const wrongOrg = ctx.contract && ctx.contract.org !== target.org ? [{ id: 'org', type: 'org-check', ok: false, details: [`the retest must run in ${target.org}, the contract says ${ctx.contract.org}`], why: 'Retest runs in the target org.' }] : [];
   const all = [...results, ...wrongOrg];
   writeGateReport(root, t, `handoff-${target.org}`, all);

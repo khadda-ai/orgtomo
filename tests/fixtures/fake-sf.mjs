@@ -40,6 +40,9 @@ if (!orgDir) out(null, 1, `No authorization found for ${alias}`, 'NamedOrgNotFou
 if (topic.startsWith('data query')) {
   const q = flag('--query');
   if (state.unreachable?.includes(alias)) out(null, 1, 'Unable to refresh session due to: Error authenticating with the refresh token due to: inactive organization');
+  // A test user who may not see a field gets the same answer a real org gives for a field without access.
+  const hidden = (state.personas?.[alias]?.hidden || []).find((f) => new RegExp(`\\b${f}\\b`).test(q));
+  if (hidden) out(null, 1, `No such column '${hidden}' on entity '${/FROM\s+(\w+)/i.exec(q)?.[1] || 'sObject'}'. If you are attempting to use a custom field, be sure to append the '__c' after the custom field name.`, 'INVALID_FIELD');
   if (/FROM Organization/i.test(q)) out({ totalSize: 1, records: [{ attributes: { type: 'Organization' }, Id: state.org_ids?.[alias] || '00D000000000001AAA', IsSandbox: !state.production.includes(alias), OrganizationType: 'Enterprise Edition', InstanceName: 'FAKE1' }] });
   const hit = Object.entries(state.queries || {}).find(([k]) => q.includes(k));
   const records = hit ? hit[1] : [{ attributes: { type: 'Case' }, Id: '500000000000001AAA', Subject: 'Printer issue', SuppliedEmail: 'real.person@client.org', Status: 'New' }];

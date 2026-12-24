@@ -8,6 +8,7 @@ import { loadConfig } from '../engine/lib/config.js';
 import { layout } from '../engine/lib/paths.js';
 import { stringify } from '../engine/lib/yaml.js';
 import { closeStore } from '../engine/lib/store.js';
+import { assertClaim } from '../engine/lib/claims.js';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const FIXTURE_ORG = path.join(HERE, 'fixtures', 'org');
@@ -75,5 +76,14 @@ export const intakeOf = (ev, extra = {}) => ({
   key_assumption: { text: 'The reason is set by CaseService and by nothing else.', held: true, proof: [ev] },
   ...extra,
 });
+/**
+ * The engine's own check that a test run passed, for one acceptance criterion (since 0.4 a passing QA verdict needs one per criterion).
+ * @returns {string} the claim id, to be named under "checks" of the QA result
+ */
+export function claimTestPassed(ws, key, ac, evidenceId, { org = 'dev', subject = 'CaseServiceTest.appliesEscalationInBulk', actor = 'tester' } = {}) {
+  const c = assertClaim(ws.root, key, { acceptance: ac, subject, field: 'outcome', operator: 'equals', expected: 'pass', receipt: evidenceId, org }, { actor });
+  if (c.outcome !== 'PASS') throw new Error(`claim ${c.id} is ${c.outcome}: ${c.reasons.join('; ')}`);
+  return c.id;
+}
 export const SELF_REVIEW = { elsewhere: 'Searched the Brain for other writers of Escalation_Reason__c: none besides CaseService.', intent: 'No setting or comment says Medium cases are meant to be escalated.', withdrawn: [] };
 export const cleanup = (ws) => { closeStore(ws.root); fs.rmSync(ws.root, { recursive: true, force: true }); };
