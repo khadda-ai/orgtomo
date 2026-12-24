@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as C from '../connectors/index.js';
+import * as I from '../intent.js';
 import { assertInside } from '../scope.js';
 import { sha256, fail } from '../util.js';
 import { parseWords } from './words.js';
@@ -59,10 +60,30 @@ export function importFile(root, cfg, words, { source } = {}) {
 importFile.summary = 'Bring a hand-over file into a source yourself (for files and trackers that have no read tool).';
 importFile.usage = '<source id> <file inside this workspace>';
 
+// ------------------------------------------------------------------ decisions from notes
+
+export function intentAdopt(root, cfg, words, { source } = {}) {
+  const { pos } = parseWords(words, { source });
+  const id = need(pos[0], 'the proposal id (IP-...)');
+  const final = pos[1] === 'final';
+  return I.adopt(root, cfg, id, { ...who(source), final, note: pos.slice(final ? 2 : 1).join(' ') });
+}
+intentAdopt.summary = 'Adopt a proposed change of acceptance criteria or recipients. The affected work is planned again.';
+intentAdopt.usage = '<IP-id> [final] [note]   ("final" when a tentative note has become a decision)';
+
+export function intentDismiss(root, cfg, words, { source } = {}) {
+  const { pos, rest } = parseWords(words, { source });
+  return I.dismiss(root, cfg, need(pos[0], 'the proposal id (IP-...)'), { ...who(source), note: rest(1) });
+}
+intentDismiss.summary = 'Dismiss a proposed change, with the reason.';
+intentDismiss.usage = '<IP-id> <reason>';
+
 export const KNOWLEDGE_ACTIONS = {
   'source-bind': sourceBind,
   'source-revoke': sourceRevoke,
   'source-retention': sourceRetention,
   'source-remove-item': sourceRemoveItem,
   'import-file': importFile,
+  'intent-adopt': intentAdopt,
+  'intent-dismiss': intentDismiss,
 };

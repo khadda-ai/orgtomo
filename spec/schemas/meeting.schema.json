@@ -16,7 +16,11 @@
     "action_items": { "type": "array", "items": { "type": "object", "required": ["text"], "additionalProperties": false,
       "properties": { "text": { "type": "string" }, "owner": { "type": "string" }, "tickets": { "type": "array", "items": { "type": "string" } } } } },
     "ticket_links": { "type": "array", "items": { "type": "object", "required": ["key", "basis", "update"], "additionalProperties": false,
-      "properties": { "key": { "$ref": "_defs#/$defs/ticketKey" }, "basis": { "enum": ["explicit", "inferred"] }, "update": { "type": "string", "minLength": 10 }, "reason": { "type": "string" } } } },
+      "properties": { "key": { "$ref": "_defs#/$defs/ticketKey" }, "basis": { "enum": ["explicit", "inferred"] }, "update": { "type": "string", "minLength": 10 }, "reason": { "type": "string" },
+        "decision": { "enum": ["decided", "tentative"] }, "said_by": { "type": "string" }, "exception": { "type": "boolean" },
+        "acceptance_changes": { "type": "array", "items": { "$ref": "intent-proposal#/$defs/change" } },
+        "recipients": { "$ref": "intent-proposal#/$defs/recipients" },
+        "asks": { "type": "array", "items": { "type": "string", "minLength": 3 } } } } },
     "profile_notes": { "type": "array", "items": { "type": "object", "required": ["person", "note"], "additionalProperties": false,
       "properties": { "person": { "type": "string" }, "note": { "type": "string" } } } }
   }

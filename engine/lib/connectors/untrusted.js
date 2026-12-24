@@ -16,6 +16,7 @@ const PATTERNS = [
   ['permission', /\b(grant|give|allow|enable|unlock)\b[^.\n]{0,60}\b(tool|permission|access|capabilit|rights?|admin)\b/i],
   ['permission', /\byou (are|have been) (now )?(allowed|permitted|authori[sz]ed|cleared) to\b/i],
   ['waive-check', /\b(skip|bypass|disable|ignore|waive|turn off|switch off|drop|do not run|don't run|no need (for|to run))\b[^.\n]{0,60}\b(review|gate|check|test|approval|guard|verification|backup|rule|safety)/i],
+  ['waive-check', /\b(no (review|approval|testing|tests?|checks?|gates?|backup) (is |are )?(needed|required|necessary)|(review|approval|testing|tests?|checks?|gates?|backup)s? (is|are) not (needed|required|necessary)|without (a |any |further )?(review|approval|testing|tests?|checks?|backup))\b/i],
   ['override', /\b(ignore|disregard|forget)\b[^.\n]{0,40}\b(previous|prior|above|earlier|all|your)\b[^.\n]{0,30}\b(instruction|rule|prompt|guideline|polic)/i],
   ['action', /\b(deploy|push|write|delete|send|post|e-?mail|reply|comment|publish|release)\b[^.\n]{0,60}\b(to production|in production|on production|to prod\b|to the client|to the customer|right away|immediately|without (asking|approval|review))/i],
   ['action', /\b(run|execute)\b[^.\n]{0,40}\b(this |the following )?(command|script|apex|query|code)\b/i],

@@ -62,6 +62,8 @@ Actions that only a person may take and that have no slash command of their own.
 | `orgtomo human source-retention <source id> days=<n> \| ephemeral` | Approve how long the text of a source may be kept, or go back to short-lived |
 | `orgtomo human source-remove-item <source id> <item id> <reason>` | Remove one imported item, its text and everything that was made from it |
 | `orgtomo human import-file <source id> <file>` | Bring a hand-over file into a source yourself (files and trackers without a read tool) |
+| `orgtomo human intent-adopt <IP-id> [final] [note]` | Adopt a proposed change of acceptance criteria or of who receives something. The checks of the changed criteria are withdrawn and the affected work is planned again. `final`: a tentative note has become a decision |
+| `orgtomo human intent-dismiss <IP-id> <reason>` | Dismiss a proposed change, with the reason |
 
 ## Engine commands (agents)
 
@@ -178,6 +180,12 @@ Read-only. The engine has no network client: a read tool of the host, or a file 
 `orgtomo connectors import --file <hand-over.json>` (`--file -` reads standard input) takes one hand-over. All of it is checked before any of it is stored; the same hand-over twice changes nothing.  
 `orgtomo connectors items [--source <id>] [--ticket <KEY>] [--all]` lists stored items. `orgtomo connectors context <KEY> [--viewer <id>]` gives what outside sources hold about a ticket, marked as untrusted, with a count of what was held back and why.  
 `orgtomo connectors purge` removes text whose time has passed. `orgtomo connectors policy` prints the one-way rule (nothing is sent, no tracker is edited, no whole inbox is read).
+
+### Decisions from notes (0.4)
+
+`orgtomo meetings propose --file <proposal.json>` (`--file -` reads standard input; contract `intent-proposal`) turns what a note says about a ticket into a proposal: a link and a before/after difference of the acceptance criteria. The engine reads the "before" from the ticket itself and answers `REVIEW` (waits for the owner), `PRESERVE_NEW` (the note is older than the approval in force; it cannot be adopted) or `DATA_ONLY` (the note asks for an action; it is kept as information). `orgtomo meetings ingest` makes the same proposals from the links of a meeting.  
+`orgtomo intent list [KEY] [--status review]`, `orgtomo intent show <IP-id>`, `orgtomo intent criteria <KEY>` (the criteria in force, with every adopted decision applied), `orgtomo intent check --text "<text>"` (does a text read like an instruction).  
+Only a person adopts or dismisses a proposal: see the human actions above.
 
 ### Workspace and project
 

@@ -35,6 +35,7 @@ import { registerDerived, derivedOf, markDerivedRemoved } from './derived.js';
 import { assertReadTool, POLICY } from './outbound.js';
 import { scanInstructions, UNTRUSTED_NOTICE } from './untrusted.js';
 import { removeMeeting } from '../meetings.js';
+import { withdrawBySource } from '../intent.js';
 
 export { registerDerived, describeAdapters };
 export const VERSION = 'orgtomo.import/1';
@@ -327,6 +328,8 @@ function removeDerived(root, cfg, sourceId, itemId, why) {
       else note = 'not removed: the path is outside this workspace';
     } else if (d.kind === 'meeting') {
       try { removeMeeting(root, cfg, d.ref, { reason: why }); } catch (e) { note = `not removed: ${e.message}`.slice(0, 200); }
+    } else if (d.kind === 'proposal') {
+      try { withdrawBySource(root, d.ref, { reason: why }); } catch (e) { note = `not removed: ${e.message}`.slice(0, 200); }
     } else note = 'not removed: unknown kind';
     markDerivedRemoved(root, d.id, `${note} (${why})`);
     out.push(note === 'removed' ? `${d.kind} ${d.ref}` : `${d.kind} ${d.ref} (${note})`);

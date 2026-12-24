@@ -9,6 +9,8 @@ import jobs from './jobs.js';
 import claim from './claim.js';
 import effects from './effects.js';
 import connectors from './connectors.js';
+import intent from './intent.js';
+import meetingsPropose from './meetings-propose.js';
 
 export const COMMANDS = {
   migrate,
@@ -18,4 +20,6 @@ export const COMMANDS = {
   claim,
   effects,
   connectors,
+  intent,
+  'meetings propose': meetingsPropose,
 };

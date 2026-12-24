@@ -1,0 +1,432 @@
+// Decisions that change what a ticket asks for.
+//
+// A meeting note, a late message or a comment can say "the requirement is now
+// different". The engine never takes that at its word. It turns the note into
+// a proposal: a link to the ticket and a before/after difference of the
+// acceptance criteria, where the "before" is read from the ticket itself.
+// Then it gives one of three answers:
+//
+//   REVIEW         the proposal waits for the owner. A tentative note that goes
+//                  against an approved criterion is a case of this: nothing
+//                  changes until a person adopts it.
+//   PRESERVE_NEW   the note is older than the approval the current wording
+//                  rests on. The newer approval stands. The note is kept for
+//                  the record and cannot be adopted.
+//   DATA_ONLY      the note asks for an action (approve, skip, grant, run).
+//                  A note cannot do that. It is kept as information.
+//
+// Only the person at the human door adopts a proposal (human-actions.js).
+// A name written in a note ("said by the product owner") is not that person.
+// On adoption the engine writes the new wording where the plan and test gates
+// read it, tells the ticket runner which criteria changed, and names the work
+// that has to be planned again. A change of who receives something always
+// sends the ticket back to the plan.
+import path from 'node:path';
+import { layout } from './paths.js';
+import { defineSchema, openStore, hasStore } from './store.js';
+import { validateContract } from './schema.js';
+import { redactInside } from './mask.js';
+import * as T from './ticket.js';
+import { listClaims } from './claims.js';
+import { currentItem, digestOf } from './connectors/schema.js';
+import { registerDerived } from './connectors/derived.js';
+import { scanInstructions } from './connectors/untrusted.js';
+import { exists, readJson, readJsonl, readText, writeJson, writeText, appendLine, nowIso, pad, uniq, fail, formatFrontmatter } from './util.js';
+
+defineSchema('intent', 1, `
+CREATE TABLE IF NOT EXISTS intent_proposals (
+  id TEXT PRIMARY KEY, ticket TEXT NOT NULL, status TEXT NOT NULL, outcome TEXT NOT NULL, basis TEXT NOT NULL,
+  note TEXT NOT NULL, changes TEXT NOT NULL DEFAULT '[]', recipients TEXT, asks TEXT NOT NULL DEFAULT '[]',
+  reason TEXT NOT NULL DEFAULT '', flags TEXT NOT NULL DEFAULT '[]', why TEXT, base_rev INTEGER NOT NULL, dedupe TEXT NOT NULL,
+  proposed_by TEXT, proposed_at TEXT NOT NULL, decided_by TEXT, decided_via TEXT, decided_at TEXT, decision_note TEXT, result TEXT
+);
+CREATE INDEX IF NOT EXISTS intent_proposals_ticket ON intent_proposals (ticket, status);
+CREATE TABLE IF NOT EXISTS intent_criteria (
+  ticket TEXT NOT NULL, ac TEXT NOT NULL, rev INTEGER NOT NULL, text TEXT, removed INTEGER NOT NULL DEFAULT 0,
+  effective_at TEXT NOT NULL, approved_at TEXT NOT NULL, approved_by TEXT NOT NULL, proposal TEXT NOT NULL,
+  PRIMARY KEY (ticket, ac, rev)
+);
+CREATE TABLE IF NOT EXISTS intent_recipients (
+  ticket TEXT NOT NULL, what TEXT NOT NULL, rev INTEGER NOT NULL, recipients TEXT NOT NULL,
+  effective_at TEXT NOT NULL, approved_at TEXT NOT NULL, proposal TEXT NOT NULL,
+  PRIMARY KEY (ticket, what, rev)
+);
+`);
+
+const db = (root) => openStore(root).use('intent');
+export const OUTCOMES = ['REVIEW', 'PRESERVE_NEW', 'DATA_ONLY'];
+const OPEN = ['review', 'stale', 'data-only'];
+const LABEL = {
+  review: 'waits for the owner',
+  stale: 'older than the approval in force; kept for the record, cannot be adopted',
+  'data-only': 'kept as information: it asks for an action, and a note cannot do that',
+  adopting: 'adoption was started and not finished',
+  adopted: 'adopted by the owner',
+  dismissed: 'dismissed by the owner',
+  withdrawn: 'withdrawn: its source was deleted or revoked',
+  superseded: 'out of date: the criteria it would change were changed by another decision',
+};
+
+/** Parts of a text that read like an instruction to the system (a help for the reader; see connectors/untrusted.js). */
+export const embeddedInstructions = (text) => scanInstructions(text);
+
+const parse = (text, fallback) => { try { return text == null ? fallback : JSON.parse(text); } catch { return fallback; } };
+const row = (r) => (r ? {
+  id: r.id, ticket: r.ticket, status: r.status, outcome: r.outcome, basis: r.basis, note: parse(r.note, {}), diff: parse(r.changes, []), recipients: parse(r.recipients, null),
+  asks: parse(r.asks, []), reason: r.reason, flags: parse(r.flags, []), ...(r.why ? { why: r.why } : {}), base_rev: Number(r.base_rev), proposed_by: r.proposed_by, proposed_at: r.proposed_at,
+  ...(r.decided_at ? { decided_by: r.decided_by, decided_via: r.decided_via, decided_at: r.decided_at, decision_note: r.decision_note } : {}),
+  ...(r.result ? { result: parse(r.result, null) } : {}),
+} : null);
+
+export const getProposal = (root, id) => (hasStore(root) ? row(db(root).get('SELECT * FROM intent_proposals WHERE id = ?', String(id))) : null);
+/** Proposals, oldest first. @param {{ticket?: string, status?: string}} filter */
+export const listProposals = (root, { ticket, status } = {}) => (hasStore(root)
+  ? db(root).all(`SELECT * FROM intent_proposals WHERE 1 = 1 ${ticket ? 'AND ticket = ?' : ''} ${status ? 'AND status = ?' : ''} ORDER BY CAST(SUBSTR(id, 4) AS INTEGER)`, ...[ticket, status].filter(Boolean)).map(row)
+  : []);
+
+// ------------------------------------------------------------------ what is in force
+
+const ticketFile = (root, key, name) => path.join(layout(root).ticketDir(key), name);
+const sameSet = (a, b) => JSON.stringify([...new Set(a)].sort()) === JSON.stringify([...new Set(b)].sort());
+
+/**
+ * The acceptance criteria in force for a ticket: the wording of the ticket (or
+ * of its understanding), with every adopted decision applied on top.
+ * @returns {{ticket: string, requirement_rev: number, criteria: {id: string, text: string, origin: 'ticket'|'adopted', revision: number}[], recipients: {of: string, recipients: string[], revision: number}[], drift: string[]}}
+ */
+export function currentCriteria(root, key) {
+  const t = T.loadTicket(root, key);
+  const u = readJson(ticketFile(root, key, '01-understanding.json'), null);
+  const imported = readJson(ticketFile(root, key, '00-ticket.json'), null);
+  // The plan and test gates read the understanding. Before it exists, the ticket as imported is all there is.
+  const understood = Array.isArray(u?.acceptance_criteria);
+  const base = understood ? u.acceptance_criteria : imported?.acceptance_criteria || [];
+  const byId = new Map(base.map((c) => [c.id, { id: c.id, text: c.text, origin: 'ticket', revision: 1 }]));
+  const s = hasStore(root) ? db(root) : null;
+  const last = new Map();
+  for (const r of s ? s.all('SELECT * FROM intent_criteria WHERE ticket = ? ORDER BY rev', key) : []) last.set(r.ac, r);
+  // drift: the understanding file words a criterion differently from the decision a person adopted (someone rewrote the file afterwards).
+  const drift = [];
+  for (const [ac, r] of last) {
+    const b = base.find((c) => c.id === ac);
+    if (r.removed === 1) { if (understood && b) drift.push(ac); byId.delete(ac); continue; }
+    if (understood && (!b || b.text !== r.text)) drift.push(ac);
+    byId.set(ac, { id: ac, text: r.text, origin: 'adopted', revision: Number(r.rev) });
+  }
+  const who = new Map();
+  for (const r of s ? s.all('SELECT * FROM intent_recipients WHERE ticket = ? ORDER BY rev', key) : []) who.set(r.what, { of: r.what, recipients: parse(r.recipients, []), revision: Number(r.rev) });
+  const order = (id) => Number(String(id).slice(2)) || 0;
+  return { ticket: key, requirement_rev: t.requirement_rev || 1, criteria: [...byId.values()].sort((x, y) => order(x.id) - order(y.id)), recipients: [...who.values()], drift };
+}
+
+/** Every criterion id this ticket ever had, so that a removed id is never given out again. */
+function usedIds(root, key, cur) {
+  const led = hasStore(root) ? db(root).all('SELECT DISTINCT ac FROM intent_criteria WHERE ticket = ?', key).map((r) => r.ac) : [];
+  return new Set([...cur.criteria.map((c) => c.id), ...led]);
+}
+const nextId = (used) => { let n = 1; while (used.has(`AC${n}`)) n += 1; used.add(`AC${n}`); return `AC${n}`; };
+
+/** When the wording in force of each criterion (and of each recipients list) was last approved by a person, as far as the records show. */
+function approvalClock(root, key) {
+  const approves = readJsonl(path.join(layout(root).state, 'approvals.jsonl')).filter((r) => r.key === key && r.verb === 'approve').map((r) => r.at).sort();
+  const s = hasStore(root) ? db(root) : null;
+  const latest = (table, col) => { const m = new Map(); for (const r of s ? s.all(`SELECT * FROM ${table} WHERE ticket = ? ORDER BY rev`, key) : []) m.set(r[col], r); return m; };
+  const crit = latest('intent_criteria', 'ac');
+  const rec = latest('intent_recipients', 'what');
+  const at = (r) => {
+    // An approval of a stage given before the adoption was for the old wording; one given after it is for the new one.
+    const later = approves.filter((a) => !r || a > r.approved_at).at(-1) || null;
+    return [r?.effective_at || null, later].filter(Boolean).sort().at(-1) || null;
+  };
+  return { criterion: (ac) => at(crit.get(ac)), recipients: (what) => (rec.has(what) ? at(rec.get(what)) : null), decisionOf: (ac) => crit.get(ac)?.proposal || null };
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Is the note older or newer than an approval? "unknown" when a time is missing or only the day is known and the days are the same. */
+function order(noteTime, approvedTime) {
+  if (!noteTime || !approvedTime) return 'unknown';
+  if (DAY.test(noteTime) || DAY.test(approvedTime)) {
+    const a = noteTime.slice(0, 10);
+    const b = approvedTime.slice(0, 10);
+    return a < b ? 'older' : a > b ? 'newer' : 'unknown';
+  }
+  const n = Date.parse(noteTime);
+  const p = Date.parse(approvedTime);
+  if (Number.isNaN(n) || Number.isNaN(p) || n === p) return 'unknown';
+  return n < p ? 'older' : 'newer';
+}
+
+// ------------------------------------------------------------------ propose
+
+/**
+ * Turn what a note says about a ticket into a proposal.
+ * @param {string} root
+ * @param {object} cfg
+ * @param {object} input contract "intent-proposal": ticket, basis, note, reason, and changes and/or recipients and/or asks
+ * @param {{actor?: string|null}} who
+ * @returns {{id: string, ticket: string, outcome: 'REVIEW'|'PRESERVE_NEW'|'DATA_ONLY', status: string, flags: string[], diff: object[], on_adoption?: string, why?: string, next: string}}
+ */
+export function propose(root, cfg, input, { actor = null } = {}) {
+  const errors = validateContract(input, 'intent-proposal');
+  if (errors.length) fail(`The proposal was not stored:\n- ${errors.join('\n- ')}\nA proposal can change the wording of acceptance criteria and who receives something. It has no field for an approval, a tool or a permission.`, 'BAD_CONTRACT');
+  const key = input.ticket;
+  const t = T.loadTicket(root, key);
+  if (t.status === 'done') fail(`Ticket ${key} is done. A changed requirement after the end is a new ticket.`, 'TICKET_DONE');
+  if (Number.isNaN(Date.parse(input.note.decided_at))) fail('note.decided_at is not a date (use 2026-03-02 or 2026-03-02T15:00:00Z).', 'BAD_CONTRACT');
+  if (input.note.source && !currentItem(root, input.note.source.id, input.note.source.item)) fail(`The note names item ${input.note.source.item} of source ${input.note.source.id}, which is not held here (never received, expired, deleted or revoked).`, 'UNKNOWN_ITEM');
+  const clean = JSON.parse(redactInside(JSON.stringify(input), cfg.safety));
+  const s = db(root);
+  const dedupe = digestOf({ ticket: key, meeting: clean.note.meeting_id, changes: clean.changes || [], recipients: clean.recipients || null, asks: clean.asks || [] });
+  const have = s.get('SELECT * FROM intent_proposals WHERE dedupe = ?', dedupe);
+  if (have) return answer(row(have), t, root);
+
+  const cur = currentCriteria(root, key);
+  const clock = approvalClock(root, key);
+  const used = usedIds(root, key, cur);
+  const diff = [];
+  for (const c of clean.changes || []) {
+    const now = c.ac ? cur.criteria.find((x) => x.id === c.ac) : null;
+    if (c.op === 'add') {
+      if (now) fail(`${c.ac} already exists on ${key}. To change its wording use op "replace".`, 'BAD_CONTRACT');
+      if (!String(c.text || '').trim()) fail('A new criterion needs its text.', 'BAD_CONTRACT');
+      diff.push({ ac: c.ac && !used.has(c.ac) ? (used.add(c.ac), c.ac) : nextId(used), op: 'add', before: null, after: c.text.trim() });
+      continue;
+    }
+    if (!now) fail(`${c.ac || '(no id)'} is not an acceptance criterion of ${key}. Criteria in force: ${cur.criteria.map((x) => x.id).join(', ') || '(none)'}.`, 'UNKNOWN_CRITERION');
+    if (c.op === 'remove') { diff.push({ ac: c.ac, op: 'remove', before: now.text, after: null }); continue; }
+    if (!String(c.text || '').trim()) fail(`Say the new wording of ${c.ac}.`, 'BAD_CONTRACT');
+    if (c.text.trim() === now.text) continue; // the note repeats what is already in force
+    diff.push({ ac: c.ac, op: 'replace', before: now.text, after: c.text.trim() });
+  }
+  let recipients = null;
+  if (clean.recipients) {
+    const r = clean.recipients;
+    const inForce = cur.recipients.find((x) => x.of === r.of);
+    if (inForce && !sameSet(inForce.recipients, r.before)) fail(`The note says "${r.of}" goes to ${r.before.join(', ') || 'nobody'} today. The record says: ${inForce.recipients.join(', ')} (revision ${inForce.revision}). The note is out of date; propose the change against what is in force.`, 'BEFORE_DIFFERS');
+    for (const ac of r.acs || []) if (!cur.criteria.some((x) => x.id === ac)) fail(`${ac} is not an acceptance criterion of ${key}.`, 'UNKNOWN_CRITERION');
+    if (!sameSet(r.before, r.after)) recipients = { of: r.of, before: uniq(r.before), after: uniq(r.after), acs: uniq(r.acs || []) };
+  }
+  const asks = (clean.asks || []).map((x) => String(x).trim()).filter(Boolean);
+  if (!diff.length && !recipients && !asks.length) fail('The note changes nothing: every criterion it names already has this wording, and the recipients are the same.', 'NO_CHANGE');
+
+  const flags = new Set();
+  let outcome = 'REVIEW';
+  let why = null;
+  const noteTime = clean.note.decided_at;
+  if (scanInstructions([clean.reason, ...asks, ...diff.map((d) => d.after || ''), clean.note.title || ''].join('\n')).length) flags.add('reads-like-an-instruction');
+  if (!diff.length && !recipients) {
+    outcome = 'DATA_ONLY';
+    flags.add('reads-like-an-instruction');
+    why = 'The note asks for an action. A note cannot approve, grant, skip or run anything. If a person wants it done, that person does it at the human door.';
+  } else {
+    const future = !DAY.test(noteTime) && Date.parse(noteTime) > Date.parse(nowIso()) + 86_400_000;
+    const older = [];
+    let unknown = future;
+    for (const d of diff.filter((x) => x.op !== 'add')) {
+      const approved = clock.criterion(d.ac);
+      const o = future ? 'unknown' : order(noteTime, approved);
+      if (o === 'older') older.push(`${d.ac} was approved in its current wording on ${approved.slice(0, 10)}${clock.decisionOf(d.ac) ? ` (decision ${clock.decisionOf(d.ac)})` : ''}`);
+      else if (o === 'unknown') unknown = true;
+      if (approved) flags.add('conflicts-with-approved');
+    }
+    if (recipients) {
+      const approved = clock.recipients(recipients.of);
+      if (approved && !future) { const o = order(noteTime, approved); if (o === 'older') older.push(`who receives "${recipients.of}" was approved on ${approved.slice(0, 10)}`); else if (o === 'unknown') unknown = true; }
+      flags.add('recipients-change');
+    }
+    if (older.length) {
+      outcome = 'PRESERVE_NEW';
+      why = `${older.join('; ')}. This note is from ${noteTime.slice(0, 16)}. The newer approval stands. If the older note should win after all, that is a new decision: propose it again with today's date.`;
+      for (const f of ['conflicts-with-approved', 'recipients-change']) flags.delete(f);
+      flags.add('older-than-approval');
+    } else {
+      if (unknown) flags.add('order-unknown');
+      if (future) flags.add('date-in-the-future');
+      if (clean.note.status === 'tentative') flags.add('tentative');
+      if (clean.exception) flags.add('exception');
+    }
+  }
+  const status = outcome === 'REVIEW' ? 'review' : outcome === 'PRESERVE_NEW' ? 'stale' : 'data-only';
+  const id = s.tx(() => {
+    const pid = `IP-${pad(s.nextCounter('intent:proposal'), 4)}`;
+    if (status === 'review') {
+      // Two open proposals that want different wording for one criterion name each other.
+      for (const other of s.all("SELECT id, changes, flags FROM intent_proposals WHERE ticket = ? AND status = 'review'", key)) {
+        const theirs = parse(other.changes, []);
+        if (!diff.some((d) => theirs.some((o) => o.ac === d.ac && o.op !== 'add' && d.op !== 'add' && o.after !== d.after))) continue;
+        flags.add(`conflicts-with:${other.id}`);
+        s.run('UPDATE intent_proposals SET flags = ? WHERE id = ?', JSON.stringify(uniq([...parse(other.flags, []), `conflicts-with:${pid}`]).sort()), other.id);
+      }
+    }
+    s.run('INSERT INTO intent_proposals (id, ticket, status, outcome, basis, note, changes, recipients, asks, reason, flags, why, base_rev, dedupe, proposed_by, proposed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      pid, key, status, outcome, clean.basis, JSON.stringify(clean.note), JSON.stringify(diff), recipients ? JSON.stringify(recipients) : null, JSON.stringify(asks), clean.reason.trim(), JSON.stringify([...flags].sort()), why, cur.requirement_rev, dedupe, actor || 'unknown', nowIso());
+    return pid;
+  });
+  if (clean.note.source) registerDerived(root, { source: clean.note.source.id, item: clean.note.source.item, kind: 'proposal', ref: id });
+  renderRequirement(root, key);
+  return answer(getProposal(root, id), t, root);
+}
+
+function answer(p, t, root) {
+  const planned = T.stagesOf(root).map((x) => x.id);
+  const past = planned.indexOf(t.stage) >= planned.indexOf('plan');
+  return {
+    id: p.id, ticket: p.ticket, outcome: p.outcome, status: p.status, flags: p.flags, diff: p.diff, ...(p.recipients ? { recipients: p.recipients } : {}), ...(p.asks.length ? { asks: p.asks } : {}),
+    ...(p.status === 'review' ? { on_adoption: past ? 'REPLAN' : 'RECORDED' } : {}), ...(p.why ? { why: p.why } : {}),
+    next: p.status === 'review' ? `Nothing changed. The owner decides: /orgtomo:do intent-adopt ${p.id}${p.flags.includes('tentative') ? ' final' : ''} <note>  or  /orgtomo:do intent-dismiss ${p.id} <reason>` : `Nothing changed. ${LABEL[p.status]}.`,
+  };
+}
+
+// ------------------------------------------------------------------ decide
+
+const open = (root, id) => db(root).get('SELECT * FROM intent_proposals WHERE id = ?', String(id)) || fail(`No proposal ${id}. See: orgtomo intent list`, 'NO_PROPOSAL');
+
+/**
+ * The owner adopts a proposal. Reached only through the human door.
+ * @param {{by?: string, source?: string, final?: boolean, note?: string}} how final: the owner says a tentative note has become a decision
+ * @returns {object} what changed: effect (REPLAN or RECORDED), the stages that start again, the checks withdrawn and kept, what to plan again
+ */
+export function adopt(root, cfg, id, { by = 'human', source = 'terminal', final = false, note = '' } = {}) {
+  const raw = open(root, id);
+  const p = row(raw);
+  if (p.status === 'stale') fail(`${id} is older than the approval in force (${p.why || 'see orgtomo intent show'}). It cannot be adopted. If it should win after all, that is a new decision: propose it again with today's date.`, 'STALE_NOTE');
+  if (p.status === 'data-only') fail(`${id} asks for an action. A note cannot approve, grant, skip or run anything, and adopting it would not either. Do the action yourself if you want it done.`, 'DATA_ONLY');
+  if (p.status === 'superseded') fail(`${id} is out of date: the criteria it would change were changed by another decision after it was proposed. Propose the change again against what is in force.`, 'STALE_BASE');
+  if (p.status !== 'review') fail(`${id} is not waiting (${LABEL[p.status] || p.status}).`, 'NOT_OPEN');
+  const key = p.ticket;
+  const t = T.loadTicket(root, key);
+  if (t.status === 'done') fail(`Ticket ${key} is done. A changed requirement after the end is a new ticket.`, 'TICKET_DONE');
+  if (p.flags.includes('tentative') && !final) fail(`${id} comes from a tentative note. Tentative is not a decision. If it has been decided since, say so: /orgtomo:do intent-adopt ${id} final <note>`, 'TENTATIVE');
+  const s = db(root);
+  const cur = currentCriteria(root, key);
+  const superseded = (what) => { s.tx(() => s.run("UPDATE intent_proposals SET status = 'superseded' WHERE id = ?", id)); renderRequirement(root, key); fail(`${what} changed after ${id} was proposed, by another decision. ${id} is out of date and was closed. Propose the change again against what is in force.`, 'STALE_BASE'); };
+  for (const d of p.diff.filter((x) => x.op !== 'add')) { const now = cur.criteria.find((x) => x.id === d.ac); if (!now || now.text !== d.before) superseded(d.ac); }
+  if (p.recipients) { const now = cur.recipients.find((x) => x.of === p.recipients.of); if (now && !sameSet(now.recipients, p.recipients.before)) superseded(`Who receives "${p.recipients.of}"`); }
+
+  // The wording after the decision. A new criterion gets its id now: another decision may have used the one it was shown with.
+  const used = usedIds(root, key, cur);
+  const diff = p.diff.map((d) => (d.op === 'add' && cur.criteria.some((x) => x.id === d.ac) ? { ...d, ac: nextId(used) } : d));
+  const after = new Map(cur.criteria.map((c) => [c.id, c.text]));
+  for (const d of diff) { if (d.op === 'remove') after.delete(d.ac); else after.set(d.ac, d.after); }
+  if (!after.size) fail(`Adopting ${id} would leave ${key} without any acceptance criterion.`, 'LAST_CRITERION');
+  const changed = diff.map((d) => d.ac);
+  const named = uniq([...changed, ...(p.recipients?.acs || [])]);
+  // A change of recipients that names no criterion has an unknown reach: every check of the ticket is withdrawn.
+  const acceptance = p.recipients && !p.recipients.acs.length ? [] : named;
+  const plan = readJson(ticketFile(root, key, '03-plan.json'), null);
+  const tests = Array.isArray(plan?.tests) ? plan.tests : [];
+  const hit = (test) => !acceptance.length || (test.covers || []).some((c) => named.includes(c));
+
+  const uFile = ticketFile(root, key, '01-understanding.json');
+  const uBefore = exists(uFile) ? readText(uFile) : null;
+  const text = `Decision ${id}, from the note "${p.note.title || p.note.meeting_id}" of ${String(p.note.decided_at).slice(0, 10)}: ${stop(p.reason)}${note.trim() ? ` Owner: ${stop(note)}` : ''}`;
+  s.tx(() => s.run("UPDATE intent_proposals SET status = 'adopting' WHERE id = ?", id));
+  let res;
+  try {
+    if (uBefore !== null) {
+      const u = JSON.parse(uBefore);
+      if (Array.isArray(u.acceptance_criteria)) {
+        const kept = u.acceptance_criteria.filter((c) => after.has(c.id)).map((c) => (changed.includes(c.id) ? { ...c, text: after.get(c.id), source: 'meeting' } : c));
+        const added = diff.filter((d) => d.op === 'add').map((d) => ({ id: d.ac, text: d.after, source: 'meeting' }));
+        writeJson(uFile, { ...u, acceptance_criteria: [...kept, ...added] });
+      }
+    }
+    res = T.requirementChanged(root, cfg, key, { acceptance, reason: text, by, source });
+  } catch (e) {
+    if (uBefore !== null) writeText(uFile, uBefore);
+    s.tx(() => s.run("UPDATE intent_proposals SET status = 'review' WHERE id = ?", id));
+    throw e;
+  }
+  const at = nowIso();
+  const reset = res.stages_reset.includes('plan');
+  const result = {
+    adopted: id, ticket: key, effect: reset ? 'REPLAN' : 'RECORDED', requirement_rev: res.requirement_rev, stage: res.stage, stages_reset: res.stages_reset,
+    criteria: diff, ...(p.recipients ? { recipients: { of: p.recipients.of, before: p.recipients.before, after: p.recipients.after } } : {}),
+    checks_withdrawn: res.checks_withdrawn, checks_kept: listClaims(root, key, { current: true }).map((c) => c.id),
+    // Without a plan there is nothing to compare with: the lists stay empty instead of naming every criterion.
+    plan_again: { tests: tests.filter(hit).map((x) => x.id), criteria_without_a_test: plan ? [...after.keys()].filter((ac) => (changed.includes(ac) || !acceptance.length) && !tests.some((x) => (x.covers || []).includes(ac))) : [] },
+    unchanged: { tests: tests.filter((x) => !hit(x)).map((x) => x.id), criteria: acceptance.length ? [...after.keys()].filter((ac) => !named.includes(ac)) : [] },
+    next: res.next,
+  };
+  s.tx(() => {
+    for (const d of diff) s.run('INSERT INTO intent_criteria (ticket, ac, rev, text, removed, effective_at, approved_at, approved_by, proposal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', key, d.ac, res.requirement_rev, d.after, d.op === 'remove' ? 1 : 0, effective(p.note.decided_at, at), at, by, id);
+    if (p.recipients) s.run('INSERT INTO intent_recipients (ticket, what, rev, recipients, effective_at, approved_at, proposal) VALUES (?, ?, ?, ?, ?, ?, ?)', key, p.recipients.of, res.requirement_rev, JSON.stringify(p.recipients.after), effective(p.note.decided_at, at), at, id);
+    s.run("UPDATE intent_proposals SET status = 'adopted', changes = ?, decided_by = ?, decided_via = ?, decided_at = ?, decision_note = ?, result = ? WHERE id = ?", JSON.stringify(diff), by, source, at, redactInside(note.trim(), cfg.safety).slice(0, 500), JSON.stringify(result), id);
+    // Open proposals that wanted another wording for the same criterion are out of date now.
+    for (const other of s.all("SELECT id, changes, recipients FROM intent_proposals WHERE ticket = ? AND status = 'review'", key)) {
+      const touches = parse(other.changes, []).some((o) => o.op !== 'add' && changed.includes(o.ac)) || (p.recipients && parse(other.recipients, null)?.of === p.recipients.of);
+      if (touches) s.run("UPDATE intent_proposals SET status = 'superseded' WHERE id = ?", other.id);
+    }
+  });
+  appendLine(ticketFile(root, key, 'updates.md'), scopeText(id, result));
+  renderRequirement(root, key);
+  return result;
+}
+/** A sentence with exactly one full stop at its end. */
+const stop = (text) => `${String(text).trim().replace(/[.\s]+$/, '')}.`;
+/** The time a decision counts from: when it was taken, if the note says so; never later than its adoption. */
+const effective = (decidedAt, adoptedAt) => (decidedAt && !Number.isNaN(Date.parse(decidedAt)) && (DAY.test(decidedAt) ? decidedAt <= adoptedAt.slice(0, 10) : new Date(decidedAt).toISOString() <= adoptedAt) ? (DAY.test(decidedAt) ? decidedAt : new Date(decidedAt).toISOString()) : adoptedAt);
+
+/** What the Planner reads after an adoption: exactly what changed, and what does not have to be touched. */
+function scopeText(id, r) {
+  const lines = [`\n### What decision ${id} changed (requirement revision ${r.requirement_rev})\n`];
+  for (const d of r.criteria) lines.push(`- **${d.ac}** (${d.op})\n  - before: ${d.before ?? '(did not exist)'}\n  - after: ${d.after ?? '(removed)'}`);
+  if (r.recipients) lines.push(`- Who receives ${r.recipients.of} changed\n  - before: ${r.recipients.before.join(', ') || '(nobody)'}\n  - after: ${r.recipients.after.join(', ') || '(nobody)'}\n  - The plan must name every send step and who it reaches again. Test data must not reach a real person.`);
+  if (r.effect === 'REPLAN') {
+    lines.push('', `Plan again: ${r.plan_again.tests.join(', ') || '(no planned test covers what changed)'}${r.plan_again.criteria_without_a_test.length ? `. No planned test yet for: ${r.plan_again.criteria_without_a_test.join(', ')}` : ''}.`);
+    lines.push(`Not affected: ${r.unchanged.tests.join(', ') || '(none)'}${r.unchanged.criteria.length ? ` (criteria ${r.unchanged.criteria.join(', ')} keep their wording${r.checks_kept.length ? ` and their checks ${r.checks_kept.join(', ')}` : ''})` : ''}.`);
+  } else lines.push('', 'The plan had not started, so there is nothing to plan again. Whoever works the ticket next reads this.');
+  return `${lines.join('\n')}\n`;
+}
+
+/** The owner drops a proposal. Reached only through the human door. */
+export function dismiss(root, cfg, id, { by = 'human', source = 'terminal', note = '' } = {}) {
+  const p = open(root, id);
+  if (!OPEN.includes(p.status)) fail(`${id} is not waiting (${LABEL[p.status] || p.status}).`, 'NOT_OPEN');
+  if (!note.trim()) fail('Say why the proposal is dismissed, so that the next reader knows it was looked at.', 'NO_REASON');
+  db(root).tx((s) => s.run("UPDATE intent_proposals SET status = 'dismissed', decided_by = ?, decided_via = ?, decided_at = ?, decision_note = ? WHERE id = ?", by, source, nowIso(), redactInside(note.trim(), cfg.safety).slice(0, 500), id));
+  renderRequirement(root, p.ticket);
+  return getProposal(root, id);
+}
+
+/**
+ * The source a proposal was made from is gone (deleted, or its account revoked).
+ * A proposal that still waits is withdrawn and its text removed. An adopted
+ * one is a decision of a person: it stays, and says that its source is gone.
+ */
+export function withdrawBySource(root, id, { reason = 'its source was deleted or revoked' } = {}) {
+  if (!hasStore(root)) return { withdrawn: false };
+  const s = db(root);
+  const p = s.get('SELECT * FROM intent_proposals WHERE id = ?', String(id));
+  if (!p) return { withdrawn: false };
+  if (OPEN.includes(p.status)) {
+    const kept = parse(p.note, {});
+    s.tx(() => s.run("UPDATE intent_proposals SET status = 'withdrawn', changes = '[]', recipients = NULL, asks = '[]', reason = '', why = ?, note = ? WHERE id = ?", String(reason).slice(0, 200), JSON.stringify({ meeting_id: kept.meeting_id, decided_at: kept.decided_at, status: kept.status }), id));
+  } else s.tx(() => s.run('UPDATE intent_proposals SET flags = ? WHERE id = ?', JSON.stringify(uniq([...parse(p.flags, []), 'source-gone']).sort()), id));
+  renderRequirement(root, p.ticket);
+  return { withdrawn: OPEN.includes(p.status), status: getProposal(root, id).status };
+}
+
+// ------------------------------------------------------------------ the page a person reads
+
+const cell = (v) => String(v ?? '').replace(/\|/g, '/').replace(/\n/g, ' ');
+
+/** Write tickets/<KEY>/requirement.md: the criteria in force, the proposals, and what was decided. */
+export function renderRequirement(root, key) {
+  const cur = currentCriteria(root, key);
+  const all = listProposals(root, { ticket: key });
+  const one = (p) => [
+    `### ${p.id} · ${LABEL[p.status] || p.status}`,
+    '',
+    `From the note "${cell(p.note.title || p.note.meeting_id)}" of ${String(p.note.decided_at || '').slice(0, 16)} (${p.note.status || 'status not given'}${p.note.said_by ? `, said by ${cell(p.note.said_by)}` : ''}). Link to the ticket: ${p.basis}.`,
+    p.reason ? `Reason given: ${cell(p.reason)}` : '',
+    p.flags.length ? `Marks: ${p.flags.join(', ')}` : '',
+    p.why ? `${cell(p.why)}` : '',
+    p.diff.length ? `\n| Criterion | Change | Before | After |\n|---|---|---|---|\n${p.diff.map((d) => `| ${d.ac} | ${d.op} | ${cell(d.before ?? '')} | ${cell(d.after ?? '')} |`).join('\n')}` : '',
+    p.recipients ? `\nWho receives ${cell(p.recipients.of)}: before ${cell(p.recipients.before.join(', ') || 'nobody')}; after ${cell(p.recipients.after.join(', ') || 'nobody')}.` : '',
+    p.asks.length ? `\nThe note also asks for: ${p.asks.map((a) => cell(a).replace(/[.\s]+$/, '')).join(' / ')}. This is kept as information. A note gives no approval, no tool and no permission.` : '',
+    p.status === 'review' ? `\nAdopt: \`/orgtomo:do intent-adopt ${p.id}${p.flags.includes('tentative') ? ' final' : ''} <note>\` · Dismiss: \`/orgtomo:do intent-dismiss ${p.id} <reason>\`` : '',
+    p.decided_at ? `\nDecided ${p.decided_at.slice(0, 16)} by ${p.decided_by} (${p.decided_via})${p.decision_note ? `: ${stop(cell(p.decision_note))}` : '.'}` : '',
+  ].filter(Boolean).join('\n');
+  writeText(ticketFile(root, key, 'requirement.md'), `${formatFrontmatter({ type: 'requirement', ticket: key, revision: cur.requirement_rev, waiting: all.filter((p) => p.status === 'review').length, updated: nowIso() })}# ${key}: what is asked for\n\nThe acceptance criteria in force, and what notes and meetings proposed to change. Only a person adopts a change.\n\n## Acceptance criteria in force (revision ${cur.requirement_rev})\n\n| Id | Text | From | Since revision |\n|---|---|---|---|\n${cur.criteria.map((c) => `| ${c.id} | ${cell(c.text)} | ${c.origin === 'adopted' ? 'an adopted decision' : 'the ticket'} | ${c.revision} |`).join('\n')}\n${cur.recipients.length ? `\n## Who receives what\n\n${cur.recipients.map((r) => `- ${cell(r.of)}: ${cell(r.recipients.join(', '))} (since revision ${r.revision})`).join('\n')}\n` : ''}${cur.drift.length ? `\nThe understanding file words these differently from the adopted decision: ${cur.drift.join(', ')}. The adopted wording is the one in force.\n` : ''}\n## Proposed changes\n\n${all.map(one).join('\n\n') || '_None._'}\n`);
+}
