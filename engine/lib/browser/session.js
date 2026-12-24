@@ -36,6 +36,7 @@ import { allowedBrowserHosts, orgForHost } from '../guards/mcp.js';
 import { ensureIdentity, checkMarker, touchIdentity, listIdentities } from './identity.js';
 import { summarizeTrace, safeLocation, artifactPolicy } from './proof.js';
 import { Hold } from './locator.js';
+import { assertHandle } from './driver.js';
 import { nowIso, fail } from '../util.js';
 
 const id15 = (v) => String(v || '').slice(0, 15);
@@ -44,6 +45,22 @@ export const leaseName = (orgName, persona) => `browser:${orgName}:${persona || 
 
 /** The hosts that belong to one configured org (its My Domain host and the Lightning, Setup and site hosts derived from it). */
 export const orgHosts = (cfg, orgName) => allowedBrowserHosts(cfg).filter((h) => orgForHost(cfg, h) === orgName);
+
+/**
+ * Does a host that holds a session cookie belong to this org? The org's own
+ * hosts do. So do the other Salesforce hosts of the same sandbox (files,
+ * Visualforce, packages): their first label is the org's first label, or that
+ * label followed by "--" and a package name. This is used for cookies only; a
+ * page must always be on one of the org's own hosts.
+ * The host formats are the ones Salesforce documents for enhanced domains;
+ * they were not checked against a real org in this build (docs/VERIFICATION.md).
+ */
+export function sameOrgHost(hosts, host) {
+  if (hosts.includes(host)) return true;
+  if (!/\.(force\.com|salesforce\.com|salesforce-setup\.com|site\.com|documentforce\.com)$/.test(host)) return false;
+  const label = host.split('.')[0];
+  return hosts.some((own) => { const mine = own.split('.')[0]; return label === mine || label.startsWith(`${mine}--`); });
+}
 
 /** Settings of engine-run journeys (safety.yaml: browser.journeys), with their defaults. */
 export function journeySettings(cfg) {
@@ -62,6 +79,9 @@ export function journeySettings(cfg) {
  * user the login belongs to. For a persona the user's own CLI login is asked,
  * and it must answer from the same org.
  */
+/** The same answer for a caller that only needs to know who the session must be (no login link is made). */
+export const expectedIdentity = (root, cfg, orgName, persona = null) => expectedActor(root, cfg, getOrg(cfg, orgName), persona, { link: 'none' });
+
 function expectedActor(root, cfg, o, persona, { link }) {
   const started = nowIso();
   let url = null;
@@ -132,7 +152,8 @@ export async function openSession(root, cfg, { org: orgName, persona = null, dri
     checkMarker(root, identity);
     session.handle = await driver.open({ profileDir: identity.dir, headless: settings.headless, timeoutMs: settings.stepTimeoutMs, artifacts: artifactPolicy(cfg), artifactsDir: path.join(root, '.orgtomo', 'browser-raw', String(holder).replace(/[^A-Za-z0-9_-]/g, '')), hosts });
     // A profile that already holds a session of another org is a leak. Stop before any page is opened.
-    const foreign = (await session.handle.sessionHosts()).map((h) => String(h).toLowerCase().replace(/^\./, '')).filter((h) => !hosts.includes(h));
+    assertHandle(session.handle, `The browser driver "${driver.name || 'unnamed'}"`);
+    const foreign = (await session.handle.sessionHosts()).map((h) => String(h).toLowerCase().replace(/^\./, '')).filter((h) => !sameOrgHost(hosts, h));
     if (foreign.length) stop('SESSION_LEAK', `The browser profile of "${orgName}" holds a session of another site (${foreign.length} host(s)). One profile is never used for two orgs. Nothing was opened.`, { hosts: foreign.length });
     if (url) {
       await session.handle.goto(url, { secret: true });
