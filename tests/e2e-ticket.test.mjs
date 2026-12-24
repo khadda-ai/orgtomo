@@ -25,18 +25,18 @@ test('a bug ticket runs from open to done', () => {
     T.openTicket(root, cfg, { key: KEY });
     T.importTicket(root, cfg, KEY, {
       title: 'Escalated cases get reason Auto even for Medium priority', type: 'bug',
-      description: 'Reported by jane.roe@client.org: medium cases are stamped Auto.',
+      description: 'Reported by jane.roe@client.example: medium cases are stamped Auto.',
       acceptance_criteria: [{ id: 'AC1', text: 'Only High priority cases get reason Auto.' }],
       source: { tool: 'mcp__atlassian__getJiraIssue', fetched_at: '2026-11-19T10:00:00Z' },
     }, { actor: 'lead' });
     const stored = fs.readFileSync(path.join(ws.L.ticketDir(KEY), '00-ticket.json'), 'utf8');
-    assert.ok(!stored.includes('jane.roe@client.org'), 'address redacted');
+    assert.ok(!stored.includes('jane.roe@client.example'), 'address redacted');
     assert.equal(T.next(root, cfg, KEY).do[0].who, 'analyst');
     B.contextPack(root, cfg, KEY, { terms: ['Escalation', 'Case'] });
 
     // understand
     const e1 = O.query(root, cfg, { org: 'dev', soql: 'SELECT Id, Subject, SuppliedEmail FROM Case LIMIT 5', key: KEY, actor: 'analyst' });
-    assert.ok(!JSON.stringify(e1.records).includes('real.person@client.org'), 'sandbox read is masked');
+    assert.ok(!JSON.stringify(e1.records).includes('real.person@client.example'), 'sandbox read is masked');
     const understanding = {
       key: KEY, summary_plain: 'Cases that are not urgent are being marked as automatically escalated. Only urgent cases should be.',
       summary_technical: 'CaseService.applyEscalation sets Escalation_Reason__c to Auto; the condition must be limited to Priority High.',

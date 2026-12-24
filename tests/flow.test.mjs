@@ -66,9 +66,9 @@ test('a blocking question goes to the human instead of being guessed', () => {
     assert.equal(r.awaiting, 'question');
     assert.equal(T.next(ws.root, ws.cfg, 'ASK-1').awaiting, 'question');
     assert.equal(L.listObservations(ws.root, { ticket: 'ASK-1' }).filter((o) => o.kind === 'mistake').length, 0, 'asking is not a mistake');
-    T.human.answer(ws.root, ws.cfg, 'ASK-1', { id: 'Q1', note: 'No, open cases only. Ask sam@client.org if unsure.' });
+    T.human.answer(ws.root, ws.cfg, 'ASK-1', { id: 'Q1', note: 'No, open cases only. Ask sam@client.example if unsure.' });
     const updates = fs.readFileSync(path.join(ws.L.ticketDir('ASK-1'), 'updates.md'), 'utf8');
-    assert.ok(updates.includes('open cases only') && !updates.includes('sam@client.org'));
+    assert.ok(updates.includes('open cases only') && !updates.includes('sam@client.example'));
     assert.equal(T.next(ws.root, ws.cfg, 'ASK-1').do[0].who, 'analyst');
   } finally { cleanup(ws); }
 });
@@ -251,7 +251,7 @@ test('production: reads are masked and bounded; every write path refuses', () =>
   try {
     const r = O.query(root, cfg, { org: 'prod', soql: 'SELECT Id, Subject, SuppliedEmail FROM Case LIMIT 5' });
     assert.equal(r.masked, true);
-    assert.ok(!JSON.stringify(r).includes('real.person@client.org'));
+    assert.ok(!JSON.stringify(r).includes('real.person@client.example'));
     assert.throws(() => O.query(root, cfg, { org: 'prod', soql: 'SELECT Id FROM Case' }), /LIMIT/);
     assert.throws(() => O.query(root, cfg, { org: 'prod', soql: "UPDATE Case SET Status = 'x'" }), /SELECT/);
     assert.throws(() => O.query(root, cfg, { org: 'prod', soql: 'SELECT Id FROM Case LIMIT 1; DROP' }), /single SELECT/);

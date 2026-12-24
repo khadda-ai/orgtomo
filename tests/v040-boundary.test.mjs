@@ -348,7 +348,7 @@ test('logins and production: the production read service: parity only, or masked
     const { root, cfg } = masked;
     const r = O.query(root, cfg, { org: 'prod', soql: 'SELECT Id, Subject, SuppliedEmail FROM Case LIMIT 5' });
     assert.equal(r.masked, true);
-    assert.ok(!JSON.stringify(r.records).includes('real.person@client.org'));
+    assert.ok(!JSON.stringify(r.records).includes('real.person@client.example'));
     assert.throws(() => O.apexRun(root, cfg, { org: 'prod', file: 'x.apex' }), /may not run Apex/);
   } finally { cleanup(masked); }
   const bad = makeWorkspace({ production: 'everything' });
