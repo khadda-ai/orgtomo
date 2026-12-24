@@ -46,7 +46,8 @@ export function build(tree, dispatch) {
       if (['checked', 'selected', 'disabled', 'hidden', 'open', 'required'].includes(k)) { if (val) el.setAttribute(k, ''); if (k in el) el[k] = Boolean(val); } else if (k === 'value' && n.tag !== 'option') el.value = String(val); else el.setAttribute(k, String(val));
     }
     for (const [event, action] of Object.entries(n.attrs.on || {})) {
-      el.addEventListener(event, (e) => { if (action.key && e.key !== action.key) return; if (event !== 'change' && event !== 'input') e.preventDefault(); dispatch(action, el); });
+      // an action for one key of the keyboard names it as on_key ("key" is the key of a ticket)
+      el.addEventListener(event, (e) => { if (action.on_key && e.key !== action.on_key) return; if (event !== 'change' && event !== 'input') e.preventDefault(); dispatch(action, el); });
       // what reacts to a click and is not a button by itself also reacts to Enter and Space
       if (event === 'click' && !NATIVE.has(n.tag)) el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); dispatch(action, el); } });
     }
@@ -60,14 +61,16 @@ const valueOf = (id) => { const el = document.getElementById(id); return el ? (e
 /** The values of every named field inside an element. */
 const fieldsOf = (root) => { const out = {}; for (const el of root.querySelectorAll('[name]')) out[el.getAttribute('name')] = el.type === 'checkbox' ? el.checked : el.value; return out; };
 
-/** The words of the selected project, in its language. */
-async function loadWords(pid, lang) {
+/** The words of the selected project, in its language. Asked once per project; after a change of language they are asked again. */
+export async function loadWords(pid, lang) {
   if (words && words.pid === pid && (!lang || words.W.lang === lang)) return words.W;
   const c = await api(`/api/p/${pid}/words${lang ? `?lang=${encodeURIComponent(lang)}` : ''}`);
   words = { pid, W: makeWords(c) };
   document.documentElement.lang = c.tag;
   return words.W;
 }
+/** Store the language of a project (a human action), and forget the words that were loaded: the next screen asks for the new ones. */
+export async function setLanguage(pid, lang) { await api(`/api/p/${pid}/human`, { verb: 'language', lang }); words = null; }
 export const currentWords = () => words?.W || makeWords({ lang: 'en', tag: 'en', words: {} });
 export const currentProject = () => page.project;
 export const projectsKnown = () => projects;
@@ -156,7 +159,7 @@ async function dispatch(action, el) {
       case 'go': if (/^#\//.test(action.to)) window.location.hash = action.to; return;
       case 'reload': return app.render();
       case 'pick-project': window.location.hash = `#/today/${action.project}`; return;
-      case 'set-language': { await post({ verb: 'language', lang: action.lang || valueOf(action.from) }); words = null; return app.reload(); }
+      case 'set-language': { await setLanguage(pid, action.lang || valueOf(action.from)); return app.reload(); }
       case 'human': {
         const body = { verb: action.verb, key: action.key, seen: action.seen, org: action.org, kind: action.kind, ...from(action.value_from), ...(action.note_from ? { note: String(valueOf(action.note_from)).trim() } : {}) };
         if (action.note_from && !body.note && ['reject', 'answer', 'feedback'].includes(action.verb)) { say(W.t('wb.note_needed'), true); document.getElementById(action.note_from)?.focus(); return; }

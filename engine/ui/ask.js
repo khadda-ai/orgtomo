@@ -47,7 +47,7 @@ export function askScreen(state, W, ui = {}) {
     v('div', { class: 'head' }, v('div', {}, v('h1', {}, W.tx('wb.ask.title')), v('p', {}, W.tx('wb.ask.sub')))),
     contextBar(W, { project: p, actor: p.actor }),
     card(null,
-      v('div', { class: 'row' }, v('label', { class: 'grow' }, W.tx('wb.ask.label'), v('input', { type: 'search', id: 'ask-q', value: ui.q || '', autocomplete: 'off', on: { keydown: { do: 'ask', key: 'Enter' } } })),
+      v('div', { class: 'row' }, v('label', { class: 'grow' }, W.tx('wb.ask.label'), v('input', { type: 'search', id: 'ask-q', value: ui.q || '', autocomplete: 'off', on: { keydown: { do: 'ask', on_key: 'Enter' } } })),
         (state.orgs || []).length ? v('label', { class: 'inline' }, W.tx('wb.context.org'), v('select', { id: 'ask-org' }, [v('option', { value: '' }, W.t('wb.ask.any_org')), ...state.orgs.map((o) => v('option', { value: o, selected: o === ui.org }, o))])) : null,
         v('button', { class: 'primary', on: { click: { do: 'ask' } } }, W.t('wb.ask.do'))),
       v('p', { class: 'muted small' }, W.tx('wb.ask.read_only'))),

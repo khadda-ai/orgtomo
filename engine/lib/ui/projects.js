@@ -52,10 +52,11 @@ export const projectIdOf = (root) => { try { return hasStore(root) ? projectOf(r
 
 /**
  * One project in a few numbers, read from its own store.
- * @returns {{id: string, label: string, demo: boolean, state: 'ready'|'empty'|'degraded'|'inaccessible', reason?: string, lang?: string, counts?: object, last_activity?: string|null}}
+ * @returns {{id: string, label: string, demo: boolean, readable: boolean, state: 'ready'|'empty'|'degraded'|'inaccessible', reason?: string, lang?: string, counts?: object, last_activity?: string|null}}
  */
 export function projectSummary(root, { projectId, label = '' } = {}) {
-  const base = { id: projectId || projectIdOf(root), label: String(label || ''), demo: false };
+  // readable: the store of the project can be opened, so the project can be selected. Without it only the reason is known.
+  const base = { id: projectId || projectIdOf(root), label: String(label || ''), demo: false, readable: false };
   try {
     if (!exists(root)) return { ...base, state: 'inaccessible', reason: 'missing' };
     const lay = readLayout(root);
@@ -68,7 +69,7 @@ export function projectSummary(root, { projectId, label = '' } = {}) {
     const demo = isDemo(root);
     const broken = demo ? demoProblems(root) : [];
     return {
-      ...base, label: base.label || String(cfg.orgs.company || ''), demo, lang: langOf(cfg),
+      ...base, readable: true, label: base.label || String(cfg.orgs.company || ''), demo, lang: langOf(cfg),
       state: broken.length ? 'inaccessible' : errors.length ? 'degraded' : tickets.length ? 'ready' : 'empty',
       ...(broken.length ? { reason: 'demo_broken' } : errors.length ? { reason: 'config' } : {}),
       counts: {

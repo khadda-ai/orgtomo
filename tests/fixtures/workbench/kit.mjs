@@ -12,7 +12,7 @@ import { panelWords } from '../../../engine/lib/ui/words.js';
 import { makeWords } from '../../../engine/ui/words.js';
 import { walk } from '../../../engine/ui/vnode.js';
 
-export const TOKEN = 'workbench-test-token-0123';
+const DEFAULT_TOKEN = 'workbench-test-token-0123';
 
 let demo = null;
 /** The demo project, made once. Calling this also points the process at the demo's own machine folder. */
@@ -39,10 +39,12 @@ export function dropDemo() {
 
 /**
  * Start the panel for a workspace on a free port.
+ * @param {object} opts passed on to the handler; `token` sets the access token (the page reads a token of hex digits from its address)
  * @returns {Promise<{port: number, origin: string, call: Function, close: Function}>}
  *   call(path, { body, headers, token }) answers { status, json, type }. A request with a body is a POST with JSON.
  */
 export async function serve(root, opts = {}) {
+  const TOKEN = opts.token || DEFAULT_TOKEN;
   let handler = null;
   const server = http.createServer((req, res) => handler(req, res));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));

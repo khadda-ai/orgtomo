@@ -103,7 +103,7 @@ function orgPicker(view, W) {
 function searchCard(view, W, ui) {
   const f = ui.found;
   return card(W.tx('wb.explore.find'),
-    v('div', { class: 'row' }, v('label', { class: 'grow' }, W.tx('wb.explore.find.label'), v('input', { type: 'search', id: 'explore-q', value: ui.q || '', placeholder: 'Case, Follow_Up_Reason__c', autocomplete: 'off', on: { keydown: { do: 'find', value_from: { q: 'explore-q' }, key: 'Enter' } } })),
+    v('div', { class: 'row' }, v('label', { class: 'grow' }, W.tx('wb.explore.find.label'), v('input', { type: 'search', id: 'explore-q', value: ui.q || '', placeholder: 'Case, Follow_Up_Reason__c', autocomplete: 'off', on: { keydown: { do: 'find', value_from: { q: 'explore-q' }, on_key: 'Enter' } } })),
       v('button', { class: 'primary', on: { click: { do: 'find', value_from: { q: 'explore-q' } } } }, W.t('ui.search'))),
     f ? [v('p', { role: 'status' }, W.tx('wb.explore.found', { shown: f.shown, total: f.total }), f.not_shown > 0 ? [' ', W.tx('wb.explore.found.more', { count: f.not_shown })] : null),
       f.items.length ? list(f.items.map((i) => [v('a', { href: href.explore(view.project.id, view.org, i.ref) }, i.ref), i.label ? [' ', i.label] : null]), 'plain') : null] : null);

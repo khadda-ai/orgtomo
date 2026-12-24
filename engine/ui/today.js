@@ -53,7 +53,7 @@ export function projectTable(projects, selected, W) {
         [p.demo ? [pill('DEMO', 'warn'), ' '] : null, p.label || W.t('wb.projects.unnamed'), ' ', code(p.id)],
         [pill(W.t(key), kind), p.reason ? ` ${W.t(`wb.project.reason.${p.reason}`)}` : ''],
         n(c?.waiting_for_you), n(c?.blocked), n(c?.working), n(c?.done), p.last_activity ? when(p.last_activity) : W.t('state.unknown'),
-        p.id === selected ? pill(W.t('wb.projects.selected'), 'acc') : v('button', { class: 'small', 'aria-label': W.t('wb.projects.open', { project: p.id }), on: { click: { do: 'pick-project', project: p.id } } }, W.t('wb.projects.open.short')),
+        p.id === selected ? pill(W.t('wb.projects.selected'), 'acc') : p.readable === false ? '' : v('button', { class: 'small', 'aria-label': W.t('wb.projects.open', { project: p.id }), on: { click: { do: 'pick-project', project: p.id } } }, W.t('wb.projects.open.short')),
       ];
     }), W.t('wb.projects.none'));
 }

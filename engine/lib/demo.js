@@ -407,6 +407,11 @@ export function createDemo(folder) {
   const root = path.resolve(String(folder));
   if (exists(root) && isDemo(root)) return { ...describeDemo(root), already: true, note: 'This folder is a demo already. Nothing was changed.' };
   if (exists(root) && fs.readdirSync(root).length) fail(`${root} is not empty. The demo is made in a folder of its own, so that it can never be mixed with real work. Name a new folder.`, 'NOT_EMPTY');
+  // ... and never inside the folder of another project
+  for (let dir = path.dirname(root); ; dir = path.dirname(dir)) {
+    if (exists(path.join(dir, 'orgtomo.config'))) fail(`${root} is inside the Orgtomo workspace ${dir}. Make the demo in a folder outside of every project, for example next to it. Give the whole path of the new folder.`, 'INSIDE_WORKSPACE');
+    if (path.dirname(dir) === dir) break;
+  }
   fs.mkdirSync(root, { recursive: true });
   const made = setup(root, { answers: answers() });
   if (made.errors.length) fail(`The demo could not be made: ${made.errors.join('; ')}`, 'DEMO_FAILED');

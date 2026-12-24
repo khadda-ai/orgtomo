@@ -14,6 +14,7 @@ import { driver } from './fixtures/delivery.mjs';
 import { readSfJournal } from './fixtures/sim.mjs';
 import { FREIGHT, writeTree } from './fixtures/graph-cases/freight.mjs';
 import { theDemo, dropDemo, serve, wordsIn, HOSTILE, MARK, attrsOf, textsOf, codesOf, fakeStorage } from './fixtures/workbench/kit.mjs';
+import { openPage } from './fixtures/workbench/fake-page.mjs';
 import * as T from '../engine/lib/ticket.js';
 import * as B from '../engine/lib/brain.js';
 import { loadConfig, setConfigValue } from '../engine/lib/config.js';
@@ -203,6 +204,9 @@ test('demo: nothing in a demo can be taken for real evidence, and the simulation
     assert.equal(process.env[DEMO_ROOT_ENV], undefined);
     // the wizard cannot put real orgs into a demo
     assert.throws(() => applyOnboarding(root, goodAnswers()), code('DEMO_ONLY'));
+    // and a demo is never made inside the folder of a project
+    assert.throws(() => createDemo(path.join(real.root, 'try-the-demo')), code('INSIDE_WORKSPACE'));
+    assert.equal(fs.existsSync(path.join(real.root, 'try-the-demo')), false);
   } finally { cleanup(real); theDemo(); }
   // the simulation has no login and no browser, and it takes deploys from the engine only in the build org
   assert.equal(sim({ [DEMO_ROOT_ENV]: root }, 'org', 'login', 'web', '--alias', 'orgtomo-demo-dev').out.name, 'OrgtomoDemoOnly');
@@ -434,15 +438,16 @@ test('today: five projects keep five separate summaries, and a ticket key that t
       fs.writeFileSync(layout, JSON.stringify({ layout: 99 }));
       const again = (await s.call('/api/projects')).json;
       const by2 = Object.fromEntries(again.projects.map((p) => [p.id, p]));
-      assert.deepEqual([by2[pid[4]].state, by2[pid[4]].reason, by2[pid[4]].counts], ['inaccessible', 'unknown_layout', undefined], 'unreadable is not "empty" and has no numbers');
+      assert.deepEqual([by2[pid[4]].state, by2[pid[4]].reason, by2[pid[4]].counts, by2[pid[4]].readable], ['inaccessible', 'unknown_layout', undefined, false], 'unreadable is not "empty" and has no numbers');
       for (const id of pid.slice(0, 4)) assert.deepEqual(by2[id].counts.tickets, by[id].counts.tickets);
       const closed = await s.call(`/api/p/${pid[4]}/today`);
       assert.deepEqual([closed.status, closed.json.code], [400, 'PROJECT_UNREADABLE']);
       fs.writeFileSync(layout, was);
-      // the table of projects on the screen: one line each, the selected one marked, a control with a name for the others
+      // the table of projects on the screen: one line each, the selected one marked, a control with a name for the ones that can be read
       const table = projectTable(again.projects, pid[0], EN);
       assert.equal(find(table, (n) => n.tag === 'tr').length, 6);
-      assert.deepEqual(actionsOf(table).map((a) => a.action.project).sort(), pid.slice(1).sort());
+      assert.deepEqual(actionsOf(table).map((a) => a.action.project).sort(), pid.slice(1, 4).sort());
+      assert.match(textOf(find(table, (n) => n.tag === 'tr').find((row) => textOf(row).includes(pid[4]))), /Cannot be reached its layout is not known to this version unknown unknown unknown unknown unknown$/);
       assert.ok(actionsOf(table).every((a) => a.name.startsWith('Select project prj_')));
     } finally { await s.close(); }
   } finally { for (const ws of all.slice(1)) cleanup(ws); cleanup(first); }
@@ -643,7 +648,7 @@ test('explorer: a field shows who reads it, who writes it, who may see or edit i
     assert.ok(found.items.some((i) => i.ref === FIELD) && found.total >= found.shown && found.not_shown === found.total - found.shown);
     const start = explorerScreen(empty, EN, { q: 'follow up', found });
     const box = find(start, (n) => n.tag === 'input' && n.attrs.id === 'explore-q')[0];
-    assert.deepEqual(box.attrs.on.keydown, { do: 'find', value_from: { q: 'explore-q' }, key: 'Enter' });
+    assert.deepEqual(box.attrs.on.keydown, { do: 'find', value_from: { q: 'explore-q' }, on_key: 'Enter' });
     assert.ok(find(start, (n) => n.tag === 'a' && n.attrs.href === `#/explore/${pid}/demo-dev/${ref}`).length === 1, 'a result is a link to the component');
     assert.match(textOf(start), new RegExp(`Showing ${found.shown} of ${found.total} match\\(es\\)\\.`));
 
@@ -1202,4 +1207,132 @@ test('console: a tab that shows an older state cannot decide, text from a ticket
     assert.match(fs.readFileSync(path.join(UI_DIR, 'workbench.js'), 'utf8'), /const bad = safeProblems\(tree\);\n\s*if \(bad\.length\) return \[failure\(/, 'a tree with a problem is not put on the page');
     assert.match(fs.readFileSync(path.join(UI_DIR, 'workbench.js'), 'utf8'), /if \(typeof n === 'string'\) return document\.createTextNode\(n\);/);
   } finally { await s.close(); cleanup(ws); }
+});
+
+// ------------------------------------------------------------------ the files that touch the page, run against a stand-in for the page
+
+test('page: the panel loads on Today, opens a ticket and sends a decision with what it showed, is told when it showed an older state, moves by keyboard in the picture, keeps projects apart, changes the language, and puts text on the page as text', async () => {
+  const d = theDemo();
+  const { root } = d;
+  const token = 'abcdef0123456789abcdef0123456789abcd';
+  const other = makeWorkspace({ production: null, company: 'Other Co', home: d.home });
+  theDemo();
+  plainTicket(other, 'OT-1', { title: 'A ticket of the other project' });
+  const pid = d.project;
+  const pid2 = projectOf(other.root).projectId;
+  const s = await serve(root, { token });
+  const page = openPage({ origin: s.origin, hash: `#t=${token}` });
+  const posts = () => page.requests.filter((r) => r.method === 'POST').map((r) => ({ path: r.path, body: JSON.parse(r.body) }));
+  try {
+    // ---- the page starts: dom.js takes the token from the address, app.js loads the selected project and draws Today
+    await import('../engine/ui/app.js');
+    const wb = await import('../engine/ui/workbench.js');
+    await page.until(() => page.text().includes('Next safe action'), 'the Today screen');
+    assert.equal(globalThis.location.hash, '#/today', 'the token is taken out of the address');
+    assert.deepEqual([...page.storage.keys()], ['orgtomo-token']);
+    assert.equal(page.document.documentElement.lang, 'en');
+    assert.match(page.text(), /^DEMO This is a demo project\. Its orgs are simulated\..*Today.*Waiting for you.*DEMO-3.*Blocked.*DEMO-4/s);
+    assert.deepEqual(page.find('#project-pick option').map((o) => o.value).sort(), [pid, pid2].sort());
+    assert.deepEqual(page.find('#language-pick option').map((o) => [o.value, o.getAttribute('lang')]), [['en', 'en'], ['hi', 'hi'], ['hinglish', 'hi-Latn']]);
+    const nav = () => page.find('#nav a').map((a) => a.textContent.replace(/[0-9]+$/, ''));
+    assert.deepEqual(nav(), ['Today', 'Tickets', 'Explorer', 'Org map', 'Org Brain', 'Business', 'Agents', 'Learning', 'People', 'Meetings', 'Set up', 'Ask', 'Safety', 'Features', 'Health']);
+    assert.equal(page.find('#nav a').find((a) => a.textContent === 'Today').getAttribute('aria-current'), 'page');
+    assert.ok(page.requests.every((r) => r.path.startsWith('/api/')), 'the page asks the engine and nobody else');
+
+    // ---- a ticket: the screen is drawn from the answer of the engine, and the decision carries what the screen showed
+    await page.go(`#/console/${pid}/DEMO-3`);
+    await page.until(() => page.text().includes('What you can do now') && page.text().includes('DEMO-3'), 'the console of DEMO-3');
+    const before = ticketState(root, 'DEMO-3');
+    await page.named('Approve "Plan" of DEMO-3').fire('click');
+    await page.until(() => ticketState(root, 'DEMO-3').stage === 'build', 'the approval to arrive');
+    assert.deepEqual(posts().at(-1), { path: `/api/p/${pid}/human`, body: { verb: 'approve', key: 'DEMO-3', seen: { rev: before.rev, digest: before.await.digest, pack: null } } });
+    assert.deepEqual(listDecisions(root, 'DEMO-3', { verb: 'approve' }).map((x) => [x.stage, x.source, x.digest]).at(-1), ['plan', 'ui', before.await.digest]);
+    await page.until(() => page.text().includes('Nothing to do for you now'), 'the screen after the approval');
+
+    // ---- a screen that shows an older state: the decision is refused, the page says so and shows what is there now
+    await page.go(`#/console/${pid}/DEMO-4`);
+    await page.until(() => page.text().includes('I fixed it: let DEMO-4 go on') || Boolean(page.named('I fixed it: let DEMO-4 go on')), 'the console of DEMO-4');
+    page.document.getElementById('resume-note').value = 'logged in again';
+    T.human.hold(root, loadConfig(root), 'DEMO-4', {});
+    await page.named('I fixed it: let DEMO-4 go on').fire('click');
+    await page.until(() => page.text().includes('Nothing was done. Read what is there now.'), 'the refusal on the page');
+    assert.match(page.text(), /^Nothing was done\. Read what is there now\.\s*This tab shows an older state of DEMO-4 \(revision [0-9]+; it is revision [0-9]+ now\)/);
+    assert.equal(ticketState(root, 'DEMO-4').status, 'hold', 'nothing was resumed');
+    await page.until(() => Boolean(page.named('Resume DEMO-4')), 'the screen as the ticket is now');
+    await page.named('Resume DEMO-4').fire('click');
+    await page.until(() => ticketState(root, 'DEMO-4').status === 'blocked', 'the resume from the fresh screen');
+    // a note that is needed and empty: nothing is sent
+    const sent = posts().length;
+    await page.until(() => Boolean(page.named('I fixed it: let DEMO-4 go on')), 'the console of DEMO-4 again');
+    await page.find('button').find((b) => b.textContent === 'Record as good').fire('click');
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(posts().length, sent, 'feedback without a text is not sent');
+    assert.equal(page.document.getElementById('toast').textContent, 'Write the text first. Nothing was sent.');
+
+    // ---- the explorer: the picture is on the page, and Enter on a box opens that component
+    const ref = FIELD;
+    await page.go(`#/explore/${pid}/demo-dev/${encodeURIComponent(ref)}`);
+    await page.until(() => page.find('svg').length === 1 && page.find('g[data-row]').length === 7, 'the picture with its seven boxes');
+    assert.equal(page.find('svg')[0].namespaceURI, 'http://www.w3.org/2000/svg');
+    const boxes = page.find('g[data-row]');
+    assert.ok(boxes.every((b) => b.getAttribute('tabindex') === '0' && b.getAttribute('role') === 'button' && b.getAttribute('aria-label').length > 20));
+    assert.deepEqual(page.find('tr[data-row]').map((r) => r.getAttribute('data-row')).sort(), boxes.map((b) => b.getAttribute('data-row')).sort(), 'on the page too: one line of the table for each box');
+    const writer = boxes.find((b) => b.getAttribute('data-row') === 'in|ApexClass:CaseFollowUpService|writes');
+    const otherKey = await writer.fire('keydown', { key: 'a' });
+    assert.deepEqual([otherKey.defaultPrevented, globalThis.location.hash], [false, `#/explore/${pid}/demo-dev/${encodeURIComponent(ref)}`], 'another key does nothing');
+    const key = await writer.fire('keydown', { key: 'Enter' });
+    assert.equal(key.defaultPrevented, true);
+    await page.until(() => globalThis.location.hash === `#/explore/${pid}/demo-dev/${encodeURIComponent('ApexClass:CaseFollowUpService')}` && page.text().includes('ApexClass:CaseFollowUpService writes CustomField:Case.Follow_Up_Reason__c'), 'the component that was opened with Enter');
+    // what the page stores is stored under the id of the project
+    assert.deepEqual([...page.storage.keys()].sort(), ['orgtomo-token', `orgtomo:${pid}:explore`]);
+    // the filter is a control of the page, and the numbers follow it
+    const relation = page.document.getElementById('explore-relation');
+    relation.value = 'writes';
+    await relation.fire('change');
+    await page.until(() => /link\(s\) are hidden by the filter\./.test(page.text()), 'the filtered list');
+
+    // ---- another project: nothing of the first one stays on the page
+    const pick = page.document.getElementById('project-pick');
+    const stateAsked = () => page.requests.filter((r) => r.path === '/api/state').length;
+    const askedBefore = stateAsked();
+    pick.value = pid2;
+    await pick.fire('change');
+    await page.until(() => page.text().includes('Other Co') && page.text().includes('OT-1'), 'Today of the other project');
+    assert.ok(!/DEMO-[0-9]|DEMO This is a demo project|CaseFollowUpService/.test(page.text()), 'no ticket, no banner and no component of the demo is on the page');
+    assert.deepEqual(nav(), ['Today', 'Explorer', 'Set up', 'Ask'], 'the screens that only know the first project are not offered');
+    await page.go('#/overview');
+    await page.until(() => page.text().includes('This screen shows only the project the panel was started in'), 'the note instead of a screen of the first project');
+    assert.equal(stateAsked(), askedBefore, 'the state of the first project is not asked for while another one is selected');
+    pick.value = pid;
+    await pick.fire('change');
+    await page.until(() => page.text().includes('DEMO This is a demo project') && page.text().includes('Next safe action'), 'Today of the demo again');
+
+    // ---- the language: chosen on the page, stored for the project, and told to the browser
+    const lang = page.document.getElementById('language-pick');
+    lang.value = 'hi';
+    await lang.fire('change');
+    await page.until(() => page.document.documentElement.lang === 'hi' && nav()[0] === 'आज', 'the page in Hindi');
+    assert.equal(loadConfig(root).features.language.default, 'hi');
+    assert.match(page.text(), /अगला सुरक्षित कदम/);
+    assert.ok(page.text().includes('DEMO-2') && page.text().includes(pid), 'ids are as they were');
+    // a screen from 0.3 says that it is shown in English
+    await page.go('#/overview');
+    await page.until(() => page.text().includes('यह स्क्रीन अंग्रेज़ी में दिखाई गई है'), 'the note on a screen from 0.3');
+    assert.match(page.text(), /^DEMO /, 'and it carries the demo banner too');
+    lang.value = 'en';
+    await lang.fire('change');
+    await page.until(() => page.document.documentElement.lang === 'en', 'the page in English again');
+
+    // ---- text is put on the page as text; a tree that asks for more is not put on the page
+    const made = wb.build([v('p', {}, HOSTILE.image, ' ', HOSTILE.script)], () => {});
+    assert.deepEqual([made.length, made[0].localName, made[0].childNodes.map((n) => n.nodeType), made[0].textContent], [1, 'p', [3, 3, 3], `${HOSTILE.image} ${HOSTILE.script}`]);
+    const refused = wb.build([v('p', {}, 'fine'), v('img', { src: 'x' })], () => {});
+    assert.deepEqual([refused.length, refused[0].className, refused[0].getAttribute('role')], [1, 'banner bad', 'alert']);
+    assert.match(refused[0].textContent, /This screen was not shown: "img" is not an element a screen may use/);
+    assert.equal(page.find('img').length + page.find('script').length + page.find('iframe').length, 0);
+    let got = null;
+    const [btn] = wb.build([v('button', { on: { click: { do: 'reload' } } }, 'Again')], (action) => { got = action; });
+    await btn.fire('click');
+    assert.deepEqual(got, { do: 'reload' }, 'a control hands its action object to the workbench; it runs no text');
+  } finally { page.restore(); await s.close(); cleanup(other); theDemo(); }
 });

@@ -9,6 +9,11 @@ const statusPill = (t) => { const [word, kind] = STATUS[t.status] || [t.status, 
 const STAGE_NAME = { open: 'Ticket', understand: 'Understanding', repro: 'Reproduction', plan: 'Plan', build: 'Build', test: 'Test', review: 'Review', handoff: 'Handoff', close: 'Messages', done: 'Done' };
 const stageName = (id) => STAGE_NAME[id] || id;
 const ticketLink = (key) => `#/ticket/${encodeURIComponent(key)}`;
+/**
+ * What this screen showed of a ticket: its revision, the digest of the output that waits and the digest of the deploy pack.
+ * It is sent with every decision, so that the engine can refuse a decision made on an older state.
+ */
+const seenOf = (t) => t.seen || { rev: t.rev, digest: t.await?.digest || null, pack: t.handoff?.targets?.[t.handoff?.index]?.pack?.digest || null };
 
 /** A box to type a reason or an answer into, with the button that sends it. Nothing is sent while the box is empty. */
 function noteForm({ label, placeholder, button, kind = 'primary', send }) {
@@ -20,20 +25,21 @@ function noteForm({ label, placeholder, button, kind = 'primary', send }) {
 /** The one thing the human can do now on a ticket, as a primary button (plus "reject" where it applies). */
 function actionFor(t, { compact = false } = {}) {
   const key = t.key;
+  const seen = seenOf(t);
   const a = t.await || { kind: t.waiting_for, stage: t.waiting_detail, org: t.waiting_detail };
   if (t.status === 'awaiting_human' && a.kind === 'approval') {
-    const rejectBox = h('div', { hidden: true }, noteForm({ label: 'Why you reject it', placeholder: 'The agent gets exactly this text, so say what must change.', button: 'Send rejection', kind: 'danger', send: (note) => act({ verb: 'reject', key, note }, 'Rejected. The team fixes exactly this.') }));
+    const rejectBox = h('div', { hidden: true }, noteForm({ label: 'Why you reject it', placeholder: 'The agent gets exactly this text, so say what must change.', button: 'Send rejection', kind: 'danger', send: (note) => act({ verb: 'reject', key, note, seen }, 'Rejected. The team fixes exactly this.') }));
     return [h('div', { class: 'row' },
-      h('button', { class: 'primary', onclick: () => act({ verb: 'approve', key }, `Approved ${stageName(a.stage)}`) }, `Approve ${stageName(a.stage)}`),
+      h('button', { class: 'primary', onclick: () => act({ verb: 'approve', key, seen }, `Approved ${stageName(a.stage)}`) }, `Approve ${stageName(a.stage)}`),
       h('button', { class: 'quiet danger', 'aria-expanded': 'false', onclick: (e) => { rejectBox.hidden = !rejectBox.hidden; e.target.setAttribute('aria-expanded', String(!rejectBox.hidden)); if (!rejectBox.hidden) rejectBox.querySelector('textarea').focus(); } }, 'Reject…'),
       compact ? h('a', { href: ticketLink(key) }, 'Read the result first') : null), rejectBox];
   }
-  if (t.status === 'awaiting_human' && a.kind === 'deploy') return [h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => act({ verb: 'deployed', key, org: a.org }, 'Recorded. The team now checks that the org matches the build.') }, `I deployed to ${a.org}`), compact ? h('a', { href: ticketLink(key) }, 'Open ticket') : null)];
+  if (t.status === 'awaiting_human' && a.kind === 'deploy') return [h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => act({ verb: 'deployed', key, org: a.org, seen }, 'Recorded. The team now checks that the org matches the build.') }, `I deployed to ${a.org}`), compact ? h('a', { href: ticketLink(key) }, 'Open ticket') : null)];
   if (compact) return [h('div', { class: 'row' }, h('a', { class: 'button primary', href: ticketLink(key) }, t.status === 'awaiting_human' ? 'Open and answer' : 'Open and decide'))];
-  if (t.status === 'awaiting_human') return [noteForm({ label: 'Your answer', placeholder: 'Answer the question, or add the detail the team asked for.', button: 'Send answer', send: (note) => act({ verb: 'answer', key, note }, 'Answer recorded') })];
-  if (t.status === 'escalated') return [noteForm({ label: 'Your direction', placeholder: 'What should the team do differently?', button: 'Continue with this direction', send: (note) => act({ verb: 'resume', key, note }, 'The team continues from the plan') })];
-  if (t.status === 'blocked') return [noteForm({ label: 'What you fixed', placeholder: 'For example: logged in to the sandbox again.', button: 'I fixed it: continue', send: (note) => act({ verb: 'resume', key, note }, 'Unblocked. The team continues.') })];
-  if (t.status === 'hold') return [h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => act({ verb: 'resume', key }, 'Resumed') }, 'Resume'))];
+  if (t.status === 'awaiting_human') return [noteForm({ label: 'Your answer', placeholder: 'Answer the question, or add the detail the team asked for.', button: 'Send answer', send: (note) => act({ verb: 'answer', key, note, seen }, 'Answer recorded') })];
+  if (t.status === 'escalated') return [noteForm({ label: 'Your direction', placeholder: 'What should the team do differently?', button: 'Continue with this direction', send: (note) => act({ verb: 'resume', key, note, seen }, 'The team continues from the plan') })];
+  if (t.status === 'blocked') return [noteForm({ label: 'What you fixed', placeholder: 'For example: logged in to the sandbox again.', button: 'I fixed it: continue', send: (note) => act({ verb: 'resume', key, note, seen }, 'Unblocked. The team continues.') })];
+  if (t.status === 'hold') return [h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => act({ verb: 'resume', key, seen }, 'Resumed') }, 'Resume'))];
   return [];
 }
 
@@ -145,7 +151,7 @@ export async function ticket(key) {
     actions,
     !actions.length && t.status === 'running' ? h('p', { class: 'muted' }, 'Nothing to do for you right now. The team stops here when it needs you.') : null,
     story?.now?.action ? h('p', { class: 'muted small' }, 'The same in Claude Code: ', h('code', {}, story.now.action)) : null,
-    !['done', 'hold'].includes(t.status) ? h('div', { class: 'row end' }, h('button', { class: 'quiet', onclick: () => act({ verb: 'hold', key }, 'On hold') }, 'Put on hold')) : null);
+    !['done', 'hold'].includes(t.status) ? h('div', { class: 'row end' }, h('button', { class: 'quiet', onclick: () => act({ verb: 'hold', key, seen: seenOf(t) }, 'On hold') }, 'Put on hold')) : null);
 
   // ---- tabs under the action: story, understanding, reports, evidence, feedback
   const storyTab = () => [

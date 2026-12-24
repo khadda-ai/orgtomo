@@ -62,13 +62,15 @@ export function uiState(root, graph = GRAPH) {
   const cat = loadCatalogue(root);
   const orgs = Object.entries(cfg.orgs.orgs || {}).map(([name, o]) => ({ name, alias: o.alias, role: o.role, host: o.host || '', canary: readCanary(root)[name] || null }));
   return {
+    project: projectIdOf(root),
     company: cfg.orgs.company, errors, warnings, orgs,
     pipeline: { build_org: cfg.pipeline.build_org, brain_base: cfg.pipeline.brain_base, targets: cfg.pipeline.targets, autonomy: cfg.pipeline.autonomy, loop_max: loopMax(cfg), approvals: errors.length ? [] : approvalStages(cfg), lite: cfg.pipeline.lite },
     agents: cfg.agents.agents, agent_rules: cfg.agents.rules, models: MODELS, efforts: EFFORTS,
     model_options: modelOptions(cat), model_catalogue: { source: cat.source, at: cat.fetched_at || cat.updated },
     features: cfg.features, safety: { email_mode: cfg.safety.email_mode, allowed_emails: cfg.safety.allowed_emails, allowed_email_domains: cfg.safety.allowed_email_domains, allowed_phones: cfg.safety.allowed_phones, canary_max_age_minutes: cfg.safety.canary_max_age_minutes, mask_sandbox_reads: cfg.safety.mask?.mask_sandbox_reads !== false, claude_in_chrome: cfg.safety.browser?.claude_in_chrome === true, browser_login: cfg.safety.browser?.login || 'manual', browser_provider: cfg.safety.browser?.provider || 'none', allowed_email_shapes: cfg.safety.allowed_email_shapes === true },
     discover: errors.length ? [] : discoverStatus(root, cfg), obsidian: obsidianStatus(root),
-    tickets: T.listTickets(root).map(T.summary).sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))),
+    // each ticket comes with what a screen has to send back with a decision: its revision, the digest of the output that waits, the digest of the pack
+    tickets: T.listTickets(root).map((t) => ({ ...T.summary(t), seen: { rev: t.rev, digest: t.await?.digest || null, pack: t.handoff?.targets?.[t.handoff.index]?.pack?.digest || null } })).sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))),
     // The board shows the delivery stages. A question takes its own short route (routes.question).
     stages: stagesForRoute(root, 'bug').map((s) => ({ id: s.id, owner: s.owner || 'human' })),
     routes: Object.fromEntries(ROUTES.map((r) => [r, stagesForRoute(root, r).map((s) => s.id)])),

@@ -11,7 +11,7 @@
 import { app, h, api, act, setCfg, toast, put, when, pill, table, head, card, sw, toggle, select, selectOpts, empty, loading, failure, command } from './dom.js';
 import { overview, ticket, needsYou } from './tickets.js';
 import { map } from './map.js';
-import { screen, isWorkbench, selectFor, currentWords, currentProject, projectsKnown, loadingNode } from './workbench.js';
+import { screen, isWorkbench, selectFor, loadWords, setLanguage, currentProject, projectsKnown, loadingNode } from './workbench.js';
 
 const views = {
   today: (...a) => screen('today', ...a),
@@ -199,7 +199,8 @@ let shown = '';
 
 /** The project and the language, chosen at the side. Both lists hold ids and names only. */
 function drawPickers(W, pid) {
-  const list = projectsKnown().projects;
+  // a project whose folder cannot be read is in the table on Today with its reason; it cannot be selected
+  const list = projectsKnown().projects.filter((p) => p.readable !== false || p.id === pid);
   const pick = document.getElementById('project-pick');
   document.getElementById('project-label').textContent = W.t('ui.project');
   pick.replaceChildren(...list.map((p) => h('option', { value: p.id, selected: p.id === pid }, `${p.demo ? 'DEMO · ' : ''}${p.label || W.t('wb.projects.unnamed')} (${p.id.slice(0, 12)})`)));
@@ -207,7 +208,7 @@ function drawPickers(W, pid) {
   const lang = document.getElementById('language-pick');
   document.getElementById('language-label').textContent = W.t('ui.language');
   lang.replaceChildren(...W.languages.map((l) => h('option', { value: l.id, selected: l.id === W.lang, lang: l.tag }, l.name)));
-  lang.onchange = async () => { try { await api(`/api/p/${pid}/human`, { verb: 'language', lang: lang.value }); } catch (e) { toast(e.message, true); } await load(); };
+  lang.onchange = async () => { try { await setLanguage(pid, lang.value); } catch (e) { toast(e.message, true); } await load(); };
   document.querySelector('.skip').textContent = W.t('wb.skip');
   document.getElementById('nav').setAttribute('aria-label', W.t('wb.nav.label'));
 }
@@ -221,9 +222,10 @@ async function render() {
   const moved = shown !== location.hash;
   if (moved && (isWorkbench(view) || ['ticket', 'map', 'health'].includes(view))) main.replaceChildren(loadingNode());
   let pid;
-  try { pid = await selectFor(isWorkbench(view) ? args[0] : currentProject()); } catch (e) { main.replaceChildren(failure(e, load)); return; }
+  let W;
+  // the words come before anything is drawn: the navigation and the pickers are in the language of the project from the first paint
+  try { pid = await selectFor(isWorkbench(view) ? args[0] : currentProject()); W = await loadWords(pid); } catch (e) { main.replaceChildren(failure(e, load)); return; }
   const S = app.S;
-  const W = currentWords();
   const home = projectsKnown().current;
   const me = projectsKnown().projects.find((p) => p.id === pid) || {};
   // the sections from 0.3 read the project the panel was started in; with another project selected they are not offered
