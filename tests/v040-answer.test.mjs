@@ -11,7 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { makeWorkspace, cleanup, fakeState, HERE } from './helpers.mjs';
-import { FREIGHT, writeTree } from './fixtures/graph-cases/freight.mjs';
+import { FREIGHT, writeTree, permissionSet, fieldPermission } from './fixtures/graph-cases/freight.mjs';
+import * as G from '../engine/lib/graph/query.js';
 import * as B from '../engine/lib/brain.js';
 import * as SN from '../engine/lib/snapshots.js';
 import { ask, canonical, acceptAnswer, answerStats, renderAnswer, saveAnswer, groundFacts, termsOf, intentOf, PLATFORM_RULES, MAX_FACTS } from '../engine/lib/answers.js';
@@ -224,6 +225,51 @@ test('ranking: an answer that was cut says so, gives a way to go on, and is not 
   assert.equal(new Set(seen).size, total);
   assert.equal(page.next, null);
   assert.equal(ask(root, cfg, { question: 'x y z', limit: 9999 }).coverage.shown <= MAX_FACTS, true);
+});
+
+test('ranking: a list that is longer than one read of the map is read to its end; when the answer reads only a part of it, the answer says so and is a part', () => {
+  const N = 230;
+  const sets = Object.assign({}, ...Array.from({ length: N }, (_, i) => permissionSet(`Freight_Set_${String(i).padStart(3, '0')}`, fieldPermission('Shipment__c.Status__c', true, true))));
+  const ws = makeWorkspace({ production: null });
+  try {
+    const { root, cfg } = ws;
+    writeTree(path.join(root, SRC), { ...SMALL, ...sets });
+    B.buildBrain(root, cfg, 'dev');
+    assert.equal(G.links(root, 'dev', FIELD, { dir: 'in', kind: 'grants', limit: 500 }).total, N, 'control: the map holds every grant');
+    const q = 'Who has access to Shipment__c.Status__c?';
+    const pages = (o) => { const seen = []; const gaps = new Set(); let a = ask(root, cfg, { question: q, limit: MAX_FACTS, ...o }); let guard = 0; for (;;) { seen.push(...a.facts); for (const g of a.gaps) gaps.add(g); if (!a.next || guard++ > 20) break; a = ask(root, cfg, { cursor: a.next.cursor, ...o }); } return { grants: new Set(seen.filter((f) => /grants read, edit on/.test(f.text)).map((f) => f.subject)), gaps: [...gaps], last: a }; };
+    // every grant is in the answer, over its pages, and nothing says that something was left out
+    const all = pages({});
+    assert.equal(all.grants.size, N);
+    assert.deepEqual(all.gaps.filter((g) => /this answer read the first/.test(g)), []);
+    // an answer that reads fewer links than the map holds says how many there are, how many it read and how to read the rest
+    const part = pages({ maxLinks: 100 });
+    assert.equal(part.grants.size, 100);
+    assert.deepEqual(part.gaps.filter((g) => /this answer read the first/.test(g)), [`${N} components hold a "grants" link to ${FIELD} in the map of dev; this answer read the first 100. The rest: orgtomo brain links dev ${FIELD} --dir in --kind grants --limit 500 --offset 100`]);
+    assert.equal(part.last.complete, false, 'the last page of a list that was not read to its end is not a complete answer');
+    assert.equal(part.last.status, 'PARTIAL');
+    assert.match(part.last.next_safe_action, /This answer did not read every link/);
+  } finally { cleanup(ws); }
+  // the same for the users of a component, where the answer fits on one page: fewer links read than the map holds is PARTIAL, never ANSWERED
+  const snap = withSnapshot();
+  try {
+    const { root, cfg } = snap;
+    const q = 'Tell me about Shipment__c.Status__c';
+    const whole = ask(root, cfg, { question: q, limit: 30 });
+    assert.deepEqual([whole.status, whole.complete, whole.gaps.filter((g) => /this answer read the first/.test(g))], ['ANSWERED', true, []]);
+    const cut = ask(root, cfg, { question: q, limit: 30, maxLinks: 2 });
+    assert.deepEqual([cut.status, cut.complete, cut.coverage.truncated], ['PARTIAL', false, false]);
+    assert.ok(cut.facts.length < whole.facts.length);
+    const said = new RegExp(`\\d+ link\\(s\\) point at ${FIELD.replace(/[.]/g, '\\.')} in the map of dev; this answer read the first 2\\. The rest: orgtomo brain consumers dev ${FIELD.replace(/[.]/g, '\\.')} --limit 1000`);
+    assert.match(cut.gaps.join(' | '), said);
+    // the two links that were read hold no writer: "what writes it" is then unknown, with the same sentence, and never an empty ANSWERED
+    const writers = ask(root, cfg, { question: 'What writes Shipment__c.Status__c?', limit: 30, maxLinks: 2 });
+    assert.deepEqual([writers.status, writers.facts.length], ['UNKNOWN', 0]);
+    assert.match(writers.gaps.join(' | '), said);
+    // the answer that read a part is not the stored answer of somebody who asks for all of it
+    const again = ask(root, cfg, { question: q, limit: 30 });
+    assert.deepEqual([again.status, again.facts.length, again.cost.cache], ['ANSWERED', whole.facts.length, 'hit']);
+  } finally { cleanup(snap); }
 });
 
 // ------------------------------------------------------------------ every fact is checked

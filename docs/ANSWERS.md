@@ -26,7 +26,7 @@ The same service answers on every surface: the command line, the MCP tool `orgto
 | Status | Meaning |
 |---|---|
 | `ANSWERED` | Every fact has a source, the org view is current, nothing was cut |
-| `PARTIAL` | Facts with sources, and something limits them: the answer was cut, the org view is out of date, or the org was never read (local files only) |
+| `PARTIAL` | Facts with sources, and something limits them: the answer was cut, the map holds more links than the answer read, the org view is out of date, or the org was never read (local files only) |
 | `UNKNOWN` | The map cannot show it. "Nothing found" is never reported as "none" |
 | `CONFLICT` | Your local files and the org, as it was read, say different things. Both statements are given |
 | `NEEDS_SCOPE` | The question does not say which org or which component. Candidates are listed |
@@ -48,6 +48,12 @@ A fact also has a state: `verified` (the local files and the org agree), `local-
 **No place, no fact.** Every fact names where it was seen: a file, or the read of the org. This rule is checked for every fact before the status is set. A statement with no place behind it is kept only as a `suggestion` and says so. `org-only` is said only with a read of the org as the source.
 
 What a component *is* (its label, its type) follows the same rule. It is stated from the component's own file, from the org as it was read, or from both. A name that other components use, and whose own file was never retrieved (a standard field such as `Id`, an object that is not in your source), has no such fact. The answer then lists who names it, says in `gaps` that its definition was not read, and is `PARTIAL` at most. With nobody naming it either, the answer is `UNKNOWN`.
+
+### Long lists
+
+A field can have hundreds of grants, and an object thousands of users. The answer reads every link the map holds for its subject and gives them to you in pages (`coverage`, and `next` with a cursor). It does not stop at the first few hundred and stay silent.
+
+There is one ceiling: 5,000 links for one component. When the map holds more, the answer says so in `gaps`, with both numbers and the command that reads the rest, and its status is `PARTIAL` on every page (`UNKNOWN` when the part it read holds nothing that answers the question). `complete` is then `false`.
 
 ## What it will not do
 

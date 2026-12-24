@@ -12,7 +12,7 @@ import { makeWorkspace, cleanup, HERE } from './helpers.mjs';
 import { FREIGHT, writeTree, lineIn, flow, customObject, field, apex, permissionSet, fieldPermission, objectPermission } from './fixtures/graph-cases/freight.mjs';
 import * as B from '../engine/lib/brain.js';
 import * as G from '../engine/lib/graph/query.js';
-import { explain, consumers, trace, sameName } from '../engine/lib/graph/explain.js';
+import { explain, consumers, consumersAll, trace, sameName } from '../engine/lib/graph/explain.js';
 import { fieldAccess, groupAccess } from '../engine/lib/graph/access.js';
 import { behaviour } from '../engine/lib/graph/behaviour.js';
 import { recordObservation, recordChange } from '../engine/lib/snapshots.js';
@@ -1085,6 +1085,33 @@ test('access: a field permission without read on the object is denied', () => {
 });
 
 // ------------------------------------------------------------------ reachable from the command line
+
+test('limit: an answer that holds fewer links than the map says how many there are, and reading on gives the rest', () => {
+  const { root } = org();
+  const REF = 'CustomField:Shipment__c.Status__c';
+  const whole = consumers(root, 'dev', REF, { limit: 1000 });
+  const held = whole.items.length + whole.not_running.length;
+  assert.ok(held > 6, `${held} links`);
+  assert.deepEqual([whole.held, whole.read, whole.truncated, whole.limits.filter((l) => l.cut)], [held, held, false, []]);
+  // three at a time: each part says what the map holds and that it is a part
+  const first = consumers(root, 'dev', REF, { limit: 3 });
+  assert.deepEqual([first.held, first.read, first.offset, first.truncated], [held, 3, 0, true]);
+  assert.deepEqual(first.limits.filter((l) => l.cut).map((l) => [l.semantic, l.reason]), [[S.PARTIAL, `${held} link(s) point at this component in the map. ${3} are in this answer (from 0); ${held - 3} more were not read. Ask again with a higher limit (1000 at most) or from --offset 3.`]]);
+  const seen = [];
+  for (let offset = 0; offset < held; offset += 3) { const c = consumers(root, 'dev', REF, { limit: 3, offset }); seen.push(...c.items.map((i) => `${i.ref} ${i.kind}`), ...c.not_running.map((i) => `${i.ref} ${i.kind}`)); }
+  assert.deepEqual(seen.sort(), [...whole.items, ...whole.not_running].map((i) => `${i.ref} ${i.kind}`).sort(), 'nothing twice, nothing lost');
+  // read to the end in one question, with a ceiling that is said when it is met
+  const all = consumersAll(root, 'dev', REF);
+  assert.deepEqual([all.held, all.read, all.truncated, all.items.length, all.not_running.length], [held, held, false, whole.items.length, whole.not_running.length]);
+  const capped = consumersAll(root, 'dev', REF, { max: 4 });
+  assert.deepEqual([capped.held, capped.read, capped.truncated, capped.limits.filter((l) => l.cut).length], [held, 4, true, 1]);
+  // the links of one kind, page by page
+  const grants = G.linksAll(root, 'dev', 'CustomField:Shipment__c.Cost__c', { dir: 'in', kind: 'grants' });
+  assert.deepEqual([grants.total, grants.shown, grants.truncated], [grants.items.length, grants.items.length, false]);
+  assert.ok(grants.total >= 2);
+  const one = G.linksAll(root, 'dev', 'CustomField:Shipment__c.Cost__c', { dir: 'in', kind: 'grants', max: 1 });
+  assert.deepEqual([one.total, one.shown, one.truncated], [grants.total, 1, true]);
+});
 
 test('CLI: the exact answer, the consumers, the walk and the access question', () => {
   const { root } = org();

@@ -9,7 +9,7 @@
 //   trace      follow calls from A; a walk that comes back to a visited component stops and says so
 import { parseRef } from '../metadata.js';
 import { withGraph } from './store.js';
-import { resolve, parseEdge, proofsOf, scopeOf, limitsOf } from './query.js';
+import { resolve, parseEdge, proofsOf, scopeOf, limitsOf, MAX_LINKS } from './query.js';
 import { S, strongest, defaultSemantic } from './semantics.js';
 import { READ_IN_FULL, SUPPORT } from './extract.js';
 
@@ -97,29 +97,66 @@ export function explain(root, orgName, src, dst, { snapshot } = {}) {
   }, { snapshot });
 }
 
+/** The row that says: this answer holds a part of the links. `cut` marks it, so a caller that reads on can drop it. */
+const cutRow = (held, read, offset) => ({ area: 'links not in this answer', semantic: S.PARTIAL, cut: true, reason: `${held} link(s) point at this component in the map. ${read} are in this answer (from ${offset}); ${held - offset - read} more were not read. Ask again with a higher limit (1000 at most) or from --offset ${offset + read}.` });
+
 /**
  * Who uses a component, grouped by label. Versions of a flow that do not run are listed apart, and the answer
  * always says where the map could not look: it never ends in "nothing else uses this".
- * @returns {{ref: string, total: number, by_semantic: object, items: object[], not_running: object[], limits: object[]}}
+ *
+ * One answer holds `limit` links at most (1000 is the ceiling). `held` is how many the map holds, `read` how many
+ * are in this answer. When there are more, `truncated` is true and `limits` says so: `total` and `by_semantic`
+ * then count the part that was read, not the whole. Read on with `offset`, or use consumersAll().
+ * @param {{snapshot?: string, limit?: number, offset?: number}} opts
+ * @returns {{ref: string, total: number, held: number, read: number, offset: number, truncated: boolean, by_semantic: object, items: object[], not_running: object[], limits: object[]}}
  */
-export function consumers(root, orgName, ref, { snapshot, limit = 200 } = {}) {
+export function consumers(root, orgName, ref, { snapshot, limit = 200, offset = 0 } = {}) {
   return withGraph(root, orgName, (g) => {
     const n = resolve(g, ref);
     const sc = scopeOf(g);
-    const rows = g.all(`SELECT * FROM edges WHERE dst = ? AND kind NOT IN ('part_of', 'version_of')${sc.not('src')} ORDER BY kind, src LIMIT ?`, n.ref, Math.min(Number(limit) || 200, 1000)).map((r) => { const e = { ...parseEdge(r), proofs: proofsOf(g, r.id) }; return { ...e, idle: onlyNotActive(e), proofs: e.proofs.slice(0, 3) }; });
+    const from = Math.max(0, Number(offset) || 0);
+    const where = `dst = ? AND kind NOT IN ('part_of', 'version_of')${sc.not('src')}`;
+    const held = g.get(`SELECT COUNT(*) AS n FROM edges WHERE ${where}`, n.ref).n;
+    const rows = g.all(`SELECT * FROM edges WHERE ${where} ORDER BY kind, src, id LIMIT ? OFFSET ?`, n.ref, Math.max(1, Math.min(Number(limit) || 200, 1000)), from).map((r) => { const e = { ...parseEdge(r), proofs: proofsOf(g, r.id) }; return { ...e, idle: onlyNotActive(e), proofs: e.proofs.slice(0, 3) }; });
     const running = rows.filter((r) => !r.idle);
     const notRunning = rows.filter((r) => r.idle);
     const bySemantic = {};
     for (const r of running) bySemantic[r.semantic] = (bySemantic[r.semantic] || 0) + 1;
     const mine = g.all('SELECT kind, detail, file, line FROM unknowns WHERE ref = ? LIMIT 20', n.ref);
+    const truncated = held > from + rows.length;
     return {
-      ref: n.ref, total: running.length, by_semantic: bySemantic,
+      ref: n.ref, total: running.length, held, read: rows.length, offset: from, truncated, by_semantic: bySemantic,
       items: running.map(({ src, kind, semantic, confidence, detail, proofs }) => ({ ref: src, kind, semantic, confidence, detail, proofs })),
       not_running: notRunning.map(({ src, kind, semantic, proofs }) => ({ ref: src, kind, semantic: S.DRAFT_ONLY, would_be: semantic, proofs })),
-      limits: [...limitsOf(g, n), ...(mine.length ? [{ area: 'this component', semantic: S.UNKNOWN, reason: `${mine.length} place(s) of its own file could not be followed.` }] : [])],
+      limits: [...limitsOf(g, n), ...(mine.length ? [{ area: 'this component', semantic: S.UNKNOWN, reason: `${mine.length} place(s) of its own file could not be followed.` }] : []), ...(truncated ? [cutRow(held, rows.length, from)] : [])],
       scope: sc.note, built_at: g.meta('built_at'),
     };
   }, { snapshot });
+}
+
+/**
+ * Who uses a component, read to the end (consumers() hands out 1000 links at a time).
+ * Stops at `max` links; then `truncated` is true and `limits` says how many there are and how many were read.
+ * @param {{snapshot?: string, max?: number}} opts
+ * @returns {object} the answer of consumers(), over every link that was read
+ */
+export function consumersAll(root, orgName, ref, { snapshot, max = MAX_LINKS } = {}) {
+  const most = Math.max(1, Math.min(Number(max) || MAX_LINKS, 100_000));
+  let out = null;
+  let read = 0;
+  for (;;) {
+    const c = consumers(root, orgName, ref, { snapshot, limit: Math.min(1000, most - read), offset: read });
+    if (!out) out = { ...c, items: [], not_running: [], by_semantic: {}, limits: c.limits.filter((l) => !l.cut) };
+    out.items.push(...c.items);
+    out.not_running.push(...c.not_running);
+    for (const [label, count] of Object.entries(c.by_semantic)) out.by_semantic[label] = (out.by_semantic[label] || 0) + count;
+    read += c.read;
+    out.held = c.held;
+    if (!c.read || read >= c.held || read >= most) break;
+  }
+  Object.assign(out, { total: out.items.length, read, offset: 0, truncated: out.held > read });
+  if (out.truncated) out.limits.push(cutRow(out.held, read, 0));
+  return out;
 }
 
 /**

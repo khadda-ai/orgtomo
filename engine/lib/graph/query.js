@@ -201,6 +201,31 @@ export function links(root, orgName, ref, { dir = 'both', kind, limit = 60, offs
   }, { snapshot });
 }
 
+/** The most links one question reads to the end by itself. A list that is longer is cut, and the answer says so. */
+export const MAX_LINKS = 5000;
+
+/**
+ * Every link of a component, read page by page (links() hands out 500 at a time).
+ * `total` is what the map holds. `items` is shorter than that only when the list is longer than `max`,
+ * and then `truncated` is true: a caller must say so and must not report the part as the whole.
+ * @param {{dir?: string, kind?: string, snapshot?: string, max?: number}} opts
+ * @returns {{ref: string, dir: string, kind?: string, total: number, shown: number, truncated: boolean, items: object[], scope?: string}}
+ */
+export function linksAll(root, orgName, ref, { dir = 'in', kind, snapshot, max = MAX_LINKS } = {}) {
+  const most = Math.max(1, Math.min(Number(max) || MAX_LINKS, 100_000));
+  const items = [];
+  let first = null;
+  let total = 0;
+  while (items.length < most) {
+    const page = links(root, orgName, ref, { dir, kind, snapshot, limit: Math.min(500, most - items.length), offset: items.length });
+    first = first || page;
+    total = page.total;
+    items.push(...page.items);
+    if (!page.items.length || items.length >= total) break;
+  }
+  return { ref: first.ref, dir, kind: kind || undefined, total, shown: items.length, truncated: total > items.length, items, scope: first.scope };
+}
+
 /** The component with its nearest links, sized for a picture. */
 export function neighborhood(root, orgName, ref, { limit = 36, snapshot } = {}) {
   return withGraph(root, orgName, (g) => {

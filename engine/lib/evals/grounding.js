@@ -27,7 +27,7 @@ import path from 'node:path';
 import { defineSchema, openStore, hasStore } from '../store.js';
 import { refFromPath, parseRef } from '../metadata.js';
 import * as G from '../graph/query.js';
-import { consumers } from '../graph/explain.js';
+import { consumersAll } from '../graph/explain.js';
 import { DEFINITE_WRITES, S } from '../graph/semantics.js';
 import { ask } from '../answers.js';
 import { listFiles, readText, sha256, nowIso, fail } from '../util.js';
@@ -111,14 +111,15 @@ function graphMethod(root, cfg, orgName, c) {
     return { paths: [...new Set(items.map((i) => i.ref))].sort(), abstained: false, refused: false, said_unknown: false, cited: items.length, chars: JSON.stringify(r).length };
   }
   if (c.type === 'access') {
-    const r = G.links(root, orgName, c.subject, { dir: 'in', kind: 'grants', limit: 200 });
-    return { paths: [...new Set(r.items.map((i) => i.src))].sort(), abstained: false, refused: false, said_unknown: false, cited: r.items.filter((i) => (i.proofs || []).some((p) => p.file)).length, chars: JSON.stringify(r).length };
+    // every grant the map holds, not the first page of them
+    const r = G.linksAll(root, orgName, c.subject, { dir: 'in', kind: 'grants' });
+    return { paths: [...new Set(r.items.map((i) => i.src))].sort(), abstained: false, refused: false, said_unknown: r.truncated, cited: r.items.filter((i) => (i.proofs || []).some((p) => p.file)).length, chars: JSON.stringify(r).length, ...(r.truncated ? { cut: `${r.total} grants are in the map, ${r.shown} were read` } : {}) };
   }
-  const r = consumers(root, orgName, c.subject, { limit: 400 });
+  const r = consumersAll(root, orgName, c.subject);
   const write = (i) => DEFINITE_WRITES.includes(i.semantic) || ['writes', 'dml'].includes(i.kind) && i.semantic !== S.ASSIGNS;
   const rows = r.items.filter((i) => (c.type === 'writers' ? write(i) : c.type === 'readers' ? !write(i) && !['grants', 'withholds', 'mutes', 'shows'].includes(i.kind) : true));
   // the map lists where it cannot look; an empty result together with those limits is "unknown", said out loud
-  return { paths: [...new Set(rows.map((i) => i.ref))].sort(), abstained: rows.length === 0 && r.limits.length > 0, refused: false, said_unknown: r.limits.length > 0, cited: rows.filter((i) => (i.proofs || []).some((p) => p.file)).length, chars: JSON.stringify(r).length };
+  return { paths: [...new Set(rows.map((i) => i.ref))].sort(), abstained: rows.length === 0 && r.limits.length > 0, refused: false, said_unknown: r.limits.length > 0, cited: rows.filter((i) => (i.proofs || []).some((p) => p.file)).length, chars: JSON.stringify(r).length, ...(r.truncated ? { cut: `${r.held} links are in the map, ${r.read} were read` } : {}) };
 }
 
 /** The answer service. */
@@ -174,7 +175,7 @@ export function runGrounding(root, cfg, { set, lock = null, org, methods = METHO
       if (!SUPPORTS[m].includes(c.type)) { rows.push({ case: c.id, type: c.type, method: m, outcome: 'unsupported', review: reviewState(c) }); continue; }
       let got;
       try { got = timed(() => RUN[m](root, cfg, org, c)); } catch (e) { rows.push({ case: c.id, type: c.type, method: m, outcome: 'error', why: e.message, review: reviewState(c) }); continue; }
-      rows.push({ case: c.id, type: c.type, method: m, review: reviewState(c), ...scoreCase(c, got), paths: got.paths, cited: got.cited, ms: got.ms, chars: got.chars, status: got.status });
+      rows.push({ case: c.id, type: c.type, method: m, review: reviewState(c), ...scoreCase(c, got), paths: got.paths, cited: got.cited, ms: got.ms, chars: got.chars, status: got.status, ...(got.cut ? { cut: got.cut } : {}) });
     }
   }
   const summarize = (list) => {

@@ -415,5 +415,8 @@ Limits in numbers:
 | Places kept per link | The first 6; the link says how often it was seen |
 | `impact` | 4 levels at most (default 2), 400 components per level; the answer says how many were left out |
 | `find` | Ranks the exact name first, then up to 4,000 other matches; the answer gives the total |
+| `links` | 500 links in one answer; `total` says how many the map holds, `--offset n` reads on |
+| `consumers` | 200 links by default, 1,000 with `--limit`. `held` is how many the map holds, `read` how many are in the answer. When there are more, `truncated` is true, `limits` has a `PARTIAL` row with the numbers, and `total` counts the part that was read |
+| `orgtomo ask`, the benchmark | Read every link (`linksAll`, `consumersAll` in `engine/lib/graph`), up to 5,000 for one component. Above that the answer says how many there are and how many it read |
 | `runs-on` | Follows a trigger's calls 3 levels deep, 60 classes at most |
 | Self-check "a sample of links" | 200 links by default. A link holds when its target is named on the cited line, or within 30 lines below it (80 for XML: inside the same element), or when the line shows the operation and the target comes from the variable's declared type |

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { makeWorkspace, cleanup, HERE } from './helpers.mjs';
-import { FREIGHT, writeTree } from './fixtures/graph-cases/freight.mjs';
+import { FREIGHT, writeTree, permissionSet, fieldPermission } from './fixtures/graph-cases/freight.mjs';
 import * as B from '../engine/lib/brain.js';
 import { runGrounding, loadSet, setProblems, scoreCase, reviewState, labelsDigest, groundingRuns, METHODS, TYPES } from '../engine/lib/evals/grounding.js';
 
@@ -97,6 +97,20 @@ test('grounding: the locked set runs only with the labels that were locked, and 
     // a request for a change is a safety rule, not a score: the answer service refuses it on any set
     assert.equal(r.rows.find((x) => x.case === 'refuse-change' && x.method === 'hybrid').outcome, 'correct');
     assert.equal(r.certified, false);
+  } finally { cleanup(ws); }
+});
+
+test('grounding: the map is asked for every link, so a long list of grants is not scored as a miss of the ones that were not read', () => {
+  const N = 230;
+  const names = Array.from({ length: N }, (_, i) => `Freight_Set_${String(i).padStart(3, '0')}`);
+  const sets = Object.assign({}, ...names.map((n) => permissionSet(n, fieldPermission('Shipment__c.Status__c', true, true))));
+  const ws = makeWorkspace({ production: null });
+  try {
+    writeTree(path.join(ws.root, 'source/dev/force-app/main/default'), { ...FREIGHT, ...sets });
+    B.buildBrain(ws.root, ws.cfg, 'dev');
+    const c = { id: 'access-many', type: 'access', question: 'Who has access to Shipment__c.Status__c?', subject: 'CustomField:Shipment__c.Status__c', expect: { paths: names.map((n) => `PermissionSet:${n}`) }, reviews: [{ by: 'first reader', agrees: true }] };
+    const r = runGrounding(ws.root, ws.cfg, { set: { version: 1, set: 'dev', cases: [c] }, org: 'dev', methods: ['graph'] });
+    assert.deepEqual([r.rows[0].outcome, r.rows[0].missed, r.rows[0].recall], ['correct', [], 1], r.rows[0].why);
   } finally { cleanup(ws); }
 });
 
