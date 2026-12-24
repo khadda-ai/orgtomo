@@ -84,3 +84,25 @@ keep_going: true             # the Lead does not stop between stages until a hum
 local_tests:
   jest: [npm, run, "test:unit", "--", "--", "--json", "--outputFile", "{out}"]
   timeout_seconds: 600
+
+# What one ticket may use. A limit left empty means: no limit (it never stops a ticket).
+# When a limit is reached, optional work (a refresh, one more regression class than the plan names, a better order of
+# search results) is paused or refused. Work a result depends on (a gate, the check of which org answers, a claim check,
+# a read-back, a test the plan names) is never skipped and never replaced by something cheaper: the ticket waits for you.
+# A budget never changes the model of an agent. See docs/OPERATIONS.md.
+budget:
+  per_ticket:
+    sf_calls: ""             # Salesforce CLI calls
+    browser_seconds: ""      # seconds a browser worked
+    tokens: ""               # tokens in and out. Counted only when a host reported them; otherwise this limit cannot be checked
+  warn_at: 0.8               # share of a limit from which the status says "warning"
+  on_limit: pause            # what happens to optional work at a limit: pause | refuse
+
+# How long things are kept. Empty means: keep. Nothing is removed by itself: "orgtomo retention plan" lists what would go,
+# and you remove exactly that list with "orgtomo human retention-apply <digest>". An open ticket, an action on an org whose
+# end is not known, a running job and the newest upgrade backup are never touched.
+retention:
+  closed_ticket_days: ""     # days after a ticket was closed before the saved results of its evidence are removed (the entries stay)
+  temp_days: 14              # days before a temporary file is removed
+  browser_raw_days: 14       # days before raw browser output of a finished run of a closed ticket is removed
+  upgrade_backup_days: ""    # days before an older upgrade backup is removed (the newest one always stays)

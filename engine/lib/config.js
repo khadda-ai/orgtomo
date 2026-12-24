@@ -3,11 +3,12 @@
 // defaults because your orgs are yours alone.
 import path from 'node:path';
 import { parse, parseDocument } from './yaml.js';
-import { exists, readText, writeText, merge, fail } from './util.js';
+import { exists, readText, writeText, merge, fail, OrgtomoError } from './util.js';
 import { SPEC_DIR, layout } from './paths.js';
 import { shippedCatalogue, resolveModel, effortsFor } from './models.js';
 import { hostListProblems, MCP_MODES } from './hosts/index.js';
 import { ruleProblems } from './conventions.js';
+import { budgetProblems, retentionProblems } from './evals/settings.js';
 
 export const CONFIG_FILES = ['orgs', 'pipeline', 'safety', 'agents', 'features', 'conventions', 'capabilities'];
 export const MODELS = ['sonnet', 'opus', 'haiku', 'fable', 'inherit'];
@@ -18,7 +19,11 @@ export const LOOP_HARD_CAP = 2;
 export const PRODUCTION_ACCESS = ['disconnected', 'read-parity', 'masked-read'];
 export const CREDENTIAL_ISOLATION = ['shared', 'per-org'];
 
-const readYaml = (file) => (exists(file) ? parse(readText(file)) || {} : undefined);
+/** Read one YAML file. A file that cannot be read as YAML is a configuration problem a person can fix, and is said as one. */
+const readYaml = (file) => {
+  if (!exists(file)) return undefined;
+  try { return parse(readText(file)) || {}; } catch (e) { if (e instanceof OrgtomoError) throw e; return fail(`${path.basename(file)} cannot be read as YAML (${String(e.message).split('\n')[0]}). Correct the file; nothing was changed.`, 'BAD_CONFIG'); }
+};
 export const loadDefault = (name) => readYaml(path.join(SPEC_DIR, 'defaults', `${name}.yaml`));
 
 /**
@@ -173,6 +178,8 @@ export function validateConfig(cfg) {
   for (const p of hostListProblems(cfg.features.hosts)) errors.push(`features.yaml: ${p}`);
   // How the engine's MCP server treats its callers. A workspace without the key gets "compatible", as in 0.3.
   if (cfg.features.mcp?.mode !== undefined && !MCP_MODES.includes(cfg.features.mcp.mode)) errors.push(`features.yaml: mcp.mode must be one of ${MCP_MODES.join(', ')}.`);
+  // Cost and retention (docs/OPERATIONS.md). A missing limit is "no limit"; a value of the wrong kind is an error, never a guess.
+  errors.push(...budgetProblems(cfg), ...retentionProblems(cfg));
   return { errors, warnings };
 }
 

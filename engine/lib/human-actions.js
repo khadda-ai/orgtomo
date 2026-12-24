@@ -39,6 +39,9 @@ import { settleFlake } from './claims.js';
 import { readJson } from './util.js';
 import { fail } from './util.js';
 import { browserSignedIn, browserApproveImage } from './browser/human.js';
+import { apply as retentionApplyPlan } from './retention.js';
+import { revokeProject, deleteProjectData } from './export.js';
+import { extend as extendBudget } from './budget.js';
 
 const KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
 const keyOf = (words) => words.find((w) => KEY.test(w)) || fail('Name the ticket (ABC-123).');
@@ -133,6 +136,41 @@ function checked(root, cfg, words, { source }) {
 }
 checked.summary = 'Say that something no snapshot can read (a persona, for example) was looked at and is in order. Its mark is closed. A component the snapshot reads keeps its mark until the org is read again.';
 checked.usage = '<org> <Type:Name> ... [what was found]';
+/** orgtomo human retention-apply <digest of the plan> */
+function retentionApply(root, cfg, words, { source }) {
+  return retentionApplyPlan(root, cfg, { digest: words[0], source });
+}
+retentionApply.summary = 'Remove what the retention plan lists (saved results of evidence of long-closed tickets, old temporary files, old raw browser output), for exactly the plan you looked at.';
+retentionApply.usage = '<digest shown by: orgtomo retention plan>';
+
+/** orgtomo human project-revoke <project id> [force] */
+function projectRevoke(root, cfg, words, { source }) {
+  return revokeProject(root, cfg, { projectId: words.find((w) => /^prj_/.test(w)), force: words.includes('force'), source });
+}
+projectRevoke.summary = 'Remove what gives a project access to its orgs on this machine: its login folders, its browser profiles, its org locks and its entry in the registry. The workspace folder is not touched.';
+projectRevoke.usage = '<project id> [force]';
+
+/** orgtomo human project-delete-data <project id> export=<folder> | without-export */
+function projectDeleteData(root, cfg, words, { source }) {
+  const at = words.findIndex((w) => w.startsWith('export='));
+  const stop = ['without-export', '--without-export', 'force'];
+  // A folder name can hold spaces: everything after "export=" up to the next known word belongs to it.
+  const rest = at >= 0 ? words.slice(at + 1) : [];
+  const end = rest.findIndex((w) => stop.includes(w));
+  const exportDir = at >= 0 ? [words[at].slice('export='.length), ...(end >= 0 ? rest.slice(0, end) : rest)].join(' ').trim() : null;
+  return deleteProjectData(root, cfg, { projectId: words.find((w) => /^prj_/.test(w)), exportDir: exportDir || null, withoutExport: words.includes('without-export') || words.includes('--without-export'), force: words.includes('force'), source });
+}
+projectDeleteData.summary = 'Remove the store, the engine state and the vault of this project, after an export that is still complete and current, or with the word "without-export". Access is revoked first. Configuration and source stay.';
+projectDeleteData.usage = '<project id> export=<folder of the export>   |   <project id> without-export';
+
+/** orgtomo human budget-extend <KEY> <sf_calls|browser_seconds|tokens> <how many more> <why> */
+function budgetExtend(root, cfg, words, { source }) {
+  const key = keyOf(words);
+  const rest = words.filter((w) => w !== key);
+  return extendBudget(root, cfg, key, { metric: rest[0], extra: /^[0-9]+$/.test(rest[1] || '') ? Number(rest[1]) : NaN, note: rest.slice(2).join(' '), source });
+}
+budgetExtend.summary = 'Let one ticket use more than its budget limit (CLI calls, browser seconds or tokens), with the reason. The limit of every other ticket stays as it is.';
+budgetExtend.usage = '<KEY> <sf_calls|browser_seconds|tokens> <how many more> <why>';
 
 export const HUMAN_ACTIONS = {
   'confirm-delivery': confirmDelivery,
@@ -147,4 +185,8 @@ export const HUMAN_ACTIONS = {
   ...KNOWLEDGE_ACTIONS,
   changed,
   checked,
+  'budget-extend': budgetExtend,
+  'retention-apply': retentionApply,
+  'project-revoke': projectRevoke,
+  'project-delete-data': projectDeleteData,
 };

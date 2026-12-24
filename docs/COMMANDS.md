@@ -50,6 +50,7 @@ Some actions are **human only**: approve, reject, hold, resume, answer, deployed
 | `orgtomo project adopt` | Give a copied workspace its own identity |
 | `orgtomo org login <org>` | Log in to one org in the login folder of this project and org (only with `credentials.isolation: per-org`) |
 | `orgtomo project forget <project id>` | Remove a workspace from the registry of this machine (the folder is not touched) |
+| `orgtomo project export <folder>` | Write everything Orgtomo holds about this project into an empty folder, with a manifest of SHA-256 digests. Never a login, a login folder or a browser profile. See [OPERATIONS.md](OPERATIONS.md#export) |
 
 ### Human actions since 0.4
 
@@ -82,6 +83,10 @@ Actions that only a person may take and that have no slash command of their own.
 | `orgtomo human preference <agent> owner=<name> <sentence>` | State a private preference for how an agent works for you. Advice only: never a policy, never about safety |
 | `orgtomo human changed <org> [<Type:Name> ...] [what was done]` | Say that something was changed in an org by hand (a deploy, an activated flow version). The named components are marked as possibly out of date at once; with no component named, the whole org is. The next `snapshot refresh` reads them again |
 | `orgtomo human checked <org> <Type:Name> ... [what was found]` | Say that something no snapshot can read (a persona, a component of a type the snapshot does not cover) was looked at and is in order. Its mark is closed. A component the snapshot reads keeps its mark: for it only `snapshot refresh` counts. |
+| `orgtomo human budget-extend <KEY> <sf_calls\|browser_seconds\|tokens> <how many more> <why>` | Let one ticket use more than its budget limit, with the reason. The limit of every other ticket stays as it is. A budget never changes a model |
+| `orgtomo human retention-apply <digest>` | Remove what the retention plan with this digest lists. Refused when the workspace changed since the plan was shown. See the plan first: `orgtomo retention plan` |
+| `orgtomo human project-revoke <project id> [force]` | Remove what gives a project access to its orgs on this machine: its login folders, its browser profiles, its org locks, its entry in the registry. The workspace folder is not touched. Also removes the leftovers of a project that is not on this machine any more |
+| `orgtomo human project-delete-data <project id> export=<folder>` or `... without-export` | Remove the store, the engine state and the vault of this project. Needs an export that is still complete and current, or the word `without-export`. Access is revoked first. Refused while an action on an org has no known end |
 
 ## Engine commands (agents)
 
@@ -333,6 +338,26 @@ Only a person adopts or dismisses a proposal: see the human actions above.
 `orgtomo learn rule propose --file <rule.json>` (contract `rule`) proposes a rule the engine can check: when it applies, what it asks for, its exceptions, its owner and samples. The answer carries the backtest: how the rule did on its samples and on the project's own stage results. `orgtomo learn rule list`, `orgtomo learn rule show <RL-id>`, `orgtomo learn rule backtest <RL-id>`, `orgtomo learn rule hits <RL-id>`.  
 `orgtomo learn check <KEY> <stage>` checks a stage result against the approved rules before it is submitted. A hold names the rule and what is missing. A pass is not proof of anything in the org.  
 Approving, rejecting, taking back, marking a wrong hold and everything about policies are human actions (above).
+### Measuring, cost and retention (0.4)
+
+See [OPERATIONS.md](OPERATIONS.md).
+
+| Command | Purpose |
+|---|---|
+| `orgtomo eval journeys --routes <module> [--runs n] [--seed n] [--route <id> ...] [--out <file>]` | Play every route of a routes module five times, each run in its own process and workspace, and judge it. Writes one result file with every run. Verdict `pass`, `below_target`, `incomplete` or `blocked` (one wrong-target action, one leaked secret or one duplicate save blocks, whatever the success rate). Exit code 1 unless `pass`. Not for agents: it runs code from the module |
+| `orgtomo eval grounding --cases <file> --org <org> [--rows]` | Answer the labelled questions of a cases file three ways (a search in the files, the org map, `orgtomo ask`) and score them against the labels. A locked set needs its lock file next to it. `orgtomo eval grounding --runs` lists earlier runs. See [ANSWERS.md](ANSWERS.md) |
+| `orgtomo eval hosts` | How far each host was really tried. A host whose files were only generated is never shown as verified |
+| `orgtomo eval release` | What stops a release of this installation: a failed or half-done upgrade, a store or layout file that cannot be read, a login folder, profile or lock nobody owns, an action on an org whose end is not known. Each with what to do. Exit code 1 while there is one |
+| `orgtomo eval rank --file <candidates.json> [--provider <module>] [--ticket <KEY>] [--fallback pause]` | Order candidates with the help of a provider, or with the engine's own fixed order when the provider is off, fails, answers with other candidates, or the budget has no room. The answer says which way was used. With `--provider` not for agents |
+| `orgtomo usage report [--ticket <KEY>]` | Usage per ticket: CLI calls, failures, retries and wall time; journey runs; human reviews; answers given; tokens as a host reported them (`not reported` otherwise) |
+| `orgtomo usage record --ticket <KEY> --source <name> [--stage <stage>] [--agent <agent>] [--tokens-in n] [--tokens-out n] [--cache-read n] [--cache-write n]` | Store token numbers that a host reported. Without `--source` nothing is stored. Refused for an agent: an agent does not report numbers about itself |
+| `orgtomo usage budget <KEY>` | Where a ticket stands against its limits: used, left, `ok`, `warning`, `reached`, or `cannot be checked` |
+| `orgtomo usage allow <KEY> --work <name> [--optional]` | Ask before work. `run`; `pause` or `refuse` for optional work at a limit; `wait_for_human` for mandatory work at a limit (the ticket is then blocked; nothing is skipped) |
+| `orgtomo retention plan` | What a retention run would remove and why, and what it keeps and why. Changes nothing. `orgtomo retention apply` prints the same plan and how a person applies it; it removes nothing itself |
+| `orgtomo retention history` | Earlier retention runs |
+| `orgtomo retention receipt <KEY> <E###>` | Whether an evidence entry can still stand behind a claim, and why not (for example: its saved result was removed by retention) |
+| `orgtomo project verify-export <folder>` | Read an export back: every file as its manifest says |
+| `orgtomo project orphans` | Login folders, browser profiles and locks under the machine-level folder that belong to no project of this machine, with the command that removes them |
 
 ### Workspace and project
 

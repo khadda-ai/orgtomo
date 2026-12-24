@@ -121,7 +121,7 @@ export function verifyReceipt(root, key, id) {
   if (r.status === 'reserved') return { ok: false, reason: `${id} was started but never completed`, receipt: r };
   if (r.status === 'void') return { ok: false, reason: `${id} is void: it was not saved`, receipt: r };
   const f = payloadFile(root, key, id);
-  if (!exists(f)) return { ok: false, reason: `the saved result of ${id} is missing`, receipt: r };
+  if (!exists(f)) return { ok: false, reason: r.meta?.retention ? `the saved result of ${id} was removed by retention on ${String(r.meta.retention.removed_at).slice(0, 10)}; observe again` : `the saved result of ${id} is missing`, receipt: r };
   let body;
   try { body = JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return { ok: false, reason: `the saved result of ${id} cannot be read`, receipt: r }; }
   if (body.id !== id) return { ok: false, reason: `the file of ${id} holds another receipt (${body.id})`, receipt: r };

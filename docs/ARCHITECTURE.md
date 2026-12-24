@@ -60,6 +60,7 @@ flowchart TB
 | Deploy packs | `engine/lib/deploypack.js` | Package, instructions per tool, checklist |
 | Sync | `engine/lib/sync.js` | Generates `.claude/agents`, `.claude/skills`, `.claude/settings.json`, `.mcp.json`, `AGENTS.md`, and the files of every other enabled host |
 | Control panel | `engine/lib/ui-server.js`, `engine/ui/` | Local web UI for the human |
+| Operations | `engine/lib/usage.js`, `budget.js`, `retention.js`, `export.js`, `engine/lib/evals/` | Usage counters and the budget of a ticket; retention; export, revoke and deletion of a project; the journey benchmark with its release rule; what blocks a release ([OPERATIONS.md](OPERATIONS.md)) |
 
 The engine is plain Node.js (ES modules, JSDoc types) with no build step and no runtime dependencies beyond one vendored YAML library.
 

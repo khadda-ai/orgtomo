@@ -29,6 +29,7 @@ import { storeMatrix, writeManifest, manifestOf, manifestDelta } from './qamatri
 import { recordDecision, endDecisions, fileDigest, mayApprove, observedActor, trustedHumanSource } from './decisions.js';
 import { routeOf, stagesFor, nextStageId, reproModeFor, NEVER_LITE, ROUTES } from './routes.js';
 import { recordChange } from './snapshot-inbox.js';
+import { allow as budgetAllows } from './budget.js';
 import { exists, readJson, writeJson, writeText, readText, appendLine, nowIso, fail, formatFrontmatter, listFiles, sha256, uniq } from './util.js';
 
 const TICKET_KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
@@ -178,6 +179,13 @@ export function next(root, cfg, key) {
       redo: ['gates_failed', 'rejected'].includes(st.status) ? `Previous attempt failed. Give the agent ${dirRel}/verify-${t.stage}.md and have it fix exactly those points.` : undefined,
     });
   }
+  // Work the result does not depend on is left out when the budget of the ticket is used up, and that is said. Nothing else is left out.
+  const left = [];
+  for (const s of steps.filter((x) => x.optional)) {
+    const b = budgetAllows(root, cfg, key, { work: 'optional-step', optional: true });
+    if (b.decision !== 'run') { steps.splice(steps.indexOf(s), 1); left.push({ who: s.who, why: b.message }); }
+  }
+  if (left.length) base.left_out_for_budget = left;
   return { ...base, mode: light ? 'light' : 'full', do: steps, say: `Stage "${t.stage}". Spawn the agents in this order, one at a time. Include the ticket key ${key} in every prompt.` };
 }
 
@@ -251,6 +259,10 @@ export function submit(root, cfg, key, stageId, { actor } = {}) {
   st.attempts = (st.attempts || 0) + 1;
   st.submitted_at = nowIso();
   if (off) { st.status = 'done'; st.skipped = `${def.owner} is off`; return finishStage(root, cfg, t, def); }
+
+  // The gates are never skipped, made smaller or replaced because of a budget. When a limit is reached the ticket waits for a person.
+  const budget = budgetAllows(root, cfg, key, { work: 'gate' });
+  if (budget.decision === 'wait_for_human') return { passed: false, waiting_for_budget: true, reached: budget.reached, next: `Stop. ${budget.message}` };
 
   const ctx = ctxFor(root, cfg, t, def, def.output);
   if (ctx.contract?.__invalid_json) ctx.contract = null;
@@ -575,6 +587,8 @@ function submitRetest(root, cfg, t, { actor }) {
   const target = t.handoff.targets[t.handoff.index];
   if (target.status !== 'parity_ok') fail(`Nothing to submit for ${target.org} now.`);
   if (actor && !['tester', 'human'].includes(actor)) fail('The retest is submitted by the Tester.', 'WRONG_ACTOR');
+  const budget = budgetAllows(root, cfg, t.key, { work: 'gate' });
+  if (budget.decision === 'wait_for_human') return { passed: false, waiting_for_budget: true, reached: budget.reached, next: `Stop. ${budget.message}` };
   const def = { id: 'handoff', contract: 'qa', output: `05-qa-${target.org}` };
   const ctx = ctxFor(root, cfg, t, def, def.output);
   if (ctx.contract?.__invalid_json) ctx.contract = null;

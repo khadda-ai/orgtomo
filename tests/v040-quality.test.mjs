@@ -16,9 +16,11 @@ import { assertClaim, listClaims, getClaim } from '../engine/lib/claims.js';
 import { runJest, jestCommand, JEST_DEFAULT } from '../engine/lib/localtests.js';
 import { HUMAN_ACTIONS } from '../engine/lib/human-actions.js';
 import { listDecisions } from '../engine/lib/decisions.js';
-import { loadConfig } from '../engine/lib/config.js';
+import { loadConfig, setConfigValue } from '../engine/lib/config.js';
 import { stringify } from '../engine/lib/yaml.js';
 import { makeClient, JOURNEYS } from './fixtures/browser/journeys.mjs';
+import { budgetStatus } from '../engine/lib/budget.js';
+import { ticketUsage } from '../engine/lib/usage.js';
 import { seedCase } from './fixtures/browser/world.mjs';
 
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
@@ -523,5 +525,50 @@ test('same assurance: the test run in the target org is held to what the build o
     const delta = cli(ws, 'qa', 'delta', key, 'uat').json;
     assert.equal(delta.same_assurance, true);
     void matrixCoverage; void coverMatrix; void recheckRepro;
+  } finally { cleanup(ws); }
+});
+
+// ------------------------------------------------------------------ a budget never buys a weaker check
+
+test('budget: at a limit the gates still decide; the stage result waits for a person, optional steps are left out, and nothing is passed unchecked', () => {
+  // one limit: so many calls of the Salesforce CLI for a ticket (set below, from what the ticket really used)
+  const ws = makeWorkspace({ overrides: { pipeline: { budget: { per_ticket: { sf_calls: 500 } } } } });
+  const { root } = ws;
+  let cfg = ws.cfg;
+  try {
+    const key = 'BUD-1';
+    const d = driver(ws, key, { type: 'bug' });
+    d.open(); d.understand(); d.repro(); d.plan();
+    // the engine counted its own calls for this ticket, by role; no command text is in the count
+    const used = ticketUsage(root, key);
+    assert.ok(JSON.stringify(used).length > 20 && !/SELECT|FROM Case/.test(JSON.stringify(used)));
+    let st = budgetStatus(root, cfg, key);
+    assert.equal(st.limited, true);
+    assert.deepEqual(st.reached, [], JSON.stringify(st.metrics.sf_calls));
+    d.build();
+    // the limit is set just above what the ticket used so far: the reads of the test stage will reach it
+    const soFar = budgetStatus(root, cfg, key).metrics.sf_calls.used;
+    assert.ok(soFar > 5, `${soFar} calls counted by the engine`);
+    cfg = setConfigValue(root, 'pipeline', 'budget.per_ticket.sf_calls', soFar + 2);
+    ws.cfg = cfg;
+    assert.deepEqual(budgetStatus(root, cfg, key).reached, []);
+    // the Tester hands in a report that would pass its gates: it is not looked at, and it is not passed
+    const r = d.test({ expectPass: false });
+    assert.deepEqual([r.passed, r.waiting_for_budget, r.reached], [false, true, ['sf_calls']]);
+    assert.deepEqual(budgetStatus(root, cfg, key).reached, ['sf_calls']);
+    assert.match(r.next, /The budget of BUD-1 is used up .* "gate" is required: it is not skipped, not made smaller and not replaced by something cheaper\. A person decides whether the ticket may use more: orgtomo human budget-extend BUD-1 sf_calls/);
+    let t = T.loadTicket(root, key);
+    assert.deepEqual([t.stage, t.status, t.await.block_kind, t.stages.test?.status || 'pending'], ['test', 'blocked', 'customer_decision', 'pending']);
+    assert.ok(!fs.existsSync(path.join(ws.L.ticketDir(key), 'verify-test.md')), 'no gate report was written: the gates did not run on a guess');
+    // an agent cannot give the ticket more; a person can, with a reason
+    assert.throws(() => HUMAN_ACTIONS['budget-extend'](root, cfg, [key, 'sf_calls', '200'], { source: 'terminal' }), /Say why/);
+    HUMAN_ACTIONS['budget-extend'](root, cfg, [key, 'sf_calls', '200', ...say('The matrix of this ticket needs more reads than usual.')], { source: 'terminal' });
+    T.human.resume(root, cfg, key, { note: 'The budget of this ticket was raised.', source: 'terminal' });
+    assert.deepEqual(budgetStatus(root, cfg, key).reached, []);
+    // now the same report goes through every gate, as it would have without a budget
+    const ok = T.submit(root, cfg, key, 'test', { actor: 'tester' });
+    assert.equal(ok.passed, true, JSON.stringify(ok.failed?.map((x) => [x.id, x.details])));
+    assert.ok(fs.readFileSync(path.join(ws.L.ticketDir(key), 'verify-test.md'), 'utf8').includes('qa-matrix'));
+    void t;
   } finally { cleanup(ws); }
 });

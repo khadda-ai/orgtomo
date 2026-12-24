@@ -25,6 +25,9 @@ import learnClusters from './learn-clusters.js';
 import snapshot from './snapshot.js';
 import { explainCmd, consumersCmd, traceCmd, accessCmd, behaviourCmd, semanticsCmd, versionsCmd, freshnessCmd, timelineCmd, syncCmd, witnessCmd } from './brain-map.js';
 import ask from './ask.js';
+import usage from './usage.js';
+import evalCommand from './eval.js';
+import retention from './retention.js';
 
 export const COMMANDS = {
   ask,
@@ -62,4 +65,7 @@ export const COMMANDS = {
   // these two exist in the CLI of 0.3 as well; the registry is asked first, so this is what runs
   'brain sync': syncCmd,
   'brain witness': witnessCmd,
+  usage,
+  eval: evalCommand,
+  retention,
 };

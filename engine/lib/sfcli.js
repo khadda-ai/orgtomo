@@ -7,6 +7,7 @@
 // sandbox and the login for the test sandbox are different files, and a
 // process working on one cannot use the other.
 import fs from 'node:fs';
+import { timed } from './usage.js';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { orgtomoHome, projectOf } from './scope.js';
@@ -55,4 +56,5 @@ export function runSf(args, { cwd, home } = {}) {
 }
 
 /** A runner bound to one workspace: it picks the login folder of the org it is asked about. */
-export const sfRunner = (root, cfg) => (args, o, opts = {}) => runSf(args, { ...opts, home: o ? authHome(root, cfg, o.name) : null });
+// every call is counted (how many, how long, how many failed or were repeated), never what was asked
+export const sfRunner = (root, cfg) => (args, o, opts = {}) => timed(root, () => runSf(args, { ...opts, home: o ? authHome(root, cfg, o.name) : null }), { args });

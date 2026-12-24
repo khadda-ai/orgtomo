@@ -51,6 +51,35 @@ Two orgs, three or more: add as many entries as you have. Exactly one has role `
 | `api_version` | empty | Used for deploy packs when `sfdx-project.json` has no `sourceApiVersion` |
 | `keep_going` | true | The Lead does not stop between stages until a human gate |
 
+### Budget and retention (0.4)
+
+```yaml
+budget:
+  per_ticket:
+    sf_calls: ""             # Salesforce CLI calls
+    browser_seconds: ""      # seconds a browser worked
+    tokens: ""               # tokens in and out, only as far as a host reported them
+  warn_at: 0.8
+  on_limit: pause            # pause | refuse
+retention:
+  closed_ticket_days: ""
+  temp_days: 14
+  browser_raw_days: 14
+  upgrade_backup_days: ""
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `budget.per_ticket.sf_calls`, `.browser_seconds`, `.tokens` | empty | A limit for one ticket. Empty means no limit; it never stops a ticket |
+| `budget.warn_at` | `0.8` | Share of a limit from which the status says `warning` |
+| `budget.on_limit` | `pause` | What happens to optional work at a limit: `pause` or `refuse`. Mandatory work is never skipped; the ticket waits for a person. No other value is accepted: a budget never changes the model of an agent |
+| `retention.closed_ticket_days` | empty | Days after a ticket was closed before the saved results of its evidence may be removed. Empty means keep |
+| `retention.temp_days` | `14` | Days before a temporary file may be removed |
+| `retention.browser_raw_days` | `14` | Days before raw browser output of a finished run of a closed ticket may be removed |
+| `retention.upgrade_backup_days` | empty | Days before an older upgrade backup may be removed. The newest one always stays |
+
+A value of the wrong kind (a word where a number belongs, a list, an unknown key) is a configuration error; it is never read as "no limit" or as a number. Nothing is removed by a setting alone: a person applies a retention plan. See [OPERATIONS.md](OPERATIONS.md).
+
 ### Tests on this machine (0.4)
 
 ```yaml

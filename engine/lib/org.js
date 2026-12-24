@@ -7,6 +7,7 @@
 //     and before a write, a run or a test the org itself is asked again, now. No cached answer authorises a write.
 //   - a write holds the writer lock of the physical org, so two projects never write to one org at once
 import fs from 'node:fs';
+import { setContext as setUsageContext } from './usage.js';
 import { recordChange } from './snapshot-inbox.js';
 import path from 'node:path';
 import { org as getOrg, isProduction, canWriteData, canWriteMetadata, buildOrg } from './config.js';
@@ -33,6 +34,7 @@ export const runSf = (args, opts) => runCli(args, opts);
 
 /** The check every org call goes through. A production org is reachable only through the read service. */
 function checkOrg(root, cfg, o, verb, { actor, key, surface } = {}) {
+  setUsageContext({ ticket: key || null, agent: actor || null }); // the calls that follow are counted for this ticket and this role
   const req = { org: o.name, verb, actor: actor || null, key: key || null, surface: surface || 'engine' };
   return isProduction(o) ? productionGate(root, cfg, req) : preflight(root, cfg, { ...req, run: sfRunner(root, cfg) });
 }

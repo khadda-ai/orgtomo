@@ -72,8 +72,21 @@ const OPEN = new Map();
 
 function connect(file, { readOnly = false } = {}) {
   const { DatabaseSync } = loadSqlite();
-  const db = new DatabaseSync(file, readOnly ? { readOnly: true } : {});
-  db.exec('PRAGMA busy_timeout = 20000;');
+  let db;
+  try {
+    db = new DatabaseSync(file, readOnly ? { readOnly: true } : {});
+    db.exec('PRAGMA busy_timeout = 20000;');
+    db.prepare('SELECT count(*) FROM sqlite_master').get(); // a file that is not a database shows here, before anything relies on it
+  } catch (e) {
+    try { db?.close(); } catch { /* nothing to close */ }
+    // one wording for a damaged store, wherever it is met (the release check in evals/health.js reads the same fields)
+    const parts = file.split(path.sep);
+    const shown = parts.lastIndexOf('.orgtomo') >= 0 ? parts.slice(parts.lastIndexOf('.orgtomo')).join('/') : path.basename(file);
+    const why = String(e.message || e).split('\n')[0].slice(0, 160);
+    try {
+      fail(`The store of this workspace cannot be read (${shown}: ${why}). Nothing was changed. Orgtomo keeps one copy of its store. Put ${shown} back from your own backup of this folder, then check again: orgtomo eval release. The files of the tickets in the vault (contracts, saved results) are not affected.`, 'STORE_DAMAGED');
+    } catch (err) { err.file = shown; err.why = why; throw err; }
+  }
   if (!readOnly) db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
   const cache = new Map();
   const stmt = (sql) => { if (!cache.has(sql)) cache.set(sql, db.prepare(sql)); return cache.get(sql); };

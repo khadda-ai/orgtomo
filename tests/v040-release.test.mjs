@@ -104,7 +104,8 @@ test('release: the packed tarball runs outside the checkout, on its own files on
     const probe = `import fs from 'node:fs'; import path from 'node:path'; import { pathToFileURL } from 'node:url';
       const root = ${JSON.stringify(path.join(pkg, 'engine', 'lib'))}; const bad = [];
       const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith('.js') ? [path.join(d, e.name)] : []);
-      const files = walk(root).filter((f) => !/playwright-driver\\.js$/.test(f));
+      // two files are not modules to load: one needs a browser library the user installs, one is the start file of a worker process
+      const files = walk(root).filter((f) => !/(playwright-driver|journey-worker)\\.js$/.test(f));
       for (const f of files) { try { await import(pathToFileURL(f).href); } catch (e) { bad.push(path.relative(root, f) + ': ' + e.message.split('\\n')[0]); } }
       console.log(JSON.stringify({ loaded: files.length, bad }));`;
     const loaded = run(process.execPath, ['--input-type=module', '-e', probe], { cwd: elsewhere, env });
