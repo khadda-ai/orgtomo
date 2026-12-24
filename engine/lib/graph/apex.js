@@ -26,7 +26,8 @@ const KEYWORDS = new Set(['abstract', 'after', 'before', 'break', 'catch', 'clas
   'inherited', 'true', 'false', 'get', 'set']);
 const DML = new Set(['insert', 'update', 'upsert', 'delete', 'undelete', 'merge']);
 /** DML that puts field values into the database. A delete does not. */
-const SAVES = new Set(['insert', 'update', 'upsert', 'merge', 'undelete']);
+// "undelete" brings records back as they were: it is not counted as a save of values that were assigned before it
+const SAVES = new Set(['insert', 'update', 'upsert', 'merge']);
 const ASSIGN = new Set(['=', '+=', '-=', '*=', '/=', '|=', '&=', '^=', '++', '--']);
 const OPS3 = ['===', '!==', '<<=', '>>>'];
 const OPS2 = ['==', '!=', '<=', '>=', '+=', '-=', '*=', '/=', '++', '--', '&&', '||', '=>', '?.', '<>', '|=', '&=', '^='];
@@ -75,6 +76,7 @@ export function lexApex(src) {
     if (c === '/' && src[i + 1] === '/') { while (i < n && src[i] !== '\n') i++; continue; }
     if (c === '/' && src[i + 1] === '*') {
       const end = src.indexOf('*/', i + 2);
+      if (end < 0) out.cut = 'a comment';
       const stop = end < 0 ? n : end + 2;
       for (let k = i; k < stop; k++) if (src[k] === '\n') line++;
       i = stop;
@@ -89,6 +91,7 @@ export function lexApex(src) {
         if (src[j] === '\n') line++;
         v += src[j++];
       }
+      if (j >= n) out.cut = 'a text in quotes';
       out.push({ t: 'str', v, line: at });
       i = j + 1;
       continue;
@@ -107,6 +110,8 @@ export function lexApex(src) {
         if (src[j] === '\n') line++;
         j++;
       }
+      // a query that is never closed (the file was cut off) is not read as a query
+      if (depth > 0) { out.cut = 'a query'; i = n; continue; }
       out.push({ t: 'soql', v: src.slice(i + 1, j - 1), line: at });
       i = j;
       continue;
@@ -200,6 +205,10 @@ export function analyzeApex(src, ctx) {
     return { facts, edges, unknowns, handoffs };
   }
   const toks = lexApex(src);
+  // A file that ends inside a text, a comment or a query, or before its last block is closed, was cut off on the way.
+  // What is there is read. What is missing can hold anything, and the file says so.
+  const stillOpen = toks.reduce((n, t) => n + (t.t === 'op' ? (t.v === '{' ? 1 : t.v === '}' ? -1 : 0) : 0), 0);
+  if (toks.cut || stillOpen > 0) unknown('cut_off', `The file ends ${toks.cut ? `inside ${toks.cut}` : 'before its last block is closed'}. What is missing could not be read.`, toks.at(-1)?.line || 1);
   const linkedIds = new Set();
   const touched = new Set();
   const at = (i) => toks[i] || {};
@@ -317,7 +326,7 @@ export function analyzeApex(src, ctx) {
   };
   const declAt = (i) => {
     const p = at(i - 1);
-    if (isDot(p) || p.v === 'new' || p.v === '@') return null;
+    if (isDot(p) || p.v === 'new' || p.v === '@' || (p.t === 'id' && p.v.toLowerCase() === 'merge')) return null;
     const ty = typeAt(toks, i);
     if (!ty) return null;
     const name = toks[ty.end];
@@ -334,7 +343,7 @@ export function analyzeApex(src, ctx) {
       if (t.t === 'op' && ['(', '[', '{'].includes(t.v)) depth++;
       else if (t.t === 'op' && [')', ']', '}'].includes(t.v)) { depth--; if (depth < 0) break; }
       else if (t.t === 'op' && (t.v === ';' || t.v === ':') && depth === 0) break;
-      else if (t.t === 'op' && t.v === ',' && depth === 0 && at(j + 1).t === 'id' && !KEYWORDS.has(lower(at(j + 1))) && ['=', ',', ';'].includes(at(j + 2).v)) out.push(at(j + 1).v);
+      else if (t.t === 'op' && t.v === ',' && depth === 0 && at(j + 1).t === 'id' && !KEYWORDS.has(lower(at(j + 1))) && ['=', ',', ';'].includes(at(j + 2).v)) out.push({ name: at(j + 1).v, at: j + 1 });
       else if (t.t === 'op' && t.v === '<' && depth === 0) break; // a generic type: the commas that follow are not more names
     }
     return out;
@@ -345,13 +354,16 @@ export function analyzeApex(src, ctx) {
     const d = declAt(i);
     if (!d) continue;
     if (!fieldsByClass.has(classAt[i])) fieldsByClass.set(classAt[i], new Map());
-    for (const n of [d.name, ...moreNames(d)]) fieldsByClass.get(classAt[i]).set(n.toLowerCase(), typed(d.elem, d.collection, d.qual));
+    for (const n of [d.name, ...moreNames(d).map((m) => m.name)]) fieldsByClass.get(classAt[i]).set(n.toLowerCase(), typed(d.elem, d.collection, d.qual));
   }
 
   // ---- what each link carries: the method, the conditions around it, and its label
   let cursor = 0; // index of the token being read: every link is tagged with where the reader is
-  const condStack = []; // { text, neg, kind: 'block' | 'stmt', depth }; neg is what holds in the else of this condition
-  const conditionText = () => { const t = condStack.map((c) => c.text).join(' and '); return t ? (t.length > 220 ? `${t.slice(0, 217)}...` : t) : undefined; };
+  // { text, neg, role: 'if' | 'else', kind: 'block' | 'stmt', depth, seq }. neg is what holds in the else of this condition.
+  const condStack = [];
+  /** A condition with "||" or "?:" outside brackets is put in brackets before it is joined with "and". */
+  const whole = (t) => { let d = 0; for (let k = 0; k < t.length; k++) { const c = t[k]; if (c === '(') d++; else if (c === ')') d--; else if (d === 0 && ((c === '|' && t[k + 1] === '|') || (c === '?' && t[k + 1] !== '.'))) return `(${t})`; } return t; };
+  const conditionText = () => { const t = condStack.map((c) => whole(c.text)).join(' and '); return t ? (t.length > 220 ? `${t.slice(0, 217)}...` : t) : undefined; };
   const emit = (kind, dst, line, detail, sure = true, extra = {}) => {
     const e = { kind, dst, line, detail, sure, scope: scopeName(cursor) || (facts.declares === 'trigger' ? ctx.self || undefined : undefined), condition: conditionText(), ...extra };
     // a write gets its label when the method ends and it is known whether a save follows; everything else has it now
@@ -360,34 +372,69 @@ export function analyzeApex(src, ctx) {
     return e;
   };
 
-  // ---- which records are saved. Variables that hold the same record (a loop variable and its list, a record and the list
-  // it was added to) form one group; a save of any of them, later in the same method, carries the assignments made before it.
+  // ---- which records are saved.
+  // Every declared variable has a key for the record it holds now. Keys are tied in two ways, and every tie knows
+  // where in the code it was made:
+  //   same   two names for the same record(s): "Case a = b;", a loop variable and the list it walks
+  //   in     a record that was put into a list or a map, or taken out of one: a save of the list saves the record;
+  //          a save of the record says nothing about the other records of the list
+  // A save carries an assignment when it comes later in the same method and the record was tied to what is saved
+  // before the save.
   const TRIGGER_NEW = '#trigger.new';
-  let group = new Map();
+  let ties = new Map(); // key -> [{ to, at }]
+  let back = new Map(); // the same ties, read the other way: key -> [{ from, at }]
   let saves = []; // { key, at }: a save of this record was seen at this token
   let params = new Map(); // key of a parameter -> its position
   let pendingWrites = [];
-  const find = (key) => { let n = key; while (group.has(n) && group.get(n) !== n) n = group.get(n); return n; };
-  const union = (a, b) => { const ra = find(a); const rb = find(b); if (ra !== rb) group.set(ra, rb); };
-  const membersOf = (root) => [...new Set([root, ...group.keys(), ...params.keys()])].filter((n) => find(n) === root);
+  const tie = (from, to) => {
+    if (!ties.has(from)) ties.set(from, []);
+    ties.get(from).push({ to, at: cursor });
+    if (!back.has(to)) back.set(to, []);
+    back.get(to).push({ from, at: cursor });
+  };
+  const same = (a, b) => { if (a && b && a !== b) { tie(a, b); tie(b, a); } };
+  const into = (item, holder) => { if (item && holder && item !== holder) tie(item, holder); };
+  /** Is the record of `key` part of `target` by the ties made so far? */
+  const partOf = (key, target) => {
+    const seen = new Set([key]);
+    for (const todo = [key]; todo.length;) { const n = todo.pop(); if (n === target) return true; for (const e of ties.get(n) || []) if (!seen.has(e.to)) { seen.add(e.to); todo.push(e.to); } }
+    return false;
+  };
+  /** Every key whose record is `key` or a part of it, by the ties that were made before the token `before`. */
+  const partsOf = (key, before) => {
+    const seen = new Set([key]);
+    for (const todo = [key]; todo.length;) { const n = todo.pop(); for (const e of back.get(n) || []) if (e.at < before && !seen.has(e.from)) { seen.add(e.from); todo.push(e.from); } }
+    return seen;
+  };
   let beforeTrigger = false;
-  const savedAfter = (root, pos) => saves.some((x) => find(x.key) === root && x.at > pos);
+  /** Does this condition put the statement in the "after" part of a trigger only? */
+  const afterPart = (cond) => {
+    const after = /Trigger\.isAfter/i.test(cond.replace(/not \(Trigger\.isAfter\)/gi, '')) || /not \(Trigger\.isBefore\)/i.test(cond);
+    const before = /Trigger\.isBefore/i.test(cond.replace(/not \(Trigger\.isBefore\)/gi, '')) || /not \(Trigger\.isAfter\)/i.test(cond);
+    return after && !before;
+  };
   const settleWrites = () => {
-    for (const w of pendingWrites) {
-      const root = find(w.key);
-      const names = membersOf(root);
-      const viaTrigger = names.includes(TRIGGER_NEW);
-      const param = names.find((n) => params.has(n));
-      if (w.edge.via) { w.edge.semantic = S.ASSIGNS; w.edge.detail = [w.edge.detail, 'on the related record; a save of that record is not seen'].filter(Boolean).join('; '); }
-      else if (w.inline || savedAfter(root, w.at)) w.edge.semantic = S.MAY_WRITE;
-      // inside "if (Trigger.isAfter)" the records are read-only: an assignment there is not saved by the trigger
-      else if (viaTrigger && beforeTrigger && !(/Trigger\.isAfter/i.test(w.edge.condition || '') && !/Trigger\.isBefore/i.test(w.edge.condition || ''))) { w.edge.semantic = S.MAY_WRITE; w.edge.detail = [w.edge.detail, 'the record a before trigger is saving'].filter(Boolean).join('; '); }
-      else {
-        w.edge.semantic = S.ASSIGNS;
-        if (param !== undefined) { w.edge.param = params.get(param); w.edge.detail = [w.edge.detail, 'on a record handed in by the caller; no save is seen in this method'].filter(Boolean).join('; '); }
+    if (pendingWrites.length) {
+      // the last save of each thing that is saved: it carries what the earlier saves of the same thing carried
+      const lastSave = new Map();
+      for (const x of saves) lastSave.set(x.key, Math.max(lastSave.get(x.key) ?? -1, x.at));
+      const savedAt = new Map(); // key -> the last place a save reaches the record of this key
+      for (const [key, at2] of lastSave) for (const k of partsOf(key, at2)) savedAt.set(k, Math.max(savedAt.get(k) ?? -1, at2));
+      const ofTrigger = partsOf(TRIGGER_NEW, Infinity);
+      const paramOf = new Map();
+      for (const [key, pos] of params) for (const k of partsOf(key, Infinity)) if (!paramOf.has(k)) paramOf.set(k, pos);
+      for (const w of pendingWrites) {
+        if (w.edge.via) { w.edge.semantic = S.ASSIGNS; w.edge.detail = [w.edge.detail, 'on the related record; a save of that record is not seen'].filter(Boolean).join('; '); }
+        else if (w.inline || (savedAt.get(w.key) ?? -1) > w.at) w.edge.semantic = S.MAY_WRITE;
+        // in the "after" part of a trigger the records are read-only: an assignment there is not saved by the trigger
+        else if (ofTrigger.has(w.key) && beforeTrigger && !afterPart(w.edge.condition || '')) { w.edge.semantic = S.MAY_WRITE; w.edge.detail = [w.edge.detail, 'the record a before trigger is saving'].filter(Boolean).join('; '); }
+        else {
+          w.edge.semantic = S.ASSIGNS;
+          if (paramOf.has(w.key)) { w.edge.param = paramOf.get(w.key); w.edge.detail = [w.edge.detail, 'on a record handed in by the caller; no save is seen in this method'].filter(Boolean).join('; '); }
+        }
       }
     }
-    group = new Map(); saves = []; params = new Map(); pendingWrites = [];
+    ties = new Map(); back = new Map(); saves = []; params = new Map(); pendingWrites = [];
   };
   const noteWrite = (edge, key, inline = false) => { if (edge && key) pendingWrites.push({ edge, key, inline, at: cursor }); else if (edge) edge.semantic = inline ? S.MAY_WRITE : S.ASSIGNS; };
   const noteSave = (key) => saves.push({ key, at: cursor });
@@ -405,7 +452,9 @@ export function analyzeApex(src, ctx) {
 
   // ---- scopes. A name declared in a block lives until that block ends. A name declared in parentheses (parameters, a
   // for header, a catch) belongs to what follows: a block, or one statement (which can hold blocks of its own).
-  const scopes = []; // { map, kind: 'block' | 'stmt', depth }
+  const scopes = []; // { map, kind: 'block' | 'stmt', depth, seq }
+  let seq = 0; // the order in which conditions and one-statement scopes were opened
+  let segmentDepth = 0; // the brace depth of the body of the method (or of the get/set block) being read
   let pending = new Map();
   let parenDepth = 0;
   let braceDepth = 0;
@@ -418,26 +467,50 @@ export function analyzeApex(src, ctx) {
   let viaThis = false; // the name being read stands after "this.": it is the field of the class
   const lookup = (low) => (viaThis ? fieldLookup(low) : scopeLookup(low));
   const isVar = (low) => lookup(low) !== undefined;
-  const declare = (low, value) => { if (parenDepth > 0 || !scopes.length) pending.set(low, value); else scopes.at(-1).map.set(low, value); return value; };
-  const continues = (i) => ['else', 'catch', 'finally'].includes(lower(at(i)));
-  /** One statement ended at brace depth `depth`: names and conditions that only lived for that statement are gone. */
-  let lastCond = null; // { text, neg } of the if that just ended: an else that follows belongs to it
+  const declare = (low, value) => { value.depth = parenDepth > 0 ? braceDepth + 1 : braceDepth; if (parenDepth > 0 || !scopes.length) pending.set(low, value); else scopes.at(-1).map.set(low, value); return value; };
+  /**
+   * One statement ended. Names and conditions that only lived for that statement are gone.
+   * When "else" follows, the statement that ended was the body of an if: the else belongs to the nearest if without
+   * braces that has no else yet, and everything that was opened inside that if is over (a for header, an inner if
+   * with its own else). When "catch" or "finally" follows, the try statement goes on.
+   */
+  let lastCond = null; // the if an "else" that follows belongs to
   const endStatement = (nextIndex, closedAnIf = false) => {
-    const top = () => condStack.at(-1);
-    if (!continues(nextIndex)) {
-      while (scopes.length && scopes.at(-1).kind === 'stmt' && scopes.at(-1).depth === braceDepth) scopes.pop();
-      while (condStack.length && top().kind === 'stmt' && top().depth === braceDepth) lastCond = condStack.pop();
-    } else if (lower(at(nextIndex)) === 'else' && !closedAnIf && condStack.length && top().kind === 'stmt' && top().depth === braceDepth) {
-      // "if (a) x = 1; else ...": the else belongs to the if whose one statement just ended, and to no other
-      lastCond = condStack.pop();
+    const nxt = lower(at(nextIndex));
+    const here = (e) => e.kind === 'stmt' && e.depth === braceDepth;
+    if (nxt === 'catch' || nxt === 'finally') return;
+    if (nxt === 'else') {
+      if (closedAnIf) return; // the else belongs to the block that just closed
+      let k = condStack.length - 1;
+      while (k >= 0 && here(condStack[k]) && condStack[k].role !== 'if') k--;
+      if (k < 0 || !here(condStack[k])) { lastCond = null; return; }
+      const owner = condStack[k];
+      condStack.length = k;
+      while (scopes.length && here(scopes.at(-1)) && scopes.at(-1).seq > owner.seq) scopes.pop();
+      lastCond = owner;
+      return;
     }
+    while (scopes.length && here(scopes.at(-1))) scopes.pop();
+    while (condStack.length && here(condStack.at(-1))) condStack.pop();
+    lastCond = null;
   };
+  /** The "new" whose list of values opens with the brace at token i: new List<Case>{ ... }. -1 for a block. */
+  const initialiserOf = (i) => {
+    for (let k = i - 1; k >= 0 && k > i - 80; k--) {
+      const t = at(k);
+      if (t.t === 'op' && [';', '{', '}', '(', ')', '='].includes(t.v)) return -1;
+      if (t.t === 'id' && t.v === 'new') { const ty = typeAt(toks, k + 1); return ty && ty.end === i ? k : -1; }
+    }
+    return -1;
+  };
+  const braces = []; // for every open brace: true when its closing brace does not end a statement (a list of values, the block of a do)
 
   /**
    * The record(s) a piece of code stands for: a record variable, a list of records, one entry of such a list,
    * or the records of the trigger. A cast in front does not change which records they are.
+   * @returns {{key: string, part: boolean}|null} part: one entry of the collection that has this key
    */
-  const recordKeyIn = (r) => {
+  const recordIn = (r) => {
     let from = r.from;
     const to = r.to;
     if (at(from).t === 'op' && at(from).v === '(') { const ty = typeAt(toks, from + 1); if (ty && at(ty.end).v === ')') from = ty.end + 1; }
@@ -446,18 +519,71 @@ export function analyzeApex(src, ctx) {
     const first = at(from);
     if (first.t !== 'id') return null;
     const n = to - from;
-    /** The rest of the range is "[...]", ".get(...)" or ".values()": still the same records. */
-    const entryOf = (k) => (at(k).t === 'op' && at(k).v === '[' && closeOf(k) === to - 1) || (isDot(at(k)) && /^(get|values)$/i.test(at(k + 1).v || '') && at(k + 2).v === '(' && closeOf(k + 2) === to - 1);
-    if (!own && lower(first) === 'trigger' && isDot(at(from + 1)) && /^(new|newmap)$/i.test(at(from + 2).v || '')) return n === 3 || entryOf(from + 3) ? TRIGGER_NEW : null;
+    /** The rest of the range is "[...]" or ".get(...)": one entry. ".values()": all of them. */
+    const entryOf = (k) => (at(k).t === 'op' && at(k).v === '[' && closeOf(k) === to - 1) || (isDot(at(k)) && /^get$/i.test(at(k + 1).v || '') && at(k + 2).v === '(' && closeOf(k + 2) === to - 1);
+    const allOf = (k) => isDot(at(k)) && /^values$/i.test(at(k + 1).v || '') && at(k + 2).v === '(' && closeOf(k + 2) === to - 1;
+    if (!own && lower(first) === 'trigger' && isDot(at(from + 1)) && /^(new|newmap)$/i.test(at(from + 2).v || '')) {
+      if (n === 3 || allOf(from + 3)) return { key: TRIGGER_NEW, part: false };
+      return entryOf(from + 3) ? { key: TRIGGER_NEW, part: true } : null;
+    }
     const v = own ? fieldLookup(lower(first)) : scopeLookup(lower(first));
     if (!v?.object) return null;
-    if (n === 1) return v.key;
-    return v.collection && entryOf(from + 1) ? v.key : null;
+    if (n === 1) return { key: v.key, part: false };
+    if (!v.collection) return null;
+    if (allOf(from + 1)) return { key: v.key, part: false };
+    return entryOf(from + 1) ? { key: v.key, part: true } : null;
   };
+  /** Tie a variable to what it was given: the same record(s), or one entry of a collection. */
+  const tieTo = (key, src) => { if (!src) return; if (src.part) into(key, src.key); else same(key, src.key); };
   const handsOver = (cls, method, open, line) => {
-    const positions = argsOf(open).map((r, k) => { const key = recordKeyIn(r); return key && (key === TRIGGER_NEW || membersOf(find(key)).includes(TRIGGER_NEW)) ? k : -1; }).filter((k) => k >= 0);
+    const positions = argsOf(open).map((r, k) => { const src = recordIn(r); return src && partOf(src.key, TRIGGER_NEW) ? k : -1; }).filter((k) => k >= 0);
     if (positions.length) handoffs.push({ cls, method, line, positions });
   };
+  /**
+   * Where a record that is created in code ("new Case(...)") goes: the statement saves it at once (inline), or a
+   * variable or a list holds it (key). A record inside "new List<Case>{ ... }" goes where that list goes.
+   */
+  const holderOfNew = (i, level = 0) => {
+    let p = at(i - 1);
+    // "x = cond ? new Case(...) : other": step back to the start of the expression
+    if (p.t === 'op' && (p.v === '?' || p.v === ':') && level < 4) {
+      let d = 0;
+      for (let j = i - 1; j >= 0 && j > i - 200; j--) {
+        const t = at(j);
+        if (t.t !== 'op') continue;
+        if (t.v === ')' || t.v === ']' || t.v === '}') d++;
+        else if (t.v === '(' || t.v === '[' || t.v === '{') { if (d === 0) return {}; d--; }
+        else if (d === 0 && (t.v === ';' || t.v === ',')) return {};
+        else if (d === 0 && t.v === '=') { i = j + 1; p = t; break; }
+      }
+      if (p.v !== '=') return {};
+    }
+    if (p.t === 'op' && p.v === '=' && at(i - 2).t === 'id') {
+      const own = isDot(at(i - 3)) && lower(at(i - 4)) === 'this';
+      if (isDot(at(i - 3)) && !own) return {};
+      const v = own ? fieldLookup(lower(at(i - 2))) : scopeLookup(lower(at(i - 2)));
+      return { key: v?.object ? v.key : null };
+    }
+    // insert new Case(...); insert as user new Case(...);
+    if (SAVES.has(lower(p)) && !isDot(at(i - 2))) return { inline: true };
+    if (['user', 'system'].includes(lower(p)) && lower(at(i - 2)) === 'as' && SAVES.has(lower(at(i - 3)))) return { inline: true };
+    const callOf = (open) => {
+      const fn = at(open - 1);
+      if (SAVES.has(lower(fn)) && isDot(at(open - 2)) && /^database$/i.test(at(open - 3).v || '')) return { inline: true };
+      if (/^(add|addall|put)$/i.test(fn.v || '') && isDot(at(open - 2)) && at(open - 3).t === 'id') { const v = scopeLookup(lower(at(open - 3))); return { key: v?.object && v.collection ? v.key : null }; }
+      return {};
+    };
+    if (p.t === 'op' && p.v === '(') return callOf(i - 1);
+    if (p.t === 'op' && (p.v === ',' || p.v === '{') && level < 4) {
+      const open = p.v === '{' ? i - 1 : openOf2(i - 1);
+      if (open < 0) return {};
+      if (at(open).v === '(') return callOf(open);
+      if (at(open).v === '{') { const k = initialiserOf(open); return k >= 0 ? holderOfNew(k, level + 1) : {}; }
+    }
+    return {};
+  };
+  /** The bracket that is still open at token i (walking back). */
+  const openOf2 = (i) => { let d = 0; for (let j = i; j >= 0 && j > i - 4000; j--) { const t = at(j); if (t.t !== 'op') continue; if (t.v === ')' || t.v === ']' || t.v === '}') d++; else if (t.v === '(' || t.v === '[' || t.v === '{') { if (d === 0) return j; d--; } } return -1; };
 
   /** Does the dotted name at token i stand where a type stands (a declaration, a cast, new, a type argument)? */
   const typePosition = (i) => {
@@ -663,7 +789,8 @@ export function analyzeApex(src, ctx) {
     cursor = i;
     if (methodAt[i] !== methodNow) { settleWrites(); methodNow = methodAt[i]; }
     if (condPending && i === condPending.at + 1) {
-      condStack.push(tk.v === '{' && tk.t === 'op' ? { text: condPending.text, neg: condPending.neg, kind: 'block', depth: braceDepth + 1 } : { text: condPending.text, neg: condPending.neg, kind: 'stmt', depth: braceDepth });
+      const { text, neg, role } = condPending;
+      condStack.push(tk.v === '{' && tk.t === 'op' ? { text, neg, role, kind: 'block', depth: braceDepth + 1, seq: ++seq } : { text, neg, role, kind: 'stmt', depth: braceDepth, seq: ++seq });
       condPending = null;
     }
     if (tk.t === 'soql') { soql(tk.v, tk.line); continue; }
@@ -685,25 +812,28 @@ export function analyzeApex(src, ctx) {
       } else if (tk.v === ')') {
         parenDepth = Math.max(0, parenDepth - 1);
         // the names of a header that is not followed by a block live for the one statement that follows
-        if (parenDepth === 0 && pending.size && !(at(i + 1).t === 'op' && at(i + 1).v === '{')) { scopes.push({ map: pending, kind: 'stmt', depth: braceDepth }); pending = new Map(); }
+        if (parenDepth === 0 && pending.size && !(at(i + 1).t === 'op' && at(i + 1).v === '{')) { scopes.push({ map: pending, kind: 'stmt', depth: braceDepth, seq: ++seq }); pending = new Map(); }
       } else if (tk.v === '{') {
         braceDepth++;
+        braces.push(initialiserOf(i) >= 0 || lower(at(i - 1)) === 'do'); // "do { ... }" goes on with "while (...);"
+        if (accessor.has(i) || methods[methodAt[i]]?.start === i) segmentDepth = braceDepth;
         if (accessor.has(i)) {
           settleWrites(); // the get block and the set block of a property are two pieces of code
           // inside "set", the word "value" is what the caller hands in: a value of the type of the property
           const prop = methods[methodAt[i]];
           const own = lower(at(i - 1)) === 'set' && prop ? fieldLookup(prop.name.toLowerCase()) : null;
-          if (own) pending.set('value', { ...own, id: `v${++serial}`, key: `v${serial}` });
+          if (own) pending.set('value', { ...own, id: `v${++serial}`, key: `v${serial}`, depth: braceDepth });
         }
         if (parenDepth === 0) { scopes.push({ map: pending, kind: 'block', depth: braceDepth }); pending = new Map(); } else scopes.push({ map: new Map(), kind: 'block', depth: braceDepth });
       } else if (tk.v === '}') {
         let closedAnIf = false;
+        const values = braces.pop() === true; // the end of "new List<X>{ ... }" and of "do { ... }" ends no statement
         while (condStack.length && condStack.at(-1).depth >= braceDepth && !(condStack.at(-1).kind === 'block' && condStack.at(-1).depth === braceDepth)) condStack.pop();
-        if (condStack.length && condStack.at(-1).kind === 'block' && condStack.at(-1).depth === braceDepth) { lastCond = condStack.pop(); closedAnIf = true; }
+        if (condStack.length && condStack.at(-1).kind === 'block' && condStack.at(-1).depth === braceDepth) { const closed = condStack.pop(); if (closed.role === 'if') { lastCond = closed; closedAnIf = true; } else lastCond = null; }
         while (scopes.length && !(scopes.at(-1).kind === 'block' && scopes.at(-1).depth === braceDepth)) scopes.pop();
         scopes.pop();
         braceDepth = Math.max(0, braceDepth - 1);
-        if (parenDepth === 0) endStatement(i + 1, closedAnIf);
+        if (parenDepth === 0 && !values) endStatement(i + 1, closedAnIf);
       } else if (tk.v === ';' && parenDepth === 0) {
         pending = new Map();
         endStatement(i + 1);
@@ -772,14 +902,13 @@ export function analyzeApex(src, ctx) {
       const text = toks.slice(i + 2, j).map((x) => (x.t === 'str' ? `'${x.v}'` : x.t === 'soql' ? '[query]' : x.v)).join(' ').replace(/\s*\.\s*/g, '.').replace(/\s*\(\s*/g, '(').replace(/\s*\)/g, ')').replace(/\s+,/g, ',').slice(0, 160);
       // "else if (b)" holds when nothing before it in the chain held, and b does
       const chain = prev.v?.toLowerCase() === 'else' && lastCond ? lastCond.neg : null;
-      const one = /\|\||\?/.test(text) ? `(${text})` : text;
       guards(i + 2, j, text, tk.line);
-      condPending = { text: chain ? `${chain} and ${one}` : text, neg: chain ? `${chain} and not (${text})` : `not (${text})`, at: j };
-      if (chain) lastCond = null;
+      condPending = { text: chain ? `${chain} and ${whole(text)}` : text, neg: chain ? `${chain} and not (${text})` : `not (${text})`, role: 'if', at: j };
+      lastCond = null;
       continue;
     }
     // "when else" of a switch is not the else of an if
-    if (low === 'else' && lower(next) !== 'if' && lower(prev) !== 'when' && lastCond) { condPending = { text: lastCond.neg, neg: lastCond.text, at: i }; lastCond = null; continue; }
+    if (low === 'else' && lower(next) !== 'if' && lower(prev) !== 'when' && lastCond) { condPending = { text: lastCond.neg, neg: lastCond.text, role: 'else', at: i }; lastCond = null; continue; }
 
     if (isDot(prev) && !viaThis) {
       // a member name. Its owner read it, or the owner is something the reader did not follow.
@@ -801,16 +930,19 @@ export function analyzeApex(src, ctx) {
       const d = declAt(i);
       if (d) {
         const inHeader = methodAt[i] >= 0 && i < methods[methodAt[i]].start && i > methods[methodAt[i]].header;
-        const names = [d.name, ...(inHeader ? [] : moreNames(d))];
-        const vars = names.map((n) => declare(n.toLowerCase(), typed(d.elem, d.collection, d.qual)));
-        const v = vars[0];
-        if (inHeader && v.object) params.set(v.key, Math.max(0, argsOf(methods[methodAt[i]].header).findIndex((r) => i >= r.from && i < r.to)));
+        // every name of the declaration ("Case a = x, d = y;"), each with the place its name stands at
+        const names = [{ name: d.name, at: d.end }, ...(inHeader ? [] : moreNames(d))];
+        const vars = names.map((n) => declare(n.name.toLowerCase(), typed(d.elem, d.collection, d.qual)));
+        if (inHeader && vars[0].object) params.set(vars[0].key, Math.max(0, argsOf(methods[methodAt[i]].header).findIndex((r) => i >= r.from && i < r.to)));
         // names that now mean the same record
-        const after = at(d.end + 1);
-        if (v.object && (after.v === ':' || after.v === '=')) {
-          const stop = (() => { let depth = 0; for (let j = d.end + 2; j < toks.length; j++) { const t = at(j); if (t.t !== 'op') continue; if (['(', '[', '{'].includes(t.v)) depth++; else if ([')', ']', '}'].includes(t.v)) { if (depth === 0) return j; depth--; } else if ((t.v === ';' || t.v === ',') && depth === 0) return j; } return toks.length; })();
-          const key = recordKeyIn({ from: d.end + 2, to: stop });
-          if (key) union(v.key, key);
+        for (const [k, n] of names.entries()) {
+          const v = vars[k];
+          const after = at(n.at + 1);
+          if (!v.object || !(after.v === ':' || after.v === '=')) continue;
+          const stop = (() => { let depth = 0; for (let j = n.at + 2; j < toks.length; j++) { const t = at(j); if (t.t !== 'op') continue; if (['(', '[', '{'].includes(t.v)) depth++; else if ([')', ']', '}'].includes(t.v)) { if (depth === 0) return j; depth--; } else if ((t.v === ';' || t.v === ',') && depth === 0) return j; } return toks.length; })();
+          const src = recordIn({ from: n.at + 2, to: stop });
+          // a loop variable stands for every record of the list it walks; "Case first = rows[0];" is one of them
+          if (src && after.v === ':') same(v.key, src.key); else tieTo(v.key, src);
         }
       }
     }
@@ -831,11 +963,12 @@ export function analyzeApex(src, ctx) {
         const ty = typeAt(toks, first + 1);
         object = ty ? ctx.object(ty.elem) : null;
         // update new List<Case>{ a, b }: the records in the braces are saved
-        if (ty && at(ty.end).v === '{' && SAVES.has(low)) for (const r of argsOf(ty.end)) { const key = recordKeyIn(r); if (key) noteSave(key); }
+        if (ty && at(ty.end).v === '{' && SAVES.has(low)) for (const r of argsOf(ty.end)) { const src = recordIn(r); if (src && !src.part) noteSave(src.key); }
       } else if (target.t === 'id' && !isDot(at(first + 1)) && at(first + 1).v !== '(') {
         const v = targetVar(lower(target));
         object = v?.object || null;
-        if (object && SAVES.has(low)) noteSave(v.key);
+        // "update rows[0];" saves one record of the list, and the reader does not know which: no assignment is tied to it
+        if (object && SAVES.has(low) && !(at(first + 1).t === 'op' && at(first + 1).v === '[')) noteSave(v.key);
       } else if (target.t === 'id' && isDot(at(first + 1))) {
         // "update byId.values();" saves the records of the map. Any other path ("update acc.Contacts;") is a related
         // record or list: its object is not worked out, and the path is not read as a field.
@@ -854,12 +987,8 @@ export function analyzeApex(src, ctx) {
       const object = ty.baseQual ? null : ctx.object(ty.base);
       if (object && at(ty.end).v === '(') {
         touched.add(object);
-        // which record this is: the variable it is given to, the list it is added to, or nothing that has a name
-        const holder = at(i - 1).v === '=' && at(i - 2).t === 'id' && (!isDot(at(i - 3)) || lower(at(i - 4)) === 'this') ? scopeLookup(lower(at(i - 2))) : null;
-        const list = at(i - 1).v === '(' && /^(add|addall)$/i.test(at(i - 2).v || '') && isDot(at(i - 3)) && at(i - 4).t === 'id' ? scopeLookup(lower(at(i - 4))) : null;
-        const key = holder?.object ? holder.key : list?.object && list.collection ? list.key : null;
-        // the statement itself saves it: "insert new Case(...)", "Database.insert(new Case(...))"
-        const inline = (SAVES.has(lower(at(i - 1))) && !isDot(at(i - 2))) || (at(i - 1).v === '(' && SAVES.has(lower(at(i - 2))) && /^database$/i.test(at(i - 4).v || ''));
+        // which record this is: the variable it is given to, the list it is put into, or the statement saves it at once
+        const { key = null, inline = false } = holderOfNew(i);
         for (const r of argsOf(ty.end)) {
           if (at(r.from).t !== 'id' || at(r.from + 1).v !== '=') continue;
           const f = ctx.field(object, at(r.from).v);
@@ -876,11 +1005,15 @@ export function analyzeApex(src, ctx) {
     if (next.v === '=' && next.t === 'op' && (opensStatement(i - 1) || (viaThis && opensStatement(i - 3)))) {
       const v = lookup(low);
       if (v?.object) {
-        v.key = `${v.id}#${++serial}`;
+        const old = v.key;
         let end = i + 2;
         while (end < toks.length && !(at(end).t === 'op' && at(end).v === ';')) end++;
-        const key = recordKeyIn({ from: i + 2, to: end });
-        if (key) union(v.key, key);
+        const src = recordIn({ from: i + 2, to: end });
+        v.key = `${v.id}#${++serial}`;
+        // Inside a branch or a loop the variable may keep the record it had: a save of the variable later can be a
+        // save of that record, or of the new one. Outside a branch the old record is simply let go.
+        const maybe = condStack.length > 0 || parenDepth > 0 || braceDepth > Math.max(v.depth ?? 0, segmentDepth);
+        if (maybe) { into(old, v.key); if (src && !src.part) into(src.key, v.key); } else tieTo(v.key, src);
       }
     }
 
@@ -894,7 +1027,7 @@ export function analyzeApex(src, ctx) {
           const [first] = argsOf(i + 3);
           const semantic = mlow === 'delete' ? S.MAY_DELETE : S.MAY_PERSIST;
           let object = null;
-          if (first && at(first.from).v === 'new') { const ty = typeAt(toks, first.from + 1); object = ty ? ctx.object(ty.elem) : null; if (ty && at(ty.end).v === '{' && SAVES.has(mlow)) for (const r of argsOf(ty.end)) { const key = recordKeyIn(r); if (key) noteSave(key); } }
+          if (first && at(first.from).v === 'new') { const ty = typeAt(toks, first.from + 1); object = ty ? ctx.object(ty.elem) : null; if (ty && at(ty.end).v === '{' && SAVES.has(mlow)) for (const r of argsOf(ty.end)) { const src = recordIn(r); if (src && !src.part) noteSave(src.key); } }
           else if (first && first.to - first.from === 1 && at(first.from).t === 'id') { const v = lookup(lower(at(first.from))); object = v?.object || null; if (object && SAVES.has(mlow)) noteSave(v.key); }
           else if (first && at(first.from).t === 'id' && isDot(at(first.from + 1))) {
             const v = lookup(lower(at(first.from)));
@@ -970,7 +1103,7 @@ export function analyzeApex(src, ctx) {
           const held = mlow === 'put' ? args.slice(-1) : ['add', 'addall', 'putall'].includes(mlow) ? args : [];
           // a list that is emptied no longer holds what was added to it before
           if (mlow === 'clear') v.key = `${v.id}#${++serial}`;
-          for (const r of held) { const key = recordKeyIn(r); if (key) union(key, v.key); }
+          for (const r of held) { const src = recordIn(r); if (src && !src.part) into(src.key, v.key); }
           // list.get(0).Field, map.get(key).Field: a record of the collection
           const close = closeOf(i + 3);
           if (mlow === 'get' && isDot(at(close + 1)) && at(close + 2).t === 'id') accessFrom(v.object, close + 2, tk.line, v.key, prev);

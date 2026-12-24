@@ -130,12 +130,12 @@ changed.usage = '<org> [<Type:Name> ...] [what was done]';
  */
 function checked(root, cfg, words, { source }) {
   const orgName = words.find((w) => cfg.orgs.orgs?.[w]) || fail('Name the org: checked <org> <Type:Name> ... [what was found]', 'BAD_EVENT');
-  const refs = words.filter((w) => /^[A-Za-z]+:.+/.test(w));
+  const refs = words.filter((w) => w === '*' || /^[A-Za-z]+:.+/.test(w));
   const note = words.filter((w) => w !== orgName && !refs.includes(w)).join(' ');
   return settleChange(root, cfg, getOrg(cfg, orgName).name, { refs, by: source || 'a person', note });
 }
-checked.summary = 'Say that something no snapshot can read (a persona, for example) was looked at and is in order. Its mark is closed. A component the snapshot reads keeps its mark until the org is read again.';
-checked.usage = '<org> <Type:Name> ... [what was found]';
+checked.summary = 'Say that something was looked at and is in order, where reading the org cannot answer: a persona, a component the org did not hand out when it was asked again, or (with *) the whole org after a new snapshot. Its mark is closed. A component the snapshot holds keeps its mark until the org is read again.';
+checked.usage = '<org> <Type:Name | *> ... [what was found]';
 /** orgtomo human retention-apply <digest of the plan> */
 function retentionApply(root, cfg, words, { source }) {
   return retentionApplyPlan(root, cfg, { digest: words[0], source });

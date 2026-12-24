@@ -934,8 +934,64 @@ test('changes: a mark is cleared only by a read that answers it', () => {
     SN.recordChange(root, cfg, 'dev', { kind: 'admin_hint', refs: ['ApexClass:RateEngine'] });
     const said = SN.settleChange(root, cfg, 'dev', { refs: ['Persona:approver', 'ApexClass:RateEngine'], by: 'a person at a terminal', note: 'the persona names another user now' });
     assert.deepEqual(said.settled, ['Persona:approver']);
-    assert.match(said.kept[0].reason, /The snapshot reads ApexClass\. Only reading the org again clears this mark/);
+    assert.match(said.kept[0].reason, /The org was not read again since this was reported\. Read it first: orgtomo snapshot refresh dev/);
     assert.deepEqual(open(), ['ApexClass:RateEngine']);
+  } finally { cleanup(ws); }
+});
+
+test('changes: what no list holds is asked for by name; a mark is matched whatever its letter case; a person has a way out', () => {
+  const ws = liveOrg({ files: WITH_PARTS, types: ['ApexClass', 'CustomObject', 'PathAssistant'] });
+  const { root, cfg } = ws;
+  const open = () => SN.dirtyNow(root, 'dev').filter((d) => d.depth === 0).map((d) => d.ref);
+  const mark = (kind, refs) => SN.recordChange(root, cfg, 'dev', { kind, refs });
+  const RULES = 'classes/ShipmentRules.cls';
+  const ENGINE = 'classes/RateEngine.cls';
+  try {
+    // the org does not offer one of the types; its list of classes does not hold one class; another class has a date that never moves
+    fakeState(ws, { unsupported_types: { 't-dev': ['PathAssistant'] }, unlisted: { 't-dev': ['ApexClass:ShipmentRules'] }, modified: { 't-dev': { 'ApexClass:RateEngine': '2026-01-02T00:00:00.000Z' } } });
+    refresh(ws);
+    assert.deepEqual([stateOf(ws, 'ApexClass:ShipmentRules'), rows(ws).PathAssistant.status], ['present', 'not_supported']);
+    // "something changed" is answered by a refresh that read everything the org offers
+    mark('org_refresh');
+    refresh(ws);
+    assert.deepEqual(open(), []);
+    // the class no list holds changes in the org: it is asked for by name on every refresh, so the change is seen
+    orgFile(ws, RULES, `${WITH_PARTS[RULES]}\n// changed in the org`);
+    assert.deepEqual(refresh(ws).changes.changed, ['ApexClass:ShipmentRules']);
+    assert.match(mirrorFile(ws, RULES), /changed in the org/);
+    // it is deleted in the org: no list can say so. It is unknown, and its older file does not stand in.
+    fs.rmSync(path.join(ws.orgDirs['t-dev'], RULES));
+    fs.rmSync(path.join(ws.orgDirs['t-dev'], `${RULES}-meta.xml`));
+    const gone = refresh(ws);
+    assert.deepEqual([gone.changes.deleted, gone.changes.unknown.map((x) => x.ref)], [[], ['ApexClass:ShipmentRules']]);
+    assert.match(gone.changes.unknown[0].reason, /The org's list of ApexClass never held this component/);
+    assert.deepEqual([stateOf(ws, 'ApexClass:ShipmentRules'), mirrorFile(ws, RULES)], ['unknown', null]);
+    // a mark written in another letter case means the same class: it is read again although its date in the list did not move
+    orgFile(ws, ENGINE, `${WITH_PARTS[ENGINE]}\n// changed in the org`);
+    mark('human_confirmed', ['apexclass:rateengine']);
+    assert.equal(SN.freshness(root, cfg, 'dev', ['ApexClass:RateEngine']).items[0].semantic, S.STALE);
+    refresh(ws);
+    assert.match(mirrorFile(ws, ENGINE), /changed in the org/);
+    assert.deepEqual(open(), []);
+    // the class is deleted (a tombstone), then reported again while the list of classes is refused: nothing says the org does not have it
+    fs.rmSync(path.join(ws.orgDirs['t-dev'], ENGINE));
+    fs.rmSync(path.join(ws.orgDirs['t-dev'], `${ENGINE}-meta.xml`));
+    assert.deepEqual(refresh(ws).changes.deleted.map((d) => d.ref), ['ApexClass:RateEngine']);
+    mark('human_confirmed', ['ApexClass:RateEngine']);
+    assert.match(SN.settleChange(root, cfg, 'dev', { refs: ['ApexClass:RateEngine'], by: 'a person' }).kept[0].reason, /The org was not read again since this was reported/);
+    fakeState(ws, { list_faults: [{ type: 'ApexClass', name: 'INSUFFICIENT_ACCESS', message: 'insufficient access rights on cross-reference id' }] });
+    refresh(ws);
+    assert.deepEqual([open(), stateOf(ws, 'ApexClass:RateEngine'), rows(ws).ApexClass.status], [['ApexClass:RateEngine'], 'deleted', 'denied']);
+    // the org was asked again and did not hand it out: now a person may close the mark
+    assert.deepEqual(SN.settleChange(root, cfg, 'dev', { refs: ['ApexClass:RateEngine'], by: 'a person', note: 'deleted on purpose' }), { settled: ['ApexClass:RateEngine'], kept: [] });
+    // the whole org is reported as changed while one list stays refused: the mark stays, and a person can close it after the refresh
+    mark('org_refresh');
+    assert.match(SN.settleChange(root, cfg, 'dev', { refs: ['*'], by: 'a person' }).kept[0].reason, /not read again since/);
+    refresh(ws);
+    assert.deepEqual(open(), ['*']);
+    assert.deepEqual(SN.settleChange(root, cfg, 'dev', { refs: ['*'], by: 'a person' }).settled, ['*']);
+    assert.deepEqual(open(), []);
+    assert.deepEqual(SN.timeline(root, 'dev', 'ApexClass:RateEngine').structural.map((t) => t.kind).slice(-1), ['checked_by_a_person']);
   } finally { cleanup(ws); }
 });
 

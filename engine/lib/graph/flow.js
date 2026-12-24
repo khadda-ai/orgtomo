@@ -24,7 +24,7 @@ const STEP_GROUPS = ['actionCalls', 'apexPluginCalls', 'assignments', 'collectio
 const WHEN = { RecordBeforeSave: 'before save', RecordAfterSave: 'after save', RecordBeforeDelete: 'before delete', Scheduled: 'on a schedule', PlatformEvent: 'on a platform event' };
 const WHAT = { Create: 'create', Update: 'update', CreateAndUpdate: 'create or update', Delete: 'delete' };
 const PHASE = { RecordBeforeSave: 'before_save', RecordAfterSave: 'after_save', RecordBeforeDelete: 'before_delete', Scheduled: 'scheduled', PlatformEvent: 'platform_event', ProcessBuilder: 'after_save' };
-const MAX_ROUNDS = 400000;
+const MAX_ROUNDS = 2000;
 
 const valueText = (v) => (v ? (v.children[0]?.text ?? '') : '');
 /** Text of the entry conditions, for a person to read. */
@@ -74,19 +74,18 @@ function tracePaths(x, start, basePhase) {
   const first = start ? targetOfConnector(start, 'connector') : null;
   const scheduled = kids(start, 'scheduledPaths').map((p) => ({ name: val(p, 'name') || val(p, 'label') || 'path', type: val(p, 'pathType') || 'Scheduled', offset: val(p, 'offsetNumber'), unit: val(p, 'offsetUnit'), field: val(p, 'recordField') || val(p, 'timeSource'), target: targetOfConnector(p, 'connector') }));
   const entry = first || val(x, 'startElementReference') || null;
-  let known = Boolean(entry) || scheduled.some((p) => p.target);
-  /** Where a step leads, and what is added on the way: [{ target, add(context) }]. */
+  /** Where a step leads, and what is added on the way: [{ target, change(context) }]. */
   const outOf = (name) => {
     const { group, el } = steps.get(name);
     const out = [];
     const go = (target, change = (c) => c) => { if (target && steps.has(target)) out.push({ target, change }); };
-    const more = (c, text) => (c.conditions.length >= 8 ? c : { ...c, conditions: [...c.conditions, text] });
+    const more = (c, text) => (c.conditions.length >= 8 || c.conditions.includes(text) ? c : { ...c, conditions: [...c.conditions, text] });
     if (group === 'decisions') {
       for (const r of kids(el, 'rules')) go(targetOfConnector(r, 'connector'), (c) => more(c, `decision ${name}, outcome ${val(r, 'name') || val(r, 'label')}: ${ruleText(r)}`));
       go(targetOfConnector(el, 'defaultConnector'), (c) => more(c, `decision ${name}: no outcome matched`));
     } else if (group === 'loops') {
-      go(targetOfConnector(el, 'nextValueConnector'), (c) => ({ ...c, loops: [...c.loops, name] }));
-      go(targetOfConnector(el, 'noMoreValuesConnector'));
+      go(targetOfConnector(el, 'nextValueConnector'), (c) => ({ ...c, loops: [...c.loops.filter((l) => l !== name), name] }));
+      go(targetOfConnector(el, 'noMoreValuesConnector'), (c) => ({ ...c, loops: c.loops.filter((l) => l !== name) }));
     } else if (group === 'waits') {
       for (const w of kids(el, 'waitEvents')) go(targetOfConnector(w, 'connector'), (c) => ({ ...c, phases: [`after_wait:${val(w, 'name') || name}`] }));
       go(targetOfConnector(el, 'defaultConnector'));
@@ -94,43 +93,57 @@ function tracePaths(x, start, basePhase) {
     go(targetOfConnector(el, 'faultConnector'), (c) => ({ ...c, fault: name }));
     return out;
   };
-  const prefix = (a, b) => { const out = []; for (let k = 0; k < Math.min(a.length, b.length) && a[k] === b[k]; k++) out.push(a[k]); return out; };
+  const outs = new Map([...steps.keys()].map((n) => [n, outOf(n)]));
+  // The file has connectors when the start, a scheduled path or any step leads somewhere. Then a step nothing leads
+  // to does not run. A file with no connector at all (an older or a hand-written one) is read without paths.
+  let known = Boolean(entry) || scheduled.some((p) => p.target) || [...outs.values()].some((o) => o.length > 0);
+  // every step that can be reached, in the order it is first met
+  const entries = [];
+  if (entry && steps.has(entry)) entries.push({ target: entry, context: { conditions: [], phases: [basePhase], fault: null, loops: [] } });
+  for (const p of scheduled) if (p.target && steps.has(p.target)) entries.push({ target: p.target, context: { conditions: [], phases: [p.type === 'AsyncAfterCommit' ? 'async_after_commit' : `scheduled:${p.name}`], fault: null, loops: [] } });
+  const order = [];
+  const seen = new Set();
+  for (const todo = entries.map((e) => e.target); todo.length;) { const n = todo.shift(); if (seen.has(n)) continue; seen.add(n); order.push(n); for (const o of outs.get(n)) todo.push(o.target); }
+  const into = new Map(order.map((n) => [n, []])); // step -> the ways that lead to it: { from, change }
+  for (const n of order) for (const o of outs.get(n)) into.get(o.target).push({ from: n, change: o.change });
+  // What is known about a step is what every way to it shares: a decision all ways pass with the same outcome, a
+  // fault path only when every way comes over it, the loops every way is inside. The phases are collected. It is
+  // worked out again from the steps before it until nothing changes, so that a way that is found later, or one
+  // that is longer, does not leave an older answer standing.
+  const both = (a, b) => a.filter((v) => b.includes(v));
   const state = new Map();
-  const queue = [];
-  /** Take in one more way to reach a step. True when that changed what is known about the step. */
-  const arrive = (name, c) => {
-    const cur = state.get(name);
-    if (!cur) { state.set(name, { conditions: [...c.conditions], phases: [...new Set(c.phases)], fault: c.fault ?? null, loops: [...c.loops] }); return true; }
-    const merged = { conditions: prefix(cur.conditions, c.conditions), phases: [...new Set([...cur.phases, ...c.phases])], fault: cur.fault === (c.fault ?? null) ? cur.fault : null, loops: prefix(cur.loops, c.loops) };
-    const changed = merged.conditions.length !== cur.conditions.length || merged.phases.length !== cur.phases.length || merged.fault !== cur.fault || merged.loops.length !== cur.loops.length;
-    if (changed) state.set(name, merged);
-    return changed;
-  };
-  const enter = (name, c) => { if (name && steps.has(name) && arrive(name, c)) queue.push(name); };
   if (known) {
-    enter(entry, { conditions: [], phases: [basePhase], fault: null, loops: [] });
-    for (const p of scheduled) enter(p.target, { conditions: [], phases: [p.type === 'AsyncAfterCommit' ? 'async_after_commit' : `scheduled:${p.name}`], fault: null, loops: [] });
+    let changed = true;
     let rounds = 0;
-    while (queue.length) {
-      // what is known about a step only ever gets weaker, so this ends; the limit is for a file that is not a flow at all
+    while (changed) {
+      // what is known about a step only gets weaker (conditions) or wider (phases), so this ends; the limit is for a file that is not a flow at all
       if (++rounds > MAX_ROUNDS) { known = false; break; }
-      const name = queue.shift();
-      const here = state.get(name);
-      for (const o of outOf(name)) enter(o.target, o.change(here));
+      changed = false;
+      for (const n of order) {
+        const ways = [...entries.filter((e) => e.target === n).map((e) => e.context), ...into.get(n).filter((w) => state.has(w.from)).map((w) => w.change(state.get(w.from)))];
+        if (!ways.length) continue;
+        const next = { conditions: ways.map((w) => w.conditions).reduce(both), phases: [...new Set(ways.flatMap((w) => w.phases))].sort(), fault: ways.every((w) => (w.fault ?? null) === (ways[0].fault ?? null)) ? ways[0].fault ?? null : null, loops: ways.map((w) => w.loops).reduce(both) };
+        const cur = state.get(n);
+        if (!cur || cur.conditions.join('\n') !== next.conditions.join('\n') || cur.phases.join('\n') !== next.phases.join('\n') || cur.fault !== next.fault || cur.loops.join('\n') !== next.loops.join('\n')) { state.set(n, next); changed = true; }
+      }
     }
   }
   const reach = new Map();
   if (known) for (const [name, st] of state) reach.set(name, { phase: st.phases.join(' or '), conditions: st.conditions, fault: st.fault || undefined, loop: st.loops.at(-1) });
   const forward = new Map();
-  /** Can the flow get from one step to another by following connectors? */
-  const canReach = (from, to) => {
-    if (!forward.has(from)) {
-      const seen = new Set();
-      const todo = steps.has(from) ? outOf(from).map((o) => o.target) : [];
-      while (todo.length) { const n = todo.pop(); if (seen.has(n)) continue; seen.add(n); for (const o of outOf(n)) todo.push(o.target); }
-      forward.set(from, seen);
+  /**
+   * Can the flow get from one step to another by following connectors?
+   * @param {string} [not] a step the way may not pass (the loop whose item a variable is: behind it the variable holds another record)
+   */
+  const canReach = (from, to, not = null) => {
+    const k = `${from}|${not || ''}`;
+    if (!forward.has(k)) {
+      const met = new Set();
+      const todo = steps.has(from) ? outs.get(from).map((o) => o.target) : [];
+      while (todo.length) { const n = todo.pop(); if (met.has(n)) continue; met.add(n); if (n === not) continue; for (const o of outs.get(n)) todo.push(o.target); }
+      forward.set(k, met);
     }
-    return forward.get(from).has(to);
+    return forward.get(k).has(to);
   };
   return { known, reach, scheduled, steps, canReach };
 }
@@ -199,21 +212,31 @@ export function analyzeFlow(x, ctx) {
   const mergeFields = (text, line) => { for (const m of String(text || '').matchAll(/\{!([^}]+)\}/g)) reference(m[1].trim(), line); };
 
   // What is saved: the record of a before-save flow, and a variable that an update or create element hands to the
-  // database AFTER the assignment. A record that is added to a collection is saved when the collection is.
-  const saversOf = new Map(); // variable -> names of the elements that save it
-  const noteSaver = (variable, element) => { if (variable && element) saversOf.set(variable, new Set([...(saversOf.get(variable) || []), element])); };
-  for (const el of [...kids(x, 'recordUpdates'), ...kids(x, 'recordCreates')]) noteSaver(val(el, 'inputReference'), val(el, 'name'));
-  for (const a of kids(x, 'assignments')) for (const item of kids(a, 'assignmentItems')) {
-    const into = val(item, 'assignToReference');
-    const from = val(kids(item, 'value')[0], 'elementReference');
-    if (val(item, 'operator') === 'Add' && into && from && !into.includes('.') && !from.includes('.')) for (const saver of saversOf.get(into) || []) noteSaver(from, saver);
+  // database AFTER the assignment. A record that is added to a collection is saved when the collection is, when the
+  // order is: assignment, then the Add, then the save. An update element that sets fields of its own saves those
+  // fields, not what was assigned to the variable before.
+  const savers = new Map(); // variable -> names of the elements that save it as a whole
+  for (const el of [...kids(x, 'recordUpdates'), ...kids(x, 'recordCreates')]) {
+    const variable = val(el, 'inputReference');
+    if (variable && !kids(el, 'inputAssignments').length) savers.set(variable, [...(savers.get(variable) || []), val(el, 'name')]);
   }
+  const adds = new Map(); // variable -> [{ at: the assignment element with the Add, list }]
+  for (const a of kids(x, 'assignments')) for (const item of kids(a, 'assignmentItems')) {
+    const list = val(item, 'assignToReference');
+    const from = val(kids(item, 'value')[0], 'elementReference');
+    if (val(item, 'operator') === 'Add' && list && from && !list.includes('.') && !from.includes('.')) adds.set(from, [...(adds.get(from) || []), { at: val(a, 'name'), list }]);
+  }
+  /** The loop whose item this variable is: behind that loop element the variable holds the next record. */
+  const loopOf = (variable) => { const l = kids(x, 'loops').find((el) => val(el, 'name') === variable || val(el, 'assignNextValueToReference') === variable); return l ? val(l, 'name') : null; };
   /** Is this variable saved after the element that assigns it? 'yes', 'no', or 'order not known' for a file without connectors. */
   const savedAfter = (element, variable) => {
-    const savers = [...(saversOf.get(variable) || [])];
-    if (!savers.length) return 'no';
+    const direct = savers.get(variable) || [];
+    const viaList = (adds.get(variable) || []).filter((a) => (savers.get(a.list) || []).length);
+    if (!direct.length && !viaList.length) return 'no';
     if (!trace.known) return 'order not known';
-    return savers.some((s2) => trace.canReach(element, s2)) ? 'yes' : 'no';
+    const not = loopOf(variable);
+    if (direct.some((saver) => trace.canReach(element, saver, not))) return 'yes';
+    return viaList.some((a) => (a.at === element || trace.canReach(element, a.at, not)) && savers.get(a.list).some((saver) => trace.canReach(a.at, saver))) ? 'yes' : 'no';
   };
   let orderMatters = false;
   let element = null; // the step whose children are being read
@@ -275,7 +298,7 @@ export function analyzeFlow(x, ctx) {
     fieldsOf(el, object, 'filters', 'reads', 'filter', asQuery);
     fieldsOf(el, object, 'outputAssignments', 'reads', undefined, asQuery);
     for (const q of kids(el, 'queriedFields')) { const f = ctx.field(object, q.text); if (f) emit('reads', fieldRef(object, f.name), q.line, undefined, !f.missing, asQuery); }
-    const sort = ctx.field(object, val(el, 'sortField')); if (sort) emit('reads', fieldRef(object, sort.name), el.line, 'sort', !sort.missing, asQuery);
+    const sort = val(el, 'sortField') ? ctx.field(object, val(el, 'sortField')) : null; if (sort) emit('reads', fieldRef(object, sort.name), el.line, 'sort', !sort.missing, asQuery);
   }
   // record choice sets read an object to fill a picklist on a screen
   here = { phase: basePhase };

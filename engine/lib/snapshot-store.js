@@ -128,7 +128,7 @@ export function openDirtyMarks(root, orgName, refs = null) {
   const s = snapDb(root);
   const rows = s.all("SELECT * FROM dirty_marks WHERE org_name = ? AND cleared_at IS NULL ORDER BY since, ref", orgName);
   if (!refs) return rows;
-  const want = new Set(refs);
-  // a mark on "*" means: something in this org changed and nobody said what
-  return rows.filter((m) => want.has(m.ref) || m.ref === '*');
+  // names in the org do not care about letter case; a mark on "*" means: something in this org changed and nobody said what
+  const want = new Set(refs.map((r) => String(r).toLowerCase()));
+  return rows.filter((m) => want.has(String(m.ref).toLowerCase()) || m.ref === '*');
 }
