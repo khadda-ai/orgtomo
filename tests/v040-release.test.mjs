@@ -65,7 +65,7 @@ test('release: the package holds every file the engine loads, the assets it read
   // 2. the assets the engine reads at run time
   for (const need of ['engine/cli.js', 'engine/hook.js', 'engine/lib/store.js', 'engine/lib/migrate.js', 'engine/ui/index.html', 'engine/ui/app.js', 'spec/stages.yaml', 'spec/gates.yaml', 'spec/defaults/pipeline.yaml', 'spec/defaults/safety.yaml', 'spec/defaults/features.yaml', 'spec/defaults/capabilities.yaml',
     'spec/schemas/plan.schema.json', 'spec/schemas/qa.schema.json', 'spec/schemas/journey.schema.json', 'spec/sf-skills/reviewed.json', 'hooks/hooks.json', 'commands/deployed.md', 'commands/do.md', 'docs/COMMANDS.md', 'docs/MIGRATION.md', 'docs/VERIFICATION.md', 'docs/SAFETY.md', 'docs/BROWSER.md', 'docs/HOSTS.md',
-    '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'sf-skills.lock', 'LICENSE', 'NOTICE', 'README.md', 'package.json']) assert.ok(set.has(need), `${need} is packed`);
+    '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'sf-skills.lock', 'LICENSE', 'NOTICE', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'package.json']) assert.ok(set.has(need), `${need} is packed`);
   for (const dir of ['spec/schemas', 'spec/defaults', 'commands', 'agents-src', 'engine/ui', 'engine/lib/commands', 'engine/lib/i18n'].filter((d) => fs.existsSync(path.join(REPO, d)))) {
     for (const f of fs.readdirSync(path.join(REPO, dir), { withFileTypes: true }).filter((e) => e.isFile())) assert.ok(set.has(`${dir}/${f.name}`), `${dir}/${f.name} is packed`);
   }
@@ -79,6 +79,29 @@ test('release: the package holds every file the engine loads, the assets it read
   assert.deepEqual(dirty, []);
   // the rule itself: a file outside the named folders, state, a recording or a login file would be reported
   assert.deepEqual(packProblems(REPO, ['engine/cli.js', 'notes/plan.md', 'engine/.orgtomo/v4/store.db', 'docs/run.har', 'engine/.sfdx/key.json']).map((x) => x.split(':')[0]).sort(), ['docs/run.har', 'engine/.orgtomo/v4/store.db', 'engine/.sfdx/key.json', 'notes/plan.md']);
+});
+
+test('release: every link from a packed page to another file leads to a file that is packed too', () => {
+  const files = packList();
+  const set = new Set(files);
+  const pages = files.filter((f) => f.endsWith('.md'));
+  assert.ok(pages.includes('README.md') && pages.includes('docs/SAFETY.md') && pages.length > 60);
+  const broken = [];
+  let links = 0;
+  for (const page of pages) {
+    // a command or a path inside a code block is not a link
+    const prose = text(page).replace(/```[\s\S]*?```/g, '');
+    for (const m of prose.matchAll(/\]\(([^)\s]+)\)/g)) {
+      if (/^(https?:|mailto:|#)/.test(m[1])) continue;
+      links += 1;
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(page), m[1].split('#')[0]));
+      if (!set.has(target) && !files.some((f) => f.startsWith(`${target.replace(/\/$/, '')}/`))) broken.push(`${page} -> ${m[1]}`);
+    }
+  }
+  assert.ok(links > 60, `${links} links looked at`);
+  assert.deepEqual(broken, [], 'after an install these links would lead nowhere');
+  // the two pages the readme and the safety page send a reader to
+  for (const [from, to] of [['README.md', '(SECURITY.md)'], ['README.md', '(CONTRIBUTING.md)'], ['docs/SAFETY.md', '(../SECURITY.md)']]) assert.ok(text(from).includes(to), `${from} links ${to}`);
 });
 
 test('release: the packed tarball runs outside the checkout, on its own files only', () => {

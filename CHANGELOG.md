@@ -54,6 +54,7 @@ Everything in this release was tested offline, against stand-ins for the Salesfo
 
 - `orgtomo hosts`, `orgtomo doctor`, the README and [docs/HOSTS.md](docs/HOSTS.md) no longer say that Claude Code was run on the real host. 0.3 said so. No real session is on record: the files for Claude Code are generated and tested offline, and what was observed on a real install is listed with its date in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 - The contract check no longer accepts an unknown field that is named like a built-in (`constructor`, `toString`).
+- The package holds `SECURITY.md` and `CONTRIBUTING.md`. The README and the safety page link to them, and after an install those links led nowhere.
 - A store file that is not a database and a configuration file that cannot be read are reported in words, not as an internal error.
 
 ### Not changed
