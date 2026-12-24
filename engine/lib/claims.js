@@ -58,9 +58,14 @@ const COMPARE = {
   lte: (a, e) => typeof a === 'number' && a <= Number(e),
   count_equals: (a, e) => Number(a) === Number(e),
   count_gte: (a, e) => Number(a) >= Number(e),
-  changed: (a) => Boolean(a && !same(a.before, a.after)),
-  unchanged: (a) => Boolean(a && same(a.before, a.after)),
+  changed: (a) => isPair(a) && !same(a.before, a.after),
+  unchanged: (a) => isPair(a) && same(a.before, a.after),
 };
+/** Operators that compare a value with the value the same receipt holds from before. */
+const TWO_READINGS = ['changed', 'unchanged'];
+/** Two readings of one field, as a record read made with an earlier read gives them. */
+const isPair = (a) => Boolean(a) && typeof a === 'object' && !Array.isArray(a) && Object.hasOwn(a, 'before') && Object.hasOwn(a, 'after');
+const oneReading = (what, op) => `${what} holds one reading, and "${op}" compares two. Read the record before the action and again after it, naming the first read (orgtomo org read ... --before <E###>), then assert on the second read`;
 
 /**
  * What a receipt is about and the value it holds for a field. The engine reads
@@ -83,7 +88,7 @@ export function observationOf(receipt, payload) {
           if (field === '@found') return { found: true, value: obs.found !== false };
           if (!obs.fields || !(field in obs.fields)) return missing(obs.readable === false ? `the receipt holds no value for ${field}: the record or the field could not be read by this user. That it is refused can be asserted with --field @readable --op equals --expected false` : `the receipt holds no value for ${field}`);
           if ((obs.masked || []).includes(field)) return missing(`${field} is masked in this receipt, so its value cannot be compared`);
-          if (op === 'changed' || op === 'unchanged') return obs.before && field in obs.before ? { found: true, value: { before: obs.before[field], after: obs.fields[field] } } : missing(`the receipt has no "before" value for ${field}`);
+          if (TWO_READINGS.includes(op)) return obs.before && Object.hasOwn(obs.before, field) ? { found: true, value: { before: obs.before[field], after: obs.fields[field] } } : missing(oneReading(`this receipt has no earlier value of ${field}: it`, op));
           return { found: true, value: obs.fields[field] };
         },
       };
@@ -94,6 +99,7 @@ export function observationOf(receipt, payload) {
         subjects: ['query', ...rows.map((r) => r.Id).filter(Boolean)],
         value(field, op, subject) {
           if (op === 'count_equals' || op === 'count_gte') return { found: true, value: Number(p.total ?? rows.length) };
+          if (TWO_READINGS.includes(op)) return missing(oneReading('a query result', op));
           const row = rows.find((r) => r.Id === subject);
           if (!row) return missing(`the query result holds no row ${subject}`);
           if (!field || !(field in row)) return missing(`the row holds no value for ${field}`);
@@ -108,6 +114,7 @@ export function observationOf(receipt, payload) {
       return {
         subjects: [...methods.map((m) => m.name), ...new Set(methods.map((m) => m.name.split('.')[0]))],
         value(field, op, subject) {
+          if (TWO_READINGS.includes(op)) return missing(oneReading('a test run', op));
           const mine = methods.filter((m) => m.name === subject || m.name.split('.')[0] === subject);
           if (!mine.length) return missing(`the test run holds no result for ${subject}`);
           if (field && field !== 'outcome') return missing('a test result has one field: outcome');
@@ -120,7 +127,8 @@ export function observationOf(receipt, payload) {
     default:
       return {
         subjects: [p.subject, p.ref, ...(p.refs || []), ...(p.found || []), ...(p.rows || []).map((r) => r.ref)].filter(Boolean),
-        value(field) {
+        value(field, op) {
+          if (TWO_READINGS.includes(op)) return missing(oneReading(`"${receipt.kind}" evidence`, op));
           if (!field) return missing('name the field (a path into the stored result) to compare');
           const v = getPath(p, field);
           return v === undefined ? missing(`the receipt holds nothing at ${field}`) : { found: true, value: v };
@@ -196,6 +204,8 @@ export function assertClaim(root, key, c, { actor = null } = {}) {
     if (!holds.length) {
       const got = obs.value(c.field || null, c.operator, c.subject);
       if (!got.found) holds.push(got.why);
+      // whatever kind the receipt is: without a value from before there is nothing to compare with
+      else if (TWO_READINGS.includes(c.operator) && !isPair(got.value)) holds.push(oneReading(c.receipt, c.operator));
       else actual = got.value;
     }
   }

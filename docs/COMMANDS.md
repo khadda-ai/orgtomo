@@ -127,6 +127,8 @@ Actions that only a person may take and that have no slash command of their own.
 
 Operators: `equals`, `not_equals`, `is_null`, `not_null`, `contains`, `not_contains`, `in`, `gte`, `lte`, `count_equals`, `count_gte`, `changed`, `unchanged`. A claim is asserted by the Tester, the Lead, the Reviewer or a human; never by the Builder.
 
+`changed` and `unchanged` compare two readings of one field. They work only on a record read that was made with `--before <E###>` (or a journey that read the record before and after). A query row, a test run or a record read once holds one reading: the answer is `HOLD`.
+
 ### Effects (0.4)
 
 Before the engine deploys, runs or clicks something that cannot be taken back, it writes the action down; afterwards it writes down how it ended.  
