@@ -13,5 +13,15 @@
       "version": "0.2.0"
     }
   },
-  "notes": "Move the pin deliberately: read the upstream changelog, update the sha here and in .claude-plugin/marketplace.json, run the test suite, and try one ticket in a sandbox."
+  "notes": "Move the pin deliberately: read the upstream changelog, update the sha here and in .claude-plugin/marketplace.json, run the test suite, and try one ticket in a sandbox.",
+  "reviewed": "spec/sf-skills/reviewed.json holds the facts this pin was checked against: the identity of every skill file, of both manifests and of the MCP file at this commit. \"orgtomo skills inventory\" compares an install with them.",
+  "candidate": {
+    "sha": "fab973be4785b7f18d776479b74636c62490bb04",
+    "plugins": {
+      "salesforce-development": "2.11.0",
+      "salesforce-code-quality": "0.3.0"
+    },
+    "status": "reviewed from upstream files, not qualified. The pin above is the one in force.",
+    "report": "orgtomo skills candidate (spec/sf-skills/candidate.json)"
+  }
 }
