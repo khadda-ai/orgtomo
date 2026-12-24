@@ -57,6 +57,8 @@ Actions that only a person may take and that have no slash command of their own.
 
 | Action | Purpose |
 |---|---|
+| `orgtomo human reroute <KEY> <question\|bug\|feature\|config> <why>` | Move a ticket to another route. The work starts again at the first stage of the new route; earlier approvals and checks do not carry over |
+| `orgtomo human new-line <KEY> <what changed>` | Open a new line of work after an adopted change of the requirement. Its repair count starts at zero; the old line and its repairs stay on record. Refused when the requirement has not changed |
 
 ## Engine commands (agents)
 
@@ -102,6 +104,13 @@ Before the engine deploys, runs or clicks something that cannot be taken back, i
 `orgtomo effects list [--ticket <KEY>] [--open]` shows the actions and their state: `intended`, `committed`, `failed`, `uncertain`, `absent`. `orgtomo effects show <id>` shows one.  
 `orgtomo effects interrupted` marks actions that were cut off (still `intended` after a restart) as `uncertain`.  
 `orgtomo effects reconcile <id> --observed committed|absent --evidence <E###>` records what a look at the target showed. The evidence must be newer than the action. Only `absent` allows the action to be tried again. An action whose end is not known is never repeated without that look.
+
+### Repairs and target failures (0.4)
+
+`orgtomo repair status <KEY>` shows how many repairs the ticket used, the limit, every decision the engine took about a failure, and the lines of work.  
+`orgtomo handoff confirm-failure <KEY>` after a failed retest in a target org: the build org shows the same failure on the same build (a claim there says FAIL). One repair is used and the work goes back to the plan, or the ticket stops when none is left.  
+`orgtomo handoff target-only <KEY> --reason "<what is different>"`: the build org behaves correctly, so the failure is a difference between the orgs. The ticket waits for a human; no repair is used and no code is changed.  
+`orgtomo block <KEY> --reason "..." [--kind infra|missing_fixture|parity_drift|customer_decision|acceptance_change|confirmed_defect|needs_evidence]` says what kind of block it is (read from the reason when not given).
 
 ### Evidence
 

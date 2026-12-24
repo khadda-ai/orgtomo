@@ -9,6 +9,7 @@ import { layout } from '../engine/lib/paths.js';
 import { stringify } from '../engine/lib/yaml.js';
 import { closeStore } from '../engine/lib/store.js';
 import { assertClaim } from '../engine/lib/claims.js';
+import { observeRecord } from '../engine/lib/org.js';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const FIXTURE_ORG = path.join(HERE, 'fixtures', 'org');
@@ -84,6 +85,23 @@ export function claimTestPassed(ws, key, ac, evidenceId, { org = 'dev', subject 
   const c = assertClaim(ws.root, key, { acceptance: ac, subject, field: 'outcome', operator: 'equals', expected: 'pass', receipt: evidenceId, org }, { actor });
   if (c.outcome !== 'PASS') throw new Error(`claim ${c.id} is ${c.outcome}: ${c.reasons.join('; ')}`);
   return c.id;
+}
+/**
+ * Reproduce a failure the way the engine accepts it since 0.4: the saved record is read twice, the expected value is
+ * asserted, and the engine's check says FAIL both times. Returns the claim ids for "checks" of the repro contract.
+ */
+export function claimReproFailure(ws, key, { ac = 'AC1', org = 'dev', field = 'Escalation_Reason__c', holds = 'Auto', expected = null, actor = 'reproducer', persona = null } = {}) {
+  const id = '500000000000042AAA';
+  fakeState(ws, { queries: { ...JSON.parse(fs.readFileSync(ws.stateFile, 'utf8')).queries, [`FROM Case WHERE Id = '${id}'`]: [{ attributes: { type: 'Case' }, Id: id, [field]: holds }] } });
+  const ids = [];
+  const proof = [];
+  for (let i = 0; i < 2; i++) {
+    const seen = observeRecord(ws.root, ws.cfg, { org, object: 'Case', id, fields: [field], key, actor, persona });
+    const c = assertClaim(ws.root, key, { acceptance: ac, subject: id, field, operator: 'equals', expected, receipt: seen.evidence, org, ...(persona ? { persona } : {}) }, { actor });
+    if (c.outcome !== 'FAIL') throw new Error(`claim ${c.id} is ${c.outcome}: ${c.reasons.join('; ')}`);
+    ids.push(c.id); proof.push(seen.evidence);
+  }
+  return { checks: ids, proof, record: id };
 }
 export const SELF_REVIEW = { elsewhere: 'Searched the Brain for other writers of Escalation_Reason__c: none besides CaseService.', intent: 'No setting or comment says Medium cases are meant to be escalated.', withdrawn: [] };
 export const cleanup = (ws) => { closeStore(ws.root); fs.rmSync(ws.root, { recursive: true, force: true }); };

@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { PLUGIN_ROOT, layout } from './paths.js';
 import { loadConfig, validateConfig, setConfigValue, loopMax, approvalStages, MODELS, EFFORTS, org as getOrg, isProduction } from './config.js';
 import * as T from './ticket.js';
+import { stagesForRoute, ROUTES } from './routes.js';
 import * as L from './learning.js';
 import * as P from './people.js';
 import * as M from './meetings.js';
@@ -45,7 +46,9 @@ export function uiState(root, graph = GRAPH) {
     features: cfg.features, safety: { email_mode: cfg.safety.email_mode, allowed_emails: cfg.safety.allowed_emails, allowed_email_domains: cfg.safety.allowed_email_domains, allowed_phones: cfg.safety.allowed_phones, canary_max_age_minutes: cfg.safety.canary_max_age_minutes, mask_sandbox_reads: cfg.safety.mask?.mask_sandbox_reads !== false, claude_in_chrome: cfg.safety.browser?.claude_in_chrome === true, browser_login: cfg.safety.browser?.login || 'manual', browser_provider: cfg.safety.browser?.provider || 'none', allowed_email_shapes: cfg.safety.allowed_email_shapes === true },
     discover: errors.length ? [] : discoverStatus(root, cfg), obsidian: obsidianStatus(root),
     tickets: T.listTickets(root).map(T.summary).sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at))),
-    stages: T.stagesOf(root).map((s) => ({ id: s.id, owner: s.owner || 'human' })),
+    // The board shows the delivery stages. A question takes its own short route (routes.question).
+    stages: stagesForRoute(root, 'bug').map((s) => ({ id: s.id, owner: s.owner || 'human' })),
+    routes: Object.fromEntries(ROUTES.map((r) => [r, stagesForRoute(root, r).map((s) => s.id)])),
     brain: errors.length ? [] : Object.keys(cfg.orgs.orgs || {}).map((o) => brainStatus(root, cfg, o)),
     // The org map: which orgs have one, and the org a ticket works from.
     graph: { org: errors.length ? null : quiet(() => packOrg(root, cfg), null), orgs: Object.keys(cfg.orgs.orgs || {}).map((o) => ({ org: o, built: quiet(() => graph.graphExists(root, o) === true, false) })) },

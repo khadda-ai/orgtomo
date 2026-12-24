@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeWorkspace, writeOut, copyDir, cleanup, intakeOf, SELF_REVIEW, claimTestPassed } from './helpers.mjs';
+import { makeWorkspace, writeOut, copyDir, cleanup, intakeOf, SELF_REVIEW, claimTestPassed, claimReproFailure } from './helpers.mjs';
 import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
 import * as B from '../engine/lib/brain.js';
@@ -59,8 +59,9 @@ test('a bug ticket runs from open to done', () => {
     fs.writeFileSync(path.join(ws.L.ticketDir(KEY), 'work', 'repro.apex'), "insert new Case(Subject = 'Orgtomo repro medium case', Priority = 'Medium');\n");
     const run = O.apexRun(root, cfg, { org: 'dev', file: `vault/tickets/${KEY}/work/repro.apex`, key: KEY, actor: 'reproducer' });
     const q2 = O.query(root, cfg, { org: 'dev', soql: "SELECT Id, Escalation_Reason__c FROM Case WHERE Subject = 'Orgtomo repro medium case' LIMIT 1", key: KEY, actor: 'reproducer' });
+    // since 0.4 a bug counts as reproduced when the engine's own check of the expected behaviour says FAIL, twice
     writeOut(ws, KEY, '02-repro', {
-      key: KEY, mode: 'bug', reproduced: true, org: 'dev',
+      key: KEY, mode: 'bug', reproduced: true, org: 'dev', checks: claimReproFailure(ws, KEY).checks,
       steps: [{ n: 1, action: 'Insert a Medium priority case', expected: 'Reason stays empty', actual: 'Reason is Auto', proof: [run.evidence, q2.evidence] }],
       data_used: [{ object: 'Case', created_by_ticket: true }],
       before_state: { text: 'Medium priority case is stamped with reason Auto on insert.', proof: [q2.evidence] },

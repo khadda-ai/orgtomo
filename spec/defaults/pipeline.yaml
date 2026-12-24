@@ -14,7 +14,9 @@ targets:                     # in order; one human deploy each
     retest: false            # production gets a read-only parity check only
 
 loop:
-  max: 2                     # test or review failures before the Lead stops; engine caps this at 3
+  max: 2                     # how often the team may go back and fix one ticket by itself: 0, 1 or 2, never more.
+                             # One count for a failed test, changes asked by the reviewer and a confirmed failure after
+                             # your deploy. The third failure stops the ticket for you.
 attempts:
   max: 2                     # times one agent may redo a stage whose gates fail
 

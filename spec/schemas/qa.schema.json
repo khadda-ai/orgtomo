@@ -163,6 +163,14 @@
           },
           "proof": {
             "$ref": "_defs#/$defs/evidenceIds"
+          },
+          "kind": {
+            "enum": [
+              "assertion",
+              "missing-data",
+              "access",
+              "environment"
+            ]
           }
         }
       }

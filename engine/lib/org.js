@@ -23,6 +23,7 @@ import { preflight, confirmOrgChange, currentBinding, productionAccess, identify
 import { productionGate } from './prodread.js';
 import { withOrgWriter } from './leases.js';
 import { readTickets, readTicket, writeTicket } from './ticketstore.js';
+import { routeAllowsMutation } from './routes.js';
 
 /** Run the Salesforce CLI and return its parsed JSON result (see sfcli.js). */
 export const runSf = (args, opts) => runCli(args, opts);
@@ -31,6 +32,11 @@ export const runSf = (args, opts) => runCli(args, opts);
 function checkOrg(root, cfg, o, verb, { actor, key, surface } = {}) {
   const req = { org: o.name, verb, actor: actor || null, key: key || null, surface: surface || 'engine' };
   return isProduction(o) ? productionGate(root, cfg, req) : preflight(root, cfg, { ...req, run: sfRunner(root, cfg) });
+}
+/** A question is read-only: nothing is backed up, deployed or run for it. */
+function notForQuestion(root, key, what) {
+  const t = key ? readTicket(root, key) : null;
+  if (t && !routeAllowsMutation(t)) fail(`Ticket ${key} is a question. A question reads and explains; it does not ${what}. If something has to change, a human opens a ticket for that (or moves this one: orgtomo human reroute ${key} bug|feature|config <why>).`, 'QUESTION_READ_ONLY');
 }
 /** Run the CLI for one org of this workspace, with that org's own login folder when logins are kept apart. */
 const sf = (root, cfg, o, args, opts) => sfRunner(root, cfg)(args, o, opts);
@@ -145,6 +151,7 @@ export function sfdxProjectDir(root, cfg) {
 
 /** Back up the current org version of components before they are changed. */
 export function backup(root, cfg, { key, refs, actor }) {
+  notForQuestion(root, key, 'prepare a change');
   const o = buildOrg(cfg);
   const outDir = path.join(layout(root).ticketDir(key), 'backup', o.name);
   const done = new Set(listEvidence(root, key).filter((e) => e.kind === 'backup').flatMap((e) => e.meta.refs || []));
@@ -163,6 +170,7 @@ export function backup(root, cfg, { key, refs, actor }) {
 export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], actor, ticket }) {
   const o = buildOrg(cfg);
   if (!canWriteMetadata(o)) fail(`"${o.name}" does not accept metadata from agents.`, 'NOT_BUILD_ORG');
+  notForQuestion(root, key, 'deploy');
   const receipt = checkOrg(root, cfg, o, 'metadata-write', { actor, key });
   if (!ticket || ticket.stage !== 'build') fail('Deploys to the build org happen only while the ticket is in the build stage.', 'WRONG_STAGE');
   if (o.shared === true) {
@@ -209,6 +217,7 @@ export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], a
 export function apexRun(root, cfg, { org: orgName, file, key, actor }) {
   const o = getOrg(cfg, orgName);
   if (!canWriteData(o)) fail(`Agents may not run Apex in "${orgName}" (role ${o.role}).`, 'NO_DATA_WRITE');
+  notForQuestion(root, key, 'run code or create data');
   const receipt = checkOrg(root, cfg, o, 'apex-run', { actor, key });
   const abs = path.resolve(root, file);
   if (!exists(abs)) fail(`File not found: ${file}`);

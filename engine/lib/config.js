@@ -13,7 +13,7 @@ export const MODELS = ['sonnet', 'opus', 'haiku', 'fable', 'inherit'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const ROLES = ['build', 'test', 'reference', 'production'];
 export const DEPLOY_TOOLS = ['blue-canvas', 'change-set', 'git-cli', 'generic'];
-export const LOOP_HARD_CAP = 3;
+export const LOOP_HARD_CAP = 2;
 export const PRODUCTION_ACCESS = ['disconnected', 'read-parity', 'masked-read'];
 export const CREDENTIAL_ISOLATION = ['shared', 'per-org'];
 
@@ -59,7 +59,7 @@ export const canWriteData = (o) => !isProduction(o) && (o.role === 'build' || o.
 export const canWriteMetadata = (o) => o.role === 'build';
 
 /** Loop limit after applying the hard cap. */
-export const loopMax = (cfg) => Math.max(0, Math.min(Number(cfg.pipeline.loop?.max ?? 2), LOOP_HARD_CAP));
+export const loopMax = (cfg) => Math.max(0, Math.min(...[cfg.pipeline.loop?.max, cfg.pipeline.repair?.max].filter((v) => v !== undefined && v !== null && v !== '').map(Number).filter(Number.isFinite), LOOP_HARD_CAP));
 /** Stages that need a human approval. Review is always included. */
 export const approvalStages = (cfg) => [...new Set([...(cfg.pipeline.approvals?.[cfg.pipeline.autonomy] || []), 'review'])];
 
@@ -101,7 +101,8 @@ export function validateConfig(cfg) {
     if (!DEPLOY_TOOLS.includes(t.tool)) errors.push(`pipeline.yaml: target ${t.org}: tool must be one of ${DEPLOY_TOOLS.join(', ')}.`);
     if (orgs[t.org]?.role === 'production' && t.retest) warnings.push(`pipeline.yaml: target ${t.org} is production; retest is ignored there (read-only parity check only).`);
   }
-  if (Number(p.loop?.max) > LOOP_HARD_CAP) warnings.push(`pipeline.yaml: loop.max ${p.loop.max} is above the hard cap; ${LOOP_HARD_CAP} is used.`);
+  if (Number(p.loop?.max) > LOOP_HARD_CAP) warnings.push(`pipeline.yaml: loop.max ${p.loop.max} is above the hard cap; ${LOOP_HARD_CAP} is used. A ticket gets at most ${LOOP_HARD_CAP} repairs, whatever is configured.`);
+  if (p.repair?.max !== undefined && (!Number.isInteger(Number(p.repair.max)) || Number(p.repair.max) < 0 || Number(p.repair.max) > LOOP_HARD_CAP)) errors.push(`pipeline.yaml: repair.max must be 0, 1 or ${LOOP_HARD_CAP}. A project may allow fewer repairs, never more.`);
   if (!['low', 'medium', 'high'].includes(p.autonomy)) errors.push('pipeline.yaml: autonomy must be low, medium or high.');
 
   const s = cfg.safety;

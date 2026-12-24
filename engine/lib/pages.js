@@ -8,6 +8,7 @@
 // The parts live in engine/lib/pages/: html.js (frame and style), svg.js
 // (pictures), stages.js (one body per contract) and story.js (the story).
 import { readTicket, ticketExists } from './ticketstore.js';
+import { stagesFor, stagesForRoute } from './routes.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { layout } from './paths.js';
@@ -62,7 +63,7 @@ function load(root, cfg, key, opts = {}) {
   try { rubric = loadSpec(root, 'review-rubric').items || []; } catch { rubric = []; }
   let graph = null;
   return {
-    root, cfg, key, dir, read, clean, state: rawState ? clean(rawState) : null, stages: loadSpec(root, 'stages').stages,
+    root, cfg, key, dir, read, clean, state: rawState ? clean(rawState) : null, stages: rawState ? stagesFor(root, rawState) : stagesForRoute(root, 'bug'),
     evidence: Array.isArray(evidence) ? evidence : [], rubric, builtAt: nowIso(),
     payload: (id) => { try { return clean(readEvidencePayload(root, key, id)); } catch { return null; } },
     get graph() { graph ||= graphFor(root, cfg, opts.graph); return graph; },

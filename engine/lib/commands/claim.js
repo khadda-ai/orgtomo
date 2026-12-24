@@ -12,7 +12,7 @@ export default function claim({ root, sub, pos, opt, actor, need, list }) {
   const key = need(pos[0], 'ticket key');
   loadTicket(root, key);
   if (sub === 'assert') {
-    if (actor && !['tester', 'lead', 'reviewer', 'human'].includes(actor)) fail('A claim is asserted by the Tester, the Lead, the Reviewer or a human. Whoever built the change does not check it.', 'WRONG_ACTOR');
+    if (actor && !['tester', 'reproducer', 'lead', 'reviewer', 'human'].includes(actor)) fail('A claim is asserted by the Tester, the Reproducer, the Lead, the Reviewer or a human. Whoever built the change does not check it.', 'WRONG_ACTOR');
     const c = assertClaim(root, key, {
       acceptance: text(opt.ac), subject: need(text(opt.subject), '--subject <record id, test name or component>'), field: text(opt.field),
       operator: need(text(opt.op), `--op <${OPERATORS.join('|')}>`), expected: parseExpected(opt.expected), receipt: need(text(opt.evidence), '--evidence <E###>'),

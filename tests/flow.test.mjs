@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeWorkspace, writeOut, cleanup, intakeOf, SELF_REVIEW } from './helpers.mjs';
+import { makeWorkspace, writeOut, cleanup, intakeOf, SELF_REVIEW, fakeState } from './helpers.mjs';
 import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
 import * as B from '../engine/lib/brain.js';
@@ -159,6 +159,8 @@ test('a failing test loops back to plan, at most loop.max times, then stops with
       const b = T.submit(root, cfg, key, 'build', { actor: 'builder' });
       assert.equal(b.passed, true, JSON.stringify(b.failed));
       leadOk(ws, key, 'build');
+      // since 0.4 a failure uses a repair only when the engine can see it: here the test run itself fails
+      fakeState(ws, { failing_tests: ['CaseServiceTest'] });
       const tr = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key, actor: 'tester' });
       writeOut(ws, key, '05-qa', { key, org: 'dev', results: [{ test: 'T1', covers: ['AC1'], outcome: 'fail', proof: [tr.evidence] }], regression: [], repro_rerun: { outcome: 'not_applicable', proof: [] }, bulk: { tested: false, records: 0 }, verdict: 'fail', failures: [{ test: 'T1', why: 'Medium cases still get the reason Auto after the change.', suspected_stage: 'plan', proof: [tr.evidence] }], claims: [{ id: 'C1', text: 'Test T1 failed in dev after the deploy.', proof: [tr.evidence] }] });
       const s = T.submit(root, cfg, key, 'test', { actor: 'tester' });
@@ -179,9 +181,10 @@ test('a failing test loops back to plan, at most loop.max times, then stops with
     assert.match(esc, /a human decision is needed/);
     assert.ok(L.listObservations(root, { ticket: key }).filter((o) => o.signature === 'loop:test' && o.agent === 'planner').length === 3);
     assert.throws(() => T.human.resume(root, cfg, key, { note: '' }), /Give a direction/);
-    T.human.resume(root, cfg, key, { note: 'Use a custom metadata list of priorities instead.' });
-    assert.equal(T.loadTicket(root, key).stage, 'plan');
-    assert.equal(T.loadTicket(root, key).loops, 0);
+    // since 0.4 a resume never resets the count, and no direction buys a build beyond the limit
+    assert.throws(() => T.human.resume(root, cfg, key, { note: 'Use a custom metadata list of priorities instead.' }), (e) => e.code === 'REPAIR_LIMIT');
+    assert.equal(T.loadTicket(root, key).status, 'escalated');
+    assert.equal(T.loadTicket(root, key).loops, 2);
   } finally { cleanup(ws); }
 });
 

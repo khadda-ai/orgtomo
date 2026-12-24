@@ -85,9 +85,44 @@ Claude Code ignores `hooks`, `mcpServers` and `permissionMode` on agents that sh
 | Gates pass | Lead check (if required), approval (if required), next stage |
 | Gates fail | Same agent fixes exactly the listed points; after `attempts.max` failures the ticket stops |
 | A gate needs the human (blocking question, bug not reproduced) | Ticket waits for `/orgtomo:answer`; not counted as a mistake |
-| Output is valid and says "tests failed" or "changes needed" | Loop back to plan; after `loop.max` loops (hard cap 3) the ticket stops with `escalation.md` |
+| Output is valid and says "tests failed" or "changes needed", and the engine can see the failure | One repair is used and the work goes back to the plan. A ticket has at most two repairs (`loop.max`: 0, 1 or 2). The third failure stops the ticket with `escalation.md` |
+| Output says "failed", and it is not a failed expectation (missing test data, no access, the target runs another version, nothing the engine could verify) | The ticket waits with the kind of the block. No repair is used and nothing loops by itself |
 | Lead finds a mismatch | Stage fails; recorded as a mistake of the owning agent |
 | A tool, a login or an org is broken | The ticket is `blocked` with the reason (`orgtomo block`, or the engine after the same command fails twice). Not an attempt, not a mistake; the human resumes it. |
+
+## Routes
+
+What a ticket is decides the stages it goes through. The route is set when the ticket is imported and belongs to the ticket's state. Only a human changes it (`orgtomo human reroute`).
+
+| Route | Stages | What is special |
+|---|---|---|
+| question | open, ask, done | Read, check, explain, finish. The answer separates configuration facts, observed runs, candidates and suggestions, and names what it could not see. Nothing can be backed up, deployed or run for a question |
+| bug | open, understand, repro, plan, build, test, review, handoff, close, done | The failure is shown before anything is planned: the expected behaviour is asserted and the engine's check says FAIL, twice, as the user the ticket is about. The cause is a statement of its own and may be "not confirmed yet" |
+| feature | the same stages | The repro stage records how the org behaves today. No failure is asked for, and none may be made up |
+| config | the same stages | Like a feature. A narrow low-risk change (a label, a help text, a picklist value, a layout) may take the lite path. Access, automation, integration and anything that is removed always take the full path |
+
+A stage in `stages.yaml` may name its routes (`routes: [question]`). A stage without that key belongs to every route except question.
+
+## The repair meter
+
+One count per ticket, from zero to at most two, for everything that can send a ticket back: a failed test in the build org, changes the reviewer asks for, and a failure in a target org after a human deploy.
+
+- Every failure has a key (ticket, stage, build, target, result). The same failure reported twice gets the recorded decision back and is charged once.
+- A failure in a target org uses a repair only after the build org shows the same failure on the same build (`orgtomo handoff confirm-failure`). If only the target shows it, that is a difference between the orgs: the ticket waits, no repair is used and no code is changed (`orgtomo handoff target-only`).
+- After a repair the work is built again in the build org, a new deploy pack is made and a human deploys again. The team never changes a target org.
+- A human who resumes a ticket keeps the count. After the limit there is no further build by the team. Only a new line of work that a human opens after an adopted change of the requirement starts from zero (`orgtomo human new-line`); the old line stays on record.
+- `orgtomo repair status <KEY>` shows the count, every decision and the lines of work.
+
+## Approvals and requirement revisions
+
+When the understanding passes its gates the engine records the requirement as a revision with a digest (criteria, exclusions, allowed effects). An approval is recorded for one stage output with one digest, at one revision, by one person:
+
+- an output that changed after its gates passed is not approved; it goes back to its author
+- a page that shows an older version cannot approve a newer one
+- when the owner adopts a changed requirement, the approvals given for the old text end, the engine's checks of the changed criteria are withdrawn and the work goes back (to the plan when the new wording is known, to the understanding when it is not)
+- `pipeline.yaml` may list who approves (`approvers`). An approval by somebody who is not on the list any more does not stand
+
+"The human" is the user of this machine (the operating-system account). That is local identity, not proof of who typed.
 
 ## Hooks used
 

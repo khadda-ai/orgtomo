@@ -14,7 +14,8 @@ import { newFindings } from './backups.js';
 import { testsFor } from './brain.js';
 import { layout } from './paths.js';
 import { verifyReceipt } from './receipts.js';
-import { listClaims, acceptanceStatus } from './claims.js';
+import { listClaims, acceptanceStatus, freshness } from './claims.js';
+import { routeOf, reproModeFor } from './routes.js';
 
 const pass = (details = []) => ({ ok: true, details });
 const failG = (details, extra = {}) => ({ ok: false, details: [].concat(details), ...extra });
@@ -82,9 +83,11 @@ export const GATES = {
       const v = verifyReceipt(ctx.root, ctx.key, id);
       if (!v.ok) problems.push(`${id} cannot be used as proof: ${v.reason}`);
     }
+    // A report that says "it failed" has to cite the run that failed. Only a report that says "it works" may not rest on a failed run.
+    const reportsFailure = ['fail', 'changes'].includes(ctx.contract.verdict);
     for (const c of ctx.contract.claims || []) {
       const bad = c.proof.map((id) => ev(ctx, id)).filter((e) => e && e.ok === false);
-      if (bad.length) problems.push(`claim ${c.id} cites failed evidence ${bad.map((e) => e.id).join(', ')}`);
+      if (bad.length && !reportsFailure) problems.push(`claim ${c.id} cites failed evidence ${bad.map((e) => e.id).join(', ')}`);
     }
     for (const c of ctx.contract.claims || []) {
       const proofs = c.proof.map((id) => ev(ctx, id)).filter(Boolean);
@@ -142,6 +145,23 @@ export const GATES = {
     return problems.length ? failG(problems) : pass(r.withdrawn?.length ? [`${r.withdrawn.length} statement(s) withdrawn during self-review`] : []);
   },
 
+  answerGrounded(ctx) {
+    const c = ctx.contract;
+    const problems = [];
+    const RUNS = ['soql', 'record-read', 'apex-test', 'ui-journey', 'apex-run', 'flow-version', 'deploy-job'];
+    c.facts.forEach((f, i) => {
+      const proofs = (f.proof || []).map((id) => ev(ctx, id)).filter(Boolean);
+      const n = `fact ${i + 1} (${f.kind})`;
+      if (['configuration', 'observed-run', 'candidate'].includes(f.kind) && !proofs.length) problems.push(`${n} has no proof. Only a suggestion or an unknown may stand without one`);
+      if (f.kind === 'observed-run' && proofs.length && !proofs.some((e) => RUNS.includes(e.kind))) problems.push(`${n} is called an observed run, but none of its proof observed a run (${proofs.map((e) => e.kind).join(', ')}). Reading metadata shows what may run, not what ran`);
+      if (f.kind === 'configuration' && !f.anchor && !f.component) problems.push(`${n}: name the component or the place it rests on`);
+    });
+    const changed = ctx.evidence.filter((e) => ['deploy', 'apex-run', 'backup', 'deploy-job'].includes(e.kind));
+    if (changed.length) problems.push(`a question changes nothing, but the ledger of this ticket holds ${changed.map((e) => `${e.id} (${e.kind})`).join(', ')}`);
+    if (!c.facts.some((f) => f.kind !== 'suggestion' && f.kind !== 'unknown')) problems.push('the answer holds no fact with proof, only suggestions or unknowns. Say plainly that the question could not be answered, and ask what would be needed');
+    return problems.length ? failG(problems) : pass([`${c.facts.length} fact(s); ${c.blind_spots.length} blind spot(s) named`]);
+  },
+
   noBlockingQuestions(ctx) {
     const open = (ctx.contract.open_questions || []).filter((q) => q.blocking && !q.answer);
     if (!open.length) return pass();
@@ -150,8 +170,15 @@ export const GATES = {
 
   reproProof(ctx) {
     const c = ctx.contract;
-    const exec = ['soql', 'apex-run', 'apex-test', 'browser'];
+    const exec = ['soql', 'apex-run', 'apex-test', 'browser', 'record-read', 'ui-journey'];
     const kindsOf = (ids) => ids.map((id) => ev(ctx, id)).filter(Boolean);
+    // The route decides what this stage has to show. The agent does not pick the easier one.
+    const want = reproModeFor(ctx.ticket);
+    if (c.mode !== want) {
+      return failG(want === 'bug'
+        ? `This is a bug ticket: the failure has to be reproduced (mode "bug"). Recording how the org behaves today (mode "${c.mode}") does not replace that.`
+        : `This is a ${routeOf(ctx.ticket)} ticket: record how the org behaves today (mode "feature"). No failure is to be shown here, and none may be made up.`);
+    }
     if (c.mode === 'bug') {
       if (c.reproduced !== true) {
         return failG([`The bug was not reproduced${c.could_not_reproduce_reason ? `: ${c.could_not_reproduce_reason}` : ''}. Work does not continue on an assumption.`], { needs_human: 'not_reproduced' });
@@ -163,11 +190,32 @@ export const GATES = {
       }
       const all = c.steps.flatMap((s) => kindsOf(s.proof));
       if (!all.some((e) => exec.includes(e.kind) && e.org && !isProduction(getOrg(ctx.cfg, e.org)))) problems.push('no step was executed in a non-production org');
-      if (!c.root_cause) problems.push('root_cause is missing: a reproduced bug needs a proven cause before planning');
-      return problems.length ? failG(problems) : pass();
+      // The symptom: the expected behaviour, asserted, and the engine's check says FAIL.
+      const byId = new Map(listClaims(ctx.root, ctx.key).map((x) => [x.id, x]));
+      const who = ctx.ticket.reported_as || (c.actor && !/^admin/i.test(c.actor) ? c.actor : null);
+      const failing = [];
+      if (!(c.checks || []).length) problems.push('no failing check: observe the symptom, assert the EXPECTED behaviour (orgtomo claim assert ...), and name the claim under "checks". The engine must answer FAIL for a bug to count as reproduced');
+      for (const id of c.checks || []) {
+        const cl = byId.get(id);
+        if (!cl) { problems.push(`${id} is not a claim the engine checked`); continue; }
+        if (cl.status !== 'current') { problems.push(`${id} was withdrawn or replaced; observe and assert again`); continue; }
+        if (cl.outcome === 'PASS') problems.push(`${id} says PASS: the expected behaviour holds there, so this does not reproduce the bug`);
+        else if (cl.outcome === 'HOLD') problems.push(`${id} could not be checked: ${cl.reasons[0]}`);
+        else if (cl.scope.org && isProduction(getOrg(ctx.cfg, cl.scope.org))) problems.push(`${id} was observed in production`);
+        else if (who && cl.scope.persona !== who) problems.push(`${id} was observed ${cl.scope.persona ? `as "${cl.scope.persona}"` : 'with the administrator login'}. The ticket is about "${who}": reproduce it as that user (a login of an administrator sees and may do more)`);
+        else failing.push(cl);
+      }
+      // Seen twice: one odd reading is not a bug.
+      const repeats = new Map();
+      for (const cl of failing) { const k = `${cl.subject} ${cl.field || ''}`; repeats.set(k, new Set([...(repeats.get(k) || []), cl.receipt])); }
+      if (failing.length && ![...repeats.values()].some((set) => set.size >= 2)) problems.push('the failure was observed once. Read the same thing again (a fresh read, a new receipt) and assert again, so that it is shown to persist');
+      // The cause is a statement of its own. Reading source can suggest it; only something that ran can confirm it.
+      if (!c.root_cause) problems.push('root_cause is missing: say what causes the failure, or say plainly that it is not confirmed yet (confirmed: false, confirm_by: what would show it)');
+      else if (c.root_cause.confirmed === false) { if (!(c.root_cause.confirm_by || '').trim()) problems.push('root_cause is marked as not confirmed: say in confirm_by what would confirm it'); } else if (!kindsOf(c.root_cause.proof).some((e) => exec.includes(e.kind))) problems.push('root_cause rests on reading source or documentation only. That shows where the cause may be, not that it is the cause. Add proof from something that ran, or mark it confirmed: false');
+      return problems.length ? failG(problems) : pass([`${failing.length} failing check(s) by the engine${who ? `, observed as ${who}` : ''}`, ...(c.root_cause?.confirmed === false ? ['the cause is not confirmed yet: the plan must contain the step that confirms it'] : [])]);
     }
     const es = kindsOf(c.before_state.proof);
-    return es.some((e) => ['soql', 'brain', 'retrieve', 'browser', 'describe', 'apex-run'].includes(e.kind)) ? pass() : failG('before_state needs proof from the org or the Org Brain.');
+    return es.some((e) => ['soql', 'brain', 'retrieve', 'browser', 'describe', 'apex-run', 'record-read', 'ui-journey'].includes(e.kind)) ? pass() : failG('before_state needs proof from the org or the Org Brain.');
   },
 
   dataSafe(ctx) {
@@ -393,11 +441,13 @@ export const GATES = {
     const claims = listClaims(ctx.root, ctx.key);
     const byId = new Map(claims.map((x) => [x.id, x]));
     const status = acceptanceStatus(ctx.root, ctx.key, { org: c.org });
+    const isFresh = freshness(ctx.root, ctx.key);
     for (const r of c.results) {
       for (const id of r.checks || []) {
         const cl = byId.get(id);
         if (!cl) { problems.push(`${r.test}: ${id} is not a claim the engine checked`); continue; }
         if (cl.status !== 'current') problems.push(`${r.test}: ${id} was withdrawn (${cl.revoked_reason || cl.status}). Observe and assert again`);
+        else if (!isFresh(cl)) problems.push(`${r.test}: ${id} was checked on an earlier build or before the last deploy. Observe and assert again on what is in ${c.org} now`);
         if (cl.scope.org && c.org && cl.scope.org !== c.org) problems.push(`${r.test}: ${id} was observed in ${cl.scope.org}, this run is in ${c.org}`);
         if (cl.acceptance && !r.covers.includes(cl.acceptance)) problems.push(`${r.test}: ${id} is about ${cl.acceptance}, which this result does not cover`);
         if (r.outcome === 'pass' && cl.status === 'current' && cl.outcome !== 'PASS') problems.push(`${r.test} is marked pass, but the engine's check ${id} says ${cl.outcome}${cl.reasons.length ? `: ${cl.reasons[0]}` : ` (expected ${JSON.stringify(cl.expected)}, the org holds ${JSON.stringify(cl.actual)})`}`);

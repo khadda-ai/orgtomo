@@ -181,6 +181,7 @@ export function assertClaim(root, key, c, { actor = null } = {}) {
     if (build && r.org === build.org && r.at <= build.at) holds.push(`${c.receipt} is older than the current build (${build.id}). Observe again on the new build`);
     const handed = deployedAt(t, r.org);
     if (handed && r.at <= handed) holds.push(`${c.receipt} is older than the human deploy to "${r.org}". Observe again after the deploy`);
+    if (t.fresh_after?.[r.org] && r.at <= t.fresh_after[r.org]) holds.push(`${c.receipt} is older than the change a human made in "${r.org}". Observe again`);
     if (!toolOk) holds.push(`${c.receipt} records a tool run that did not succeed, so nothing was observed`);
     const obs = observationOf(r, v.payload);
     if (!obs.subjects.includes(c.subject)) holds.push(`${c.receipt} is about ${obs.subjects.slice(0, 3).join(', ') || 'something else'}, not about ${c.subject}`);
@@ -263,15 +264,35 @@ export function invalidate(root, change) {
 }
 
 /**
+ * Does a claim speak about the build that is in the org now? In the build org: it was made against the current build.
+ * In a target org: it was observed after the last human deploy there.
+ * @returns {(claim: object) => boolean}
+ */
+export function freshness(root, key) {
+  const build = currentArtifact(root, key);
+  const t = readTicket(root, key);
+  return (c) => {
+    // A human changed this org since (removed a difference, put data in): what was seen before does not count.
+    const since = t?.fresh_after?.[c.scope.org];
+    if (since && String(c.scope.observed_at || '') <= since) return false;
+    if (build && c.scope.org === build.org) return (c.scope.artifact || null) === build.id;
+    const handed = deployedAt(t, c.scope.org);
+    return !handed || String(c.scope.observed_at || '') > handed;
+  };
+}
+
+/**
  * Where the acceptance criteria of a ticket stand, from current claims only.
  * @returns {{id: string, outcome: 'PASS'|'FAIL'|'HOLD'|'NONE', claims: string[], revoked: string[]}[]}
  */
 export function acceptanceStatus(root, key, { org } = {}) {
   const all = listClaims(root, key).filter((c) => !org || c.scope.org === org);
+  const fresh = freshness(root, key);
   return [...acceptanceIds(root, key)].sort().map((id) => {
     const mine = all.filter((c) => c.acceptance === id);
-    const cur = mine.filter((c) => c.status === 'current');
+    // A check made on an earlier build (the reproduction of the bug, a test of the build before the repair) says nothing about this build.
+    const cur = mine.filter((c) => c.status === 'current' && fresh(c));
     const outcome = !cur.length ? 'NONE' : cur.some((c) => c.outcome === 'FAIL') ? 'FAIL' : cur.some((c) => c.outcome === 'PASS') && cur.every((c) => c.outcome !== 'HOLD' || !c.critical) ? 'PASS' : 'HOLD';
-    return { id, outcome, claims: cur.map((c) => c.id), revoked: mine.filter((c) => c.status === 'revoked').map((c) => c.id) };
+    return { id, outcome, claims: cur.map((c) => c.id), revoked: mine.filter((c) => c.status === 'revoked').map((c) => c.id), earlier: mine.filter((c) => c.status === 'current' && !fresh(c)).map((c) => c.id) };
   });
 }

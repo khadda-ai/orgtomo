@@ -2,7 +2,7 @@
 // the "explain" block filled in. Used by the page tests and the panel tests.
 import fs from 'node:fs';
 import path from 'node:path';
-import { writeOut, intakeOf, SELF_REVIEW, claimTestPassed } from '../helpers.mjs';
+import { writeOut, intakeOf, SELF_REVIEW, claimTestPassed, claimReproFailure } from '../helpers.mjs';
 import * as T from '../../engine/lib/ticket.js';
 import * as O from '../../engine/lib/org.js';
 import * as B from '../../engine/lib/brain.js';
@@ -56,7 +56,7 @@ export function runStoryTicket(ws, key, { until = 'review', title = 'Escalated c
   const run = O.apexRun(root, cfg, { org: 'dev', file: `vault/tickets/${key}/work/repro.apex`, key, actor: 'reproducer' });
   const q2 = O.query(root, cfg, { org: 'dev', soql: "SELECT Id, Escalation_Reason__c FROM Case WHERE Subject = 'Orgtomo repro medium case' LIMIT 1", key, actor: 'reproducer' });
   put('02-repro', {
-    key, mode: 'bug', reproduced: true, org: 'dev',
+    key, mode: 'bug', reproduced: true, org: 'dev', checks: claimReproFailure(ws, key).checks,
     steps: [{ n: 1, action: 'Insert a Medium priority case', expected: 'Reason stays empty', actual: 'Reason is Auto', proof: [run.evidence, q2.evidence] }],
     data_used: [{ object: 'Case', created_by_ticket: true }],
     before_state: { text: 'Medium priority case is stamped with reason Auto on insert.', proof: [q2.evidence] },

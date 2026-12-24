@@ -311,8 +311,10 @@ test('claim-proof gate: a passing verdict needs the engine\'s own check for ever
     T.persist(root, { ...T.loadTicket(root, 'GTE-1'), stages: { ...T.loadTicket(root, 'GTE-1').stages, test: { status: 'pending', attempts: 0 } } });
     r = T.submit(root, cfg, 'GTE-1', 'test', { actor: 'tester' });
     assert.equal(r.passed, false);
-    assert.match(why(r), /T1 is marked pass, but the engine's check CL-1 says FAIL \(expected null, the org holds "Auto"\)/);
-    assert.match(why(r), /AC1: the engine's check failed \(CL-1\), so the verdict cannot be pass/);
+    assert.match(why(r), new RegExp(`T1 is marked pass, but the engine's check ${bad.id} says FAIL \\(expected null, the org holds "Auto"\\)`));
+    assert.match(why(r), new RegExp(`AC1: the engine's check failed \\(${bad.id}\\), so the verdict cannot be pass`));
+    // the two failing checks of the reproduction were made before the build; they do not count against it
+    assert.equal(acceptanceStatus(root, 'GTE-1').find((a) => a.id === 'AC1').earlier.length, 2);
   } finally { cleanup(ws); }
 });
 
@@ -380,12 +382,17 @@ test('withdrawal: an adopted change of the requirement withdraws the checks of t
   try {
     runStoryTicket(ws, 'REQ-1', { until: 'test' });
     assert.equal(T.loadTicket(root, 'REQ-1').stage, 'review');
-    const before = listClaims(root, 'REQ-1', { current: true });
+    // the reproduction left two failing checks (made before the build); the test stage left one passing check
+    const before = listClaims(root, 'REQ-1', { current: true }).filter((c) => c.outcome === 'PASS');
     assert.equal(before.length, 1);
+    assert.equal(listClaims(root, 'REQ-1', { current: true }).length, 3);
     assert.deepEqual(dependenciesOf(root, 'REQ-1', { kind: 'claim', id: before[0].id }).map((d) => d.kind).sort(), ['artifact', 'intent', 'receipt']);
     assert.throws(() => T.requirementChanged(root, cfg, 'REQ-1', { acceptance: ['AC1'], reason: ' ' }), /Say what changed/);
-    const r = T.requirementChanged(root, cfg, 'REQ-1', { acceptance: ['AC1'], reason: 'High and Urgent cases both get the reason now.', by: 'product owner' });
-    assert.deepEqual(r.checks_withdrawn, [before[0].id]);
+    const r = T.requirementChanged(root, cfg, 'REQ-1', { changes: { set: [{ id: 'AC1', text: 'High and Urgent priority cases get reason Auto.' }] }, reason: 'High and Urgent cases both get the reason now.', by: 'product owner' });
+    assert.equal(r.intent.rev, 2, 'the new text is a new revision of the requirement');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(ws.L.ticketDir('REQ-1'), '01-understanding.json'), 'utf8')).acceptance_criteria[0].text, 'High and Urgent priority cases get reason Auto.');
+    assert.ok(r.checks_withdrawn.includes(before[0].id));
+    assert.equal(r.checks_withdrawn.length, 3, 'every check of the changed criterion, the reproduction included');
     assert.equal(r.stage, 'plan');
     assert.deepEqual(r.stages_reset, ['plan', 'build', 'test'], 'every stage that had started from the plan on');
     const t = T.loadTicket(root, 'REQ-1');
@@ -397,6 +404,10 @@ test('withdrawal: an adopted change of the requirement withdraws the checks of t
     assert.equal(acceptanceStatus(root, 'REQ-1').find((a) => a.id === 'AC1').outcome, 'NONE');
     assert.match(fs.readFileSync(path.join(ws.L.ticketDir('REQ-1'), 'updates.md'), 'utf8'), /the requirement changed \(revision 2\)[\s\S]*Earlier approvals were given for the old text and do not carry over/);
     assert.equal(T.next(root, cfg, 'REQ-1').do.at(-1).who, 'planner');
+    // a change without its new wording goes back to the Analyst, who works it in
+    const r2 = T.requirementChanged(root, cfg, 'REQ-1', { acceptance: ['AC1'], reason: 'The owner wants closed cases left out; wording to follow.' });
+    assert.equal(r2.stage, 'understand');
+    assert.equal(T.loadTicket(root, 'REQ-1').requirement_rev, 3);
   } finally { cleanup(ws); }
 });
 

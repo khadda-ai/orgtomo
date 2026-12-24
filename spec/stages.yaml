@@ -10,7 +10,9 @@
 # before     support agents that run before the owner (skipped when disabled)
 # lead_verify  the Lead must re-check at least one claim after the gates pass
 # on_verdict when the contract itself reports failure (honest "tests failed"),
-#            jump back and count one loop
+#            jump back and use one repair (at most two per ticket, see docs/ARCHITECTURE.md)
+# routes     the routes this stage belongs to: question, bug, feature, config.
+#            Without this key a stage belongs to every route except question.
 version: 1
 stages:
   - id: open
@@ -20,6 +22,15 @@ stages:
     gates: [contract]
     lead_verify: false
 
+  # A question is answered and closed. It never reaches a plan, a build or a deploy.
+  - id: ask
+    owner: analyst
+    routes: [question]
+    output: 01-answer
+    contract: answer
+    gates: [contract, evidence, answer-grounded]
+    lead_verify: false
+
   - id: understand
     owner: analyst
     output: 01-understanding
@@ -27,6 +38,8 @@ stages:
     gates: [contract, evidence, intake-check, no-blocking-questions]
     lead_verify: true
 
+  # For a bug: reproduce the failure with an executable assertion. For a feature or a configuration change:
+  # record how the org behaves today (the baseline). The engine decides which by the route, not the agent.
   - id: repro
     owner: reproducer
     output: 02-repro

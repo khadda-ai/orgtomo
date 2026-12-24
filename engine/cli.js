@@ -176,7 +176,7 @@ async function run() {
     case 'next': return print(T.next(root, cfg, need(sub, 'ticket key')));
     case 'submit': return print(T.submit(root, cfg, need(sub, 'ticket key'), need(pos[0], 'stage'), { actor }));
     case 'verify': return print(T.leadVerify(root, cfg, need(sub, 'ticket key'), need(pos[0], 'stage'), { claim: opt.claim, evidence: need(opt.evidence, '--evidence'), result: opt.result, note: opt.note === true ? '' : opt.note, actor }));
-    case 'block': return print(T.block(root, cfg, need(sub, 'ticket key'), { reason: [need(opt.reason, '--reason "<what failed and what would fix it>"'), ...pos].join(' '), actor, source: actor ? 'agent' : 'human' }));
+    case 'block': return print(T.block(root, cfg, need(sub, 'ticket key'), { reason: [need(opt.reason, '--reason "<what failed and what would fix it>"'), ...pos].join(' '), actor, source: actor ? 'agent' : 'human', kind: opt.kind && opt.kind !== true ? opt.kind : null }));
     case 'ticket': {
       const key = need(pos[0], 'ticket key');
       if (sub === 'open') return print({ ...T.summary(T.openTicket(root, cfg, { key, lite: Boolean(opt.lite) })), next: `orgtomo next ${key}` });
@@ -352,6 +352,8 @@ async function run() {
     case 'handoff': {
       const key = need(pos[0], 'ticket key');
       if (sub === 'pack') return print(buildPack(root, cfg, key));
+      if (sub === 'confirm-failure') return print(T.confirmTargetFailure(root, cfg, key, { actor }));
+      if (sub === 'target-only') return print(T.targetOnlyFailure(root, cfg, key, { reason: [opt.reason === true ? '' : opt.reason || '', ...pos.slice(1)].join(' ').trim(), actor }));
       if (sub === 'parity') {
         const t = T.loadTicket(root, key);
         const target = t.handoff?.targets[t.handoff.index] || fail(`Ticket ${key} is not in handoff.`);
