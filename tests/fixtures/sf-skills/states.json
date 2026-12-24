@@ -1,0 +1,12 @@
+{
+  "about": "Six install states for the tests of the skills inventory: installed, absent and incompatible, once for the pinned pair of Salesforce plugins and once for the candidate pair. A state says what to build; install.mjs builds it as a folder tree shaped like a Claude Code plugin install.",
+  "source": "Names, versions, paths, the licence and file identities come from spec/sf-skills/reviewed.json, which was read from forcedotcom/sf-skills at the two commits named there. The skill files a test builds hold stand-in text, not the upstream text.",
+  "states": {
+    "pinned-installed": { "pair": "pinned", "what": "both plugins of the pinned pair, installed for this workspace from the pinned marketplace" },
+    "pinned-absent": { "pair": "pinned", "elsewhere": true, "what": "the pinned pair is installed for another folder only, so nothing is in force here" },
+    "pinned-incompatible": { "pair": "pinned", "change": { "salesforce-development": { "drop_skills": ["platform-data-manage"] } }, "what": "the pinned version, but a skill the role mapping uses is not in the plugin folder" },
+    "candidate-installed": { "pair": "candidate", "what": "both plugins of the candidate pair, installed for this workspace" },
+    "candidate-absent": { "pair": "candidate", "elsewhere": true, "what": "the candidate pair is installed for another folder only" },
+    "candidate-incompatible": { "pair": "candidate", "change": { "salesforce-code-quality": { "pair": "pinned" } }, "what": "one plugin from the candidate pair and one from the pinned pair" }
+  }
+}

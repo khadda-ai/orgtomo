@@ -211,6 +211,8 @@ test('human deploy: only a human records it, only for the pack that was made, an
       assert.throws(() => T.human.deployed(root, cfg, key, { org: 'uat', source }), code('HUMAN_ONLY'), source);
     }
     for (const source of ['terminal', 'ui', 'claude-code:UserPromptSubmit', 'claude-code:UserPromptExpansion']) assert.equal(trustedHumanSource(source), true, source);
+    // an agent that types the human commands itself is stopped by the guard, whatever its role
+    for (const agent of ['lead', 'tester', 'builder']) for (const cmd of [`orgtomo human deployed ${key} uat`, `orgtomo human confirm-delivery ${key} uat it works`, 'orgtomo journey login uat']) assert.equal(guard(ws, cmd, agent), 'deny', `${agent}: ${cmd}`);
     // the command line refuses it for anything that is not a person at a terminal (here: a process without one)
     const viaCli = spawnSync(process.execPath, [CLI, 'human', 'deployed', key, 'uat'], { cwd: root, encoding: 'utf8', env: { ...process.env } });
     assert.notEqual(viaCli.status, 0);

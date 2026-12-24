@@ -4,6 +4,7 @@ import path from 'node:path';
 import { matchGlob, exists, readJson, getPath } from '../util.js';
 import { orgNames, org, isProduction, buildOrg } from '../config.js';
 import { scanText, describeFindings } from './data.js';
+import { inventory, isHeadlessTool, isPluginTool } from '../skills.js';
 
 const deny = (reason) => ({ decision: 'deny', reason });
 const ALLOW = { decision: 'allow' };
@@ -97,6 +98,10 @@ export function checkMcp(tool, input, ctx) {
     const r = checkBrowserUrl(/^[a-z][a-z0-9+.-]*:/i.test(input.url) ? input.url : `https://${input.url}`, cfg);
     if (r.decision === 'deny') return r;
   }
+  // The plugin's Headless 360 server works on an org Orgtomo cannot name or check. Its write tool stays closed even with guards off.
+  if (isHeadlessTool(tool) && (!ctx.guardsOff || short === 'dispatch')) {
+    return deny('The Headless 360 route of the Salesforce plugin is not supported by Orgtomo. It would send the request to a remote service and could change an org without the engine\'s org check or a receipt. For a Flow, use the hosted Flow generator on the build org or edit the Flow in source. See: orgtomo skills route flow.remote');
+  }
   if (ctx.guardsOff) return ALLOW;
   if (neverTools(cfg).some((g) => matchGlob(g, tool))) return deny(`"${short}" is on the never list: it is not granted to any agent.`);
   if (tool.startsWith('mcp__claude-in-chrome__')) {
@@ -108,6 +113,11 @@ export function checkMcp(tool, input, ctx) {
   if (!granted.some((g) => matchGlob(g, tool))) {
     return deny(`"${tool}" is not granted to "${agent}". Tools come from capabilities.yaml; a tool that no capability lists is denied. Trackers are read-only: comments are drafted, never posted.`);
   }
+  // A tool of a Salesforce plugin runs only when the installed plugins are the reviewed, pinned pair.
+  if (isPluginTool(tool)) {
+    const why = pluginProblem(root, cfg);
+    if (why) return deny(why);
+  }
   if (/execute_metadata_action$/.test(short)) {
     const want = buildOrg(cfg).alias;
     const have = sfDefaultOrg(root, cfg);
@@ -118,6 +128,20 @@ export function checkMcp(tool, input, ctx) {
     if (findings.length) return deny(`Data guard: ${describeFindings(findings)}`);
   }
   return ALLOW;
+}
+
+/**
+ * A reason when the installed Salesforce plugins are not the qualified pair, else null.
+ * "Absent" is not a reason here: a plugin that is not installed has no tool to call.
+ */
+function pluginProblem(root, cfg) {
+  let inv;
+  try { inv = inventory(root, cfg, { verifyText: false }); } catch (e) { return `The installed Salesforce plugins could not be checked (${e.message}). Their tools stay closed until they can.`; }
+  const bad = Object.values(inv.plugins).find((p) => p.state === 'incompatible');
+  if (bad) return `The installed ${bad.plugin} is not the reviewed plugin: ${bad.reasons[0]} Its tools stay closed. See: orgtomo skills inventory`;
+  if (inv.pair === 'candidate') return 'The installed Salesforce plugins are the candidate pair, which is not qualified yet. Their tools stay closed until it is, or until the pinned pair is installed again. See: orgtomo skills candidate';
+  if (inv.problems.length && Object.values(inv.plugins).some((p) => p.state === 'installed')) return `${inv.problems[0]} The plugins' tools stay closed. See: orgtomo skills inventory`;
+  return null;
 }
 
 /** WebFetch is limited to official documentation hosts. */

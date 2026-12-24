@@ -23,6 +23,7 @@ import { loadConfig } from '../config.js';
 import { handle } from '../hook.js';
 import { appendLine, nowIso } from '../util.js';
 import { HOSTS, MCP_NAME } from './index.js';
+import { useHookCode } from './contract.js';
 
 const str = (v) => (typeof v === 'string' ? v : undefined);
 /** An object from an object or from a JSON string (some hosts send tool arguments as text). */
@@ -268,3 +269,6 @@ export async function main(host) {
   if (r.stderr) process.stderr.write(`${r.stderr}\n`);
   process.exitCode = r.code;
 }
+
+// The fixture of a host replays sample payloads through this code (hosts/contract.js).
+useHookCode({ run, handle });

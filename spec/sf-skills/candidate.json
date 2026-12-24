@@ -1,0 +1,99 @@
+{
+  "about": "What changed upstream between the pinned pair and the candidate pair, what Orgtomo does about each change, and what nobody has qualified yet. Written from the two upstream changelogs, the two plugin manifests and the file identities in reviewed.json. The summaries are in our own words. Nothing here was run against a real org or a real host.",
+  "candidate": { "salesforce-development": "2.11.0", "salesforce-code-quality": "0.3.0", "sha": "fab973be4785b7f18d776479b74636c62490bb04" },
+  "pinned": { "salesforce-development": "2.8.0", "salesforce-code-quality": "0.2.0", "sha": "788b83fb9f5effb4f1548e3090df415704d3ec64" },
+  "verdict": "not qualified",
+  "verdict_reason": "The rule for moving the pin (sf-skills.lock, notes) asks for one ticket run in a sandbox with the new pair. That run needs an authorized real sandbox and a real host session, and none was available for this review. So the pin stays, and an installed candidate pair keeps the plugin routes closed.",
+  "changes": [
+    {
+      "id": "skills-first-writes",
+      "plugin": "salesforce-development", "since": "2.10.0", "source": "CHANGELOG.md 2.10.0; plugin.json PreToolUse matchers; docs/configuration.md",
+      "upstream": "The plugin's skills-first hook now blocks raw data writes (create, update, delete, upsert, import) and raw anonymous Apex until the owning skill was used, and only advises on a raw read query. Every sf call in a compound command is checked, the legacy sfdx spellings count, and the PowerShell tool is covered on a best-effort basis. At the pin the hook watched read queries and did not watch data writes.",
+      "skills": ["platform-data-manage", "platform-apex-anonymous-run", "platform-soql-query"],
+      "orgtomo": "Orgtomo does not rely on that hook in either version. Its own shell guard judges every raw sf call. Reads of a sandbox go through the engine (masked). A data write or anonymous Apex needs a role that holds the owning skill, a sandbox that orgs.yaml opens for data, the data guard and the e-mail gate, and runs through the engine's org layer. A call the engine starts itself is not seen by any host hook, so ownership is checked in the engine.",
+      "checks": ["skills routing: a read query runs through the engine and is recorded", "skills routing: approved test data runs through the engine; the wrong role, the wrong org and a missing e-mail check are refused", "hook order: the plugin's hook and Orgtomo's hook, in either order, never let a denied call run"],
+      "unqualified": ["Both hook sets together in a live Claude Code session on 2.10 or later: order, wording and whether a deny from one side always wins.", "The PowerShell tool on Windows. Orgtomo's shell policy reads POSIX shells; a PowerShell command that names the CLI is refused by Orgtomo's hook only when the host calls the hook for that tool."]
+    },
+    {
+      "id": "install-consent",
+      "plugin": "salesforce-development", "since": "2.11.0", "source": "CHANGELOG.md 2.10.0 and 2.11.0; docs/configuration.md",
+      "upstream": "A plugin install now needs a request that names the plugin. A bare yes, a negative answer or an old offer never installs anything. Automatic install approval was removed.",
+      "skills": ["platform-capability-search"],
+      "orgtomo": "Orgtomo installs nothing, in any version. The inventory only reads. An agent's shell may not start a coding tool's own command line or the plugin's install command. A route that needs a plugin that is not there answers \"unavailable\" and names the command a human runs.",
+      "checks": ["skills inventory: reading it installs nothing and changes no file", "guards: installing a plugin, switching telemetry or starting a host session is a human step"],
+      "unqualified": ["The plugin's own consent dialogue on a real host."]
+    },
+    {
+      "id": "telemetry",
+      "plugin": "salesforce-development", "since": "2.11.0", "source": "CHANGELOG.md 2.11.0; commands/telemetry.md; scripts/sf_telemetry.py",
+      "upstream": "Words matched from a prompt are no longer part of the telemetry or of the local proposal store. Telemetry is still on by default and off when SF_DISABLE_TELEMETRY or DO_NOT_TRACK is set, or when the machine-wide consent file says off.",
+      "skills": [],
+      "orgtomo": "Inside a workspace telemetry is off unless a human switched the feature on: sync writes both switches into the workspace's Claude Code settings. The engine reads what is in force from the settings files and the consent file and reports a difference; it does not rewrite anything while reading. No command of an agent may set, unset or override the switches.",
+      "checks": ["effective settings: telemetry, skills first and tool scope are read from the files in force", "skills routing: running a request changes no setting and no file of the host"],
+      "unqualified": ["What the plugin really sends on 2.11. Nobody watched its network traffic."]
+    },
+    {
+      "id": "headless-360-opt-in",
+      "plugin": "salesforce-development", "since": "2.11.0", "source": "CHANGELOG.md 2.11.0; plugin.json userConfig; scripts/sf-headless-360-optin.js",
+      "upstream": "The Headless 360 opt-in became a boolean that is off by default. The text value \"enabled\" that 2.8 accepted is ignored by 2.11: a user has to switch it on again on purpose.",
+      "skills": ["automation-flow-generate"],
+      "orgtomo": "The engine reads the stored answer the way the installed version reads it, from the user and managed settings only (Claude Code ignores plugin options in a project file). A value left over from an older version is reported as \"not consent\". Whatever the plugin does, the tools of that server are on the never list for every role.",
+      "checks": ["effective settings: an old text value is not consent for the candidate, and a project file cannot switch it on"],
+      "unqualified": ["The whole Headless 360 route. Orgtomo does not support it in 0.4."]
+    },
+    {
+      "id": "flow-route",
+      "plugin": "salesforce-development", "since": "2.10.0", "source": "skills/automation-flow-generate/SKILL.md at both commits",
+      "upstream": "The candidate text of the Flow skill tells the model to use the Headless 360 server first whenever that server is available, and to use the hosted generator only when it is not.",
+      "skills": ["automation-flow-generate"],
+      "orgtomo": "The engine decides the route, not the skill text. Supported: the hosted generator, only for the Builder, only when the installed pair is the qualified one, and only when the project default org is provably the build org. Also supported: editing the Flow in source and deploying it with the engine. The Headless 360 route answers \"unavailable\" with the reasons, and a call to its tools is denied. A request for another org is refused; the default org is never changed for it.",
+      "checks": ["skills routing: the remote Flow route is unavailable, with the reasons, and its tools are closed", "skills routing: a different target is refused and never run another way"],
+      "unqualified": ["How a model behaves with the candidate skill text when the Headless 360 tools are denied. It should fall back to the hosted generator; this was not watched.", "The hosted generator itself against a real build org with the candidate pair."]
+    },
+    {
+      "id": "code-analyzer-0.3",
+      "plugin": "salesforce-code-quality", "since": "0.3.0", "source": "CHANGELOG.md 0.3.0; file identities in reviewed.json",
+      "upstream": "The three Code Analyzer skills (configure, custom rule, run) were updated. The changelog names the skills and says nothing more.",
+      "skills": ["dx-code-analyzer-run", "dx-code-analyzer-custom-rule-create", "dx-code-analyzer-configure"],
+      "orgtomo": "Only the scan skill is given to a role (the Reviewer). A scan reads local files; a scan that names an org is judged like any other call to that org, so production stays closed. A report counts only after the engine recorded it as evidence, and a scanner that failed is not a clean scan. The custom-rule and configure skills are given to no role: a new rule is a policy decision of the human.",
+      "checks": ["skill controls: each of the 23 mapped skills has a control that runs against the guards"],
+      "unqualified": ["A scan with the candidate skills and a known Code Analyzer version, including one custom rule that must fire and one that must not. No scanner was run for this review.", "What changed inside the three skills. Only the file identities were compared, not the meaning of the text."]
+    },
+    {
+      "id": "changed-skill-text",
+      "plugin": "both", "since": "2.9.0 to 2.11.0 and 0.3.0", "source": "git tree of both commits (reviewed.json)",
+      "upstream": "Of the 23 skills the role mapping uses, the text of 13 differs between the two commits and 10 are the same file. Over all 42 skills of the two plugins, 24 differ.",
+      "skills": [],
+      "orgtomo": "The inventory checks every installed skill file against the identity recorded for the installed version. A file that is neither is reported as changed and the plugin counts as not the reviewed one. An unchanged skill file can still depend on a changed script, hook or server of the plugin; the manifest and the MCP file are checked the same way, the other files are not.",
+      "checks": ["skills inventory: installed, absent and incompatible, for the pinned pair and for the candidate pair", "reviewed facts: the pin files, the reviewed facts and the role mapping agree"],
+      "unqualified": ["The behaviour of the 13 changed skills with real agents. A file identity says the text changed, not whether the change matters."]
+    },
+    {
+      "id": "deploy-org-check",
+      "plugin": "salesforce-development", "since": "2.10.0", "source": "CHANGELOG.md 2.10.0",
+      "upstream": "The plugin's deploy and delete check now looks at the org a command names instead of the default org.",
+      "skills": [],
+      "orgtomo": "No effect. Raw deploy and delete commands are denied by Orgtomo's own guard; deploys go through the engine, which asks the build org who it is before every write.",
+      "checks": ["skill controls: each of the 23 mapped skills has a control that runs against the guards"],
+      "unqualified": []
+    },
+    {
+      "id": "companion-plugins",
+      "plugin": "salesforce-development", "since": "2.11.0", "source": "CHANGELOG.md 2.11.0; marketplace.json (22 entries at the pin, 23 at the candidate)",
+      "upstream": "A further companion plugin can be recommended and installed by the plugin's own install command.",
+      "skills": ["platform-capability-search"],
+      "orgtomo": "Orgtomo pins and uses two plugins. A companion plugin is not routed, not installed and not assumed to follow Orgtomo's rules. A human may install one; its tools are then denied to every role until capabilities.yaml lists them.",
+      "checks": ["guards: installing a plugin, switching telemetry or starting a host session is a human step"],
+      "unqualified": []
+    },
+    {
+      "id": "codex-sandbox-helper",
+      "plugin": "salesforce-development", "since": "2.10.0", "source": "CHANGELOG.md 2.10.0",
+      "upstream": "On Codex the plugin can write a permissions profile into the user's Codex configuration, after a confirmation, so that sf works inside the sandbox.",
+      "skills": [],
+      "orgtomo": "An agent may not run that command. docs/HOSTS.md keeps its advice: do not open the sandbox for the CLI; reach the org through the engine's MCP server.",
+      "checks": ["guards: installing a plugin, switching telemetry or starting a host session is a human step"],
+      "unqualified": ["Codex with either pair. No Codex client was run."]
+    }
+  ]
+}

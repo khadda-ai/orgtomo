@@ -11,6 +11,8 @@ import effects from './effects.js';
 import repair from './repair.js';
 import qa from './qa.js';
 import journey from './journey.js';
+import skills from './skills.js';
+import { hostsConformance, hostsFixture } from './hosts-conformance.js';
 
 export const COMMANDS = {
   migrate,
@@ -22,4 +24,7 @@ export const COMMANDS = {
   repair,
   qa,
   journey,
+  skills,
+  'hosts conformance': hostsConformance,
+  'hosts fixture': hostsFixture,
 };
