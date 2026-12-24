@@ -800,6 +800,10 @@ function checkSf(seg, ctx) {
     for (const f of files) {
       const p = path.resolve(root, f);
       if (!exists(p)) return deny(`File not found: ${f}`);
+      // what cannot be read as one file cannot be checked, so it does not run (a folder, a device, something too large to be a script)
+      let st = null;
+      try { st = fs.statSync(p); } catch { /* treated as not readable below */ }
+      if (!st || !st.isFile() || st.size > 5_000_000) return deny(`${f} is not a file that can be checked before it runs (a folder, or larger than 5 MB). Name the script or data file itself.`);
       text += '\n' + readText(p);
     }
     const findings = scanText(text, cfg.safety);

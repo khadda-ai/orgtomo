@@ -58,6 +58,13 @@ The test suite (`tests/guards.test.mjs`) holds the cases this was built against.
 Read these before trusting the system with anything important.
 
 - **Guards inspect requests; they are not a sandbox.** They run as Claude Code hooks under your own user account. A command that hides its intent well enough (for example a program that builds a path or a CLI call at run time) can get past string inspection. The guards are written to fail closed on what they cannot parse, and the test suite covers many evasions, but "many" is not "all". This is why the first recommendation above matters.
+- **What the shell guard cannot read (0.4).** The guard reads the text of a command. It was attacked twice by a second agent that had not seen its code, and every way around that was found and fixed is now a test case. Three kinds of thing stay outside what reading text can do, and only a sandbox of the operating system could close them (none was run):
+  - a path or an org name that an inline program puts together from pieces at run time;
+  - a list of files that one command prints and another command uses (`find ... | xargs`, `while read f`);
+  - a module or a program that is not a text file.
+  With `ORGTOMO_GUARDS=off`, a program that is not a shell command is refused only when its text starts the Salesforce CLI and names the production org, or names engine state.
+- **The guard also refuses some harmless commands, on purpose.** A command with `$(...)` or backticks that also calls `sf` or `orgtomo`; `node -e` with the word "salesforce" in its text; a write to a file named by a variable the guard cannot resolve (`> "$OUT"`); `git stash`, `git reset --hard` and `git clean` on the whole workspace; any `ORGTOMO_*` variable set in front of a command. Write the command plainly, or do the step yourself.
+- **A role is stamped by the hook.** Engine commands check who is acting from the stamp the hook adds. A call that reaches the engine without a stamp is treated as a person at a terminal by some checks. The guard closes the known ways to drop the stamp; the engine itself does not yet refuse an unstamped call from an agent.
 - **Hooks must be active.** If the plugin is not enabled in the folder, nothing is guarded. `/orgtomo:ping` and `orgtomo doctor` tell you. The session banner appears only when hooks run.
 - **`ORGTOMO_GUARDS=off`** (set by you before starting Claude Code) switches off everything except the production rules, the browser fence and protected state. It exists for maintenance. The banner says when it is on.
 - **Approvals are protected by process separation, not cryptography.** An agent cannot run the human verbs or write the state files through any guarded path. Someone with shell access as your user can; so can you.

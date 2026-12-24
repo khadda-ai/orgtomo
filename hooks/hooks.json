@@ -12,7 +12,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Agent|Task|mcp__.*",
+        "matcher": "Bash|PowerShell|Skill|Write|Edit|MultiEdit|NotebookEdit|WebFetch|Agent|Task|mcp__.*",
         "hooks": [ { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/engine/hook.js\"", "timeout": 30 } ]
       }
     ],

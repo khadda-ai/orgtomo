@@ -48,7 +48,8 @@ export function loadSpec(root, name) {
 
 export const orgNames = (cfg) => Object.keys(cfg.orgs.orgs || {});
 export const org = (cfg, name) => {
-  const o = cfg.orgs.orgs?.[name];
+  // own entries only: "constructor" and the like are not orgs
+  const o = Object.hasOwn(cfg.orgs.orgs || {}, String(name)) ? cfg.orgs.orgs[name] : null;
   return o ? { name, ...o } : fail(`Unknown org "${name}". Known orgs: ${orgNames(cfg).join(', ') || '(none)'}.`, 'UNKNOWN_ORG');
 };
 /** The org an alias or an org name means. An alias that two orgs share means nothing: the caller gets an error, not the first match. */

@@ -500,6 +500,19 @@ test('guards: an agent cannot steer the engine through its own variables, and a 
     // no exception, not even for the variable that only prints a stack trace: a person sets that in a terminal of their own
     assert.equal(sh('ORGTOMO_DEBUG=1 orgtomo status').decision, 'deny');
     assert.equal(sh('orgtomo status').decision, 'allow');
+    // a folder where a script or a data file is expected is refused in words, not with an internal error
+    for (const cmd of ['sf apex run --target-org t-dev --file source', 'sf data import tree --target-org t-dev --plan source']) {
+      const r = sh(cmd, 'builder');
+      assert.equal(r.decision, 'deny', cmd);
+      assert.match(r.reason, /is not a file that can be checked before it runs/);
+    }
+    // an org is an entry of the configuration, not anything an object happens to have
+    const { org: orgOf } = await import('../engine/lib/config.js');
+    for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) assert.throws(() => orgOf(ws.cfg, name), (e) => e.code === 'UNKNOWN_ORG', name);
+    assert.equal(orgOf(ws.cfg, 'dev').alias, 't-dev');
+    // the plugin's hook also sees the two tools the shell policy cannot read as a shell command
+    const hooks = JSON.parse(fs.readFileSync(path.join(HERE, '..', 'hooks', 'hooks.json'), 'utf8')).hooks.PreToolUse[0].matcher.split('|');
+    for (const tool of ['Bash', 'PowerShell', 'Skill', 'Write', 'Edit', 'mcp__.*']) assert.ok(hooks.includes(tool), tool);
     // the contract check looks at the fields a contract really has
     const schema = { $id: 'sample', type: 'object', required: ['key', 'constructor'], additionalProperties: false, properties: { key: { type: 'string' }, constructor: { type: 'string' } } };
     const strict = { $id: 'sample2', type: 'object', required: ['key'], additionalProperties: false, properties: { key: { type: 'string' } } };
