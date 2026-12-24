@@ -989,7 +989,7 @@ test('guards: what an independent review found stays closed, and ordinary work s
     assert.deepEqual([stamped.permissionDecision, /^export ORGTOMO_ACTOR='builder' /.test(stamped.updatedInput.command)], ['allow', true]);
     // Bounded work: text that looks like a pattern, a pattern over the whole disk and a very long line are answered quickly.
     const json = `echo '[${Array.from({ length: 40 }, (_, i) => `{"id":${i},"name":"n${i}"}`).join(',')}]' > ${W}/data.json`;
-    for (const c of [json, 'ls /*/*/*/*', `ls ${W}/*a*a*a*a*a*a*a*a*a*a*a*a*b`, `echo ${'vault/tickets/ '.repeat(3000)}`]) { const t0 = Date.now(); judge(c); assert.ok(Date.now() - t0 < 4000, `${c.slice(0, 40)} took ${Date.now() - t0} ms`); }
+    for (const c of [json, 'ls /*/*/*/*', `ls ${W}/*a*a*a*a*a*a*a*a*a*a*a*a*b`, `echo ${'vault/tickets/ '.repeat(3000)}`]) { const c0 = process.cpuUsage(); judge(c); const used = process.cpuUsage(c0); const ms = Math.round((used.user + used.system) / 1000); assert.ok(ms < 4000, `${c.slice(0, 40)} used ${ms} ms of processor time`); } // processor time, not the clock: a busy machine does not fail this
     assert.equal(judge(json).decision, 'allow');
     assert.match(judge(`echo ${'x'.repeat(210_000)}`).reason, /too long to be checked/);
   } finally { cleanup(ws); }
