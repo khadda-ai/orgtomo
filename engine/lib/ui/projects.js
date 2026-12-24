@@ -16,16 +16,16 @@ import { loadConfig, validateConfig } from '../config.js';
 import { LANGS, FALLBACK } from '../i18n/index.js';
 import * as T from '../ticket.js';
 import { isDemo, demoProblems } from '../demo.js';
-import { fail, OrgtomoError } from '../util.js';
+import { fail, exists, OrgtomoError } from '../util.js';
 
 const PROJECT_ID = /^prj_[0-9a-f]+$/;
 
 /** The language a project shows its panel in (features.yaml: language.default). */
 export const langOf = (cfg) => (LANGS.includes(cfg?.features?.language?.default) ? cfg.features.language.default : FALLBACK);
 
-/** The registered projects whose folder is there, plus the one the panel was started in. */
+/** The registered projects, plus the one the panel was started in. A project whose folder cannot be read stays in the list and says so. */
 function known(homeRoot) {
-  const all = listProjects().filter((p) => p.present);
+  const all = listProjects();
   if (homeRoot && hasStore(homeRoot)) {
     const me = projectOf(homeRoot);
     if (!all.some((p) => p.projectId === me.projectId)) all.push({ projectId: me.projectId, root: me.root, label: '', present: true });
@@ -42,7 +42,9 @@ function known(homeRoot) {
 export function projectRoot(homeRoot, projectId) {
   if (!PROJECT_ID.test(String(projectId || ''))) fail('Name the project by its id (prj_...).', 'NO_PROJECT');
   const hit = known(homeRoot).find((p) => p.projectId === projectId);
-  return hit ? hit.root : fail('This machine has no project with that id. Nothing was read.', 'NO_PROJECT');
+  if (!hit) fail('This machine has no project with that id. Nothing was read.', 'NO_PROJECT');
+  if (!hit.present) fail('The folder of this project cannot be read on this machine. Nothing was read.', 'PROJECT_UNREADABLE');
+  return hit.root;
 }
 
 /** The id of the project in a folder, or null when the folder has no store this engine can read. */
@@ -55,7 +57,9 @@ export const projectIdOf = (root) => { try { return hasStore(root) ? projectOf(r
 export function projectSummary(root, { projectId, label = '' } = {}) {
   const base = { id: projectId || projectIdOf(root), label: String(label || ''), demo: false };
   try {
+    if (!exists(root)) return { ...base, state: 'inaccessible', reason: 'missing' };
     const lay = readLayout(root);
+    if (lay.layout === 0) return { ...base, state: 'inaccessible', reason: 'missing' };
     if (lay.layout !== 4) return { ...base, state: 'inaccessible', reason: lay.layout === 3 ? 'needs_migration' : 'unknown_layout' };
     const cfg = loadConfig(root);
     const { errors } = validateConfig(cfg);

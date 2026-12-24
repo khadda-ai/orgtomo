@@ -33,9 +33,36 @@ import { redactInside } from '../mask.js';
 import { projectOf } from '../scope.js';
 import { isDemo, DEMO_MARKER } from '../demo.js';
 import { langOf } from './projects.js';
-import { exists, readJson, writeText, writeJson, sha256File, nowIso } from '../util.js';
+import { refFromPath } from '../metadata.js';
+import { exists, readJson, readText, writeText, writeJson, listFiles, sha256File, nowIso } from '../util.js';
 
 const quiet = (fn, fallback) => { try { return fn(); } catch (e) { return typeof fallback === 'function' ? fallback(e) : fallback; } };
+const LINES_SHOWN = 40;
+
+/**
+ * The lines of each built file that are new, and the lines of the version before the ticket that are gone. The earlier
+ * version is the backup the engine took before the first deploy. A file with no backup is said to have none; it is not
+ * shown as "nothing changed". Long lists are cut, with the number of lines that were left out.
+ */
+function lineChanges(root, cfg, key, components) {
+  const bdir = path.join(layout(root).ticketDir(key), 'backup', cfg.pipeline.build_org);
+  const backups = exists(bdir) ? listFiles(bdir) : [];
+  const out = [];
+  for (const c of components || []) {
+    const abs = path.resolve(root, c.path);
+    if (!exists(abs) || fs.statSync(abs).isDirectory()) continue;
+    const old = backups.find((f) => refFromPath(f) === c.ref && path.basename(f) === path.basename(abs));
+    if (!old) { out.push({ ref: c.ref, file: c.path, base: 'none', added: [], removed: [], more_added: 0, more_removed: 0 }); continue; }
+    const now = readText(abs).split('\n');
+    const before = readText(path.join(bdir, old)).split('\n');
+    const inOld = new Set(before.map((l) => l.trim()));
+    const inNow = new Set(now.map((l) => l.trim()));
+    const added = now.map((text, i) => ({ n: i + 1, text })).filter((l) => l.text.trim() && !inOld.has(l.text.trim()));
+    const removed = before.map((text, i) => ({ n: i + 1, text })).filter((l) => l.text.trim() && !inNow.has(l.text.trim()));
+    out.push({ ref: c.ref, file: c.path, base: 'backup', added: added.slice(0, LINES_SHOWN), removed: removed.slice(0, LINES_SHOWN), more_added: Math.max(0, added.length - LINES_SHOWN), more_removed: Math.max(0, removed.length - LINES_SHOWN) });
+  }
+  return out;
+}
 
 /** The one action a person can take on the ticket now, or the reason there is none. */
 function actionOf(cfg, t, actor) {
@@ -147,7 +174,7 @@ export function deliveryView(root, key) {
 
   const art = currentArtifact(root, key);
   const changedSince = art ? (art.meta?.files || []).filter((x) => !exists(path.join(root, x.file)) || sha256File(path.join(root, x.file)) !== x.sha256).map((x) => x.file) : [];
-  const behaviour = !build ? { state: 'no_build', facts: [] } : quiet(() => ({ state: 'compared', facts: behaviourFacts(root, cfg, key, build.components).map((f) => ({ id: f.id, ref: f.ref, part: f.part, change: f.change, kind: f.kind, detail: f.detail, sensitive: f.sensitive })), components: build.components.map((c) => ({ ref: c.ref, path: c.path, change: c.change })), effects: plan?.effects || [], files: (art?.meta?.files || []).map((x) => ({ file: x.file, sha256: x.sha256 })), build: art ? { receipt: art.id, digest: art.meta?.digest || null, at: art.at } : null, changed_since_build: changedSince }), (e) => ({ state: 'inaccessible', reason: String(e.message || e).slice(0, 300), facts: [] }));
+  const behaviour = !build ? { state: 'no_build', facts: [] } : quiet(() => ({ state: 'compared', facts: behaviourFacts(root, cfg, key, build.components).map((f) => ({ id: f.id, ref: f.ref, part: f.part, change: f.change, kind: f.kind, detail: f.detail, sensitive: f.sensitive })), components: build.components.map((c) => ({ ref: c.ref, path: c.path, change: c.change })), effects: plan?.effects || [], files: (art?.meta?.files || []).map((x) => ({ file: x.file, sha256: x.sha256 })), build: art ? { receipt: art.id, digest: art.meta?.digest || null, at: art.at } : null, changed_since_build: changedSince, lines: lineChanges(root, cfg, key, build.components) }), (e) => ({ state: 'inaccessible', reason: String(e.message || e).slice(0, 300), facts: [] }));
 
   const receipts = listEvidence(root, key).map((e) => { const v = quiet(() => verifyReceipt(root, key, e.id), { ok: false, reason: 'could not be checked' }); return { id: e.id, kind: e.kind, org: e.org || null, actor: e.actor, at: e.at, ok: e.ok, summary: e.summary, intact: v.ok, problem: v.ok ? null : v.reason, org_id: e.scope?.org_id || null }; });
   const tests = {
@@ -156,7 +183,9 @@ export function deliveryView(root, key) {
     planned: (plan?.tests || []).map((p) => ({ id: p.id, kind: p.kind, covers: p.covers || [], description: p.description || '' })),
   };
 
-  const decisions = listDecisions(root, key).map((d) => ({ id: d.id, verb: d.verb, stage: d.stage, target: d.target, actor: d.actor, source: d.source, at: d.at, note: d.note, digest: d.digest, status: d.status, ended_reason: d.ended_reason || null, requirement_rev: d.intent_rev ?? null, ticket_rev: d.ticket_rev ?? null }));
+  // what a person typed as a note can hold an address or a number: it is shown redacted, like every text the engine writes out
+  const clean = (text) => redactInside(String(text ?? ''), cfg.safety);
+  const decisions = listDecisions(root, key).map((d) => ({ id: d.id, verb: d.verb, stage: d.stage, target: d.target, actor: d.actor, source: d.source, at: d.at, note: clean(d.note), digest: d.digest, status: d.status, ended_reason: d.ended_reason ? clean(d.ended_reason) : null, requirement_rev: d.intent_rev ?? null, ticket_rev: d.ticket_rev ?? null }));
   const approvals = ['plan', 'review'].filter((s) => t.stages?.[s]?.approved).map((s) => { const file = path.join(dir, `${s === 'plan' ? '03-plan' : '06-review'}.json`); const st = quiet(() => approvalStanding(root, cfg, key, s, { digest: fileDigest(file), intentDigest: t.intent?.digest }), { ok: false, why: 'could not be checked' }); return { stage: s, stands: st.ok, why: st.why || null, by: t.stages[s].approved.by || null, at: t.stages[s].approved.at, decision: t.stages[s].approved.decision || null }; });
 
   const repairs = quiet(() => { const r = repairStatus(root, cfg, t); return { used: r.used, limit: r.cap, left: r.left, list: r.repairs.map((x) => ({ n: x.n, stage: x.stage, target: x.target, kind: x.kind, reason: x.reason, at: x.at })) }; }, { used: t.loops || 0, limit: null, left: null, list: [] });
@@ -208,8 +237,10 @@ export function writeProjection(root, key) {
     '## Reproduction, before and after', '',
     ...(v.replay.pairs.length ? ['| Record | Field | Expected | Before | After |', '|---|---|---|---|---|', ...v.replay.pairs.map((p) => `| ${p.subject} | ${p.field} | ${cell(showValue(p.expected))} | ${p.before.map((b) => `${b.outcome} (${cell(showValue(b.actual))}, ${b.id})`).join(', ')} | ${p.after ? `${p.after.outcome} (${cell(showValue(p.after.actual))}, ${p.after.id})` : 'not checked again'} |`)] : [`_${v.replay.state.replace(/_/g, ' ')}_`]),
     '', '## Changes of behaviour', '', ...(v.behaviour.facts.length ? v.behaviour.facts.map((f) => `- ${f.ref} ${f.part} ${f.change} ${f.kind}${f.detail ? `: ${cell(f.detail)}` : ''}${f.sensitive ? ' (sensitive)' : ''}`) : ['_None recorded._']),
+    ...v.behaviour.facts.length || !(v.behaviour.lines || []).length ? [] : [''],
+    ...(v.behaviour.lines || []).flatMap((l) => [`### ${l.ref}`, '', ...(l.base === 'none' ? ['_No earlier version to compare with._'] : [...l.removed.map((x) => `- gone, line ${x.n}: \`${x.text.trim()}\``), ...l.added.map((x) => `- new, line ${x.n}: \`${x.text.trim()}\``), ...(l.more_added + l.more_removed ? [`- ${l.more_added + l.more_removed} more line(s) are not listed here`] : [])]), '']),
     '', '## Deploy pack', '', ...(v.pack.length ? v.pack.map((p) => `- ${p.org} (${p.tool}): ${p.made ? `digest ${p.digest}, ${p.intact === false ? 'CHANGED since it was made' : 'as made'}` : 'not made yet'}; status ${p.status}`) : ['_No pack yet._']),
-    '', '## Decisions of people', '', '| Id | What | Stage | Who | Where | When | State |', '|---|---|---|---|---|---|---|', ...v.decisions.map((d) => `| ${d.id} | ${d.verb} | ${d.stage || '-'} | ${cell(d.actor)} | ${d.source} | ${d.at} | ${d.status} |`),
+    '', '## Decisions of people', '', '| Id | What | Stage | Who | Where | When | State | Note |', '|---|---|---|---|---|---|---|---|', ...v.decisions.map((d) => `| ${d.id} | ${d.verb} | ${d.stage || '-'} | ${cell(d.actor)} | ${d.source} | ${d.at} | ${d.status} | ${cell(d.note)} |`),
     '', '## Receipts', '', '| Id | Kind | Org | By | When | Result | Intact |', '|---|---|---|---|---|---|---|', ...v.receipts.map((e) => `| ${e.id} | ${e.kind} | ${e.org || '-'} | ${e.actor} | ${e.at} | ${e.ok ? 'ok' : 'failed'}: ${cell(e.summary)} | ${e.intact ? 'yes' : `no: ${cell(e.problem)}`} |`), '',
   ];
   const md = clean(lines.join('\n'));

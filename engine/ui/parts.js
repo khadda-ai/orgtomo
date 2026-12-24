@@ -54,6 +54,17 @@ export const stateBox = (title, text, ...more) => v('div', { class: 'state', rol
 export const problemBox = (title, items, ...more) => v('div', { class: 'banner bad', role: 'alert' }, v('strong', {}, title), items?.length ? list(items) : null, more);
 export const warnBox = (title, ...more) => v('div', { class: 'banner warn', role: 'note' }, v('strong', {}, title), more);
 
+/** While the engine is asked: said in words, and announced to a screen reader. */
+export const loadingBox = (W) => v('div', { class: 'state', role: 'status', 'aria-live': 'polite' }, v('span', { class: 'spinner', 'aria-hidden': 'true' }), v('p', {}, W.tx('wb.loading')));
+/**
+ * The screen could not be loaded again and an earlier answer is shown instead. It is marked as old, with its time and
+ * the reason. A failed load never looks like a good one.
+ */
+export const staleBox = (W, { at, message }) => v('div', { class: 'banner bad', role: 'alert' }, v('strong', {}, W.tx('wb.stale_view.title')), v('p', {}, W.tx('wb.stale_view.text', { at: when(at) })), message ? v('p', {}, message) : null,
+  v('div', { class: 'row' }, v('button', { on: { click: { do: 'reload' } } }, W.t('state.retry'))));
+/** A decision was refused because the screen showed an older state. Shown above the screen that was loaded again. */
+export const refusedBox = (W, message) => v('div', { class: 'banner bad', role: 'alert' }, v('strong', {}, W.tx('wb.refused.title')), v('p', {}, message));
+
 /** The word for a status of a ticket, with the kind of pill. The pill always carries the word; colour is extra. */
 export const statusPill = (status, W) => pill(W.t(`status.${status}`), { running: 'acc', awaiting_human: 'warn', escalated: 'bad', blocked: 'bad', hold: 'plain', done: 'good' }[status] || 'plain');
 export const outcomePill = (outcome, W) => pill(W.t(`outcome.${outcome}`), { PASS: 'good', FAIL: 'bad', HOLD: 'warn', NONE: 'plain' }[outcome] || 'plain');

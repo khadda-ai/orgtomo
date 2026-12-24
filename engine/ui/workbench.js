@@ -12,11 +12,11 @@
 //     the state of the ticket.
 //   - one project at a time. The state of the page and everything the page
 //     stores are kept under the id of the selected project (store.js).
-import { app, api, toast, loading, failure, h } from './dom.js';
+import { app, api, toast, failure } from './dom.js';
 import { safeProblems, SVG_TAGS } from './vnode.js';
 import { makeWords } from './words.js';
 import { emptyPage, selectProject, accept, notify, projectStore } from './store.js';
-import { PROJECT_ID, when } from './parts.js';
+import { PROJECT_ID, loadingBox, staleBox, refusedBox } from './parts.js';
 import { todayScreen } from './today.js';
 import { consoleScreen } from './console.js';
 import { explorerScreen } from './explorer.js';
@@ -92,7 +92,7 @@ async function view(pid, name, path) {
     throw e;
   }
 }
-const staleBanner = (W, s) => h('div', { class: 'banner bad', role: 'alert' }, h('strong', {}, W.t('wb.stale_view.title')), h('p', {}, W.t('wb.stale_view.text', { at: when(s.at) })), h('p', {}, s.error.message || ''), h('div', { class: 'row' }, h('button', { onclick: () => app.render() }, W.t('state.retry'))));
+const staleBanner = (W, s) => build(staleBox(W, { at: s.at, message: s.error.message || '' }), dispatch);
 
 const SCREENS = {
   async today(pid) {
@@ -100,14 +100,14 @@ const SCREENS = {
     const [got, list] = await Promise.all([view(pid, 'today', `/api/p/${pid}/today`), api('/api/projects')]);
     if (!got) return [];
     projects = list;
-    return [got.stale ? staleBanner(W, got.stale) : null, ...build(todayScreen(got.data, W, { projects: list.projects }), dispatch)];
+    return [got.stale ? staleBanner(W, got.stale) : null, ...build(todayScreen(got.data, W, { projects: list.projects }), dispatch)].flat();
   },
   async console(pid, key) {
     const W = await loadWords(pid);
     const got = await view(pid, `console:${key}`, `/api/p/${pid}/delivery/${encodeURIComponent(key)}`);
     if (!got) return [];
     const mine = (ui.console ||= {})[key] || {};
-    return [got.stale ? staleBanner(W, got.stale) : null, mine.refused ? h('div', { class: 'banner bad', role: 'alert' }, h('strong', {}, W.t('wb.refused.title')), h('p', {}, mine.refused)) : null, ...build(consoleScreen(got.data, W, mine), dispatch)];
+    return [got.stale ? staleBanner(W, got.stale) : null, mine.refused ? build(refusedBox(W, mine.refused), dispatch) : null, ...build(consoleScreen(got.data, W, mine), dispatch)].flat();
   },
   async explore(pid, org, ref) {
     const W = await loadWords(pid);
@@ -118,13 +118,13 @@ const SCREENS = {
     if (!got) return [];
     e.org = got.data.org; e.ref = ref || null;
     kept(pid).set('explore', { org: e.org, snapshot: e.snapshot || null, relation: e.relation || 'all', running: e.running || 'all' });
-    return [got.stale ? staleBanner(W, got.stale) : null, ...build(explorerScreen(got.data, W, e), dispatch)];
+    return [got.stale ? staleBanner(W, got.stale) : null, ...build(explorerScreen(got.data, W, e), dispatch)].flat();
   },
   async welcome(pid) {
     const W = await loadWords(pid);
     const got = await view(pid, 'welcome', `/api/p/${pid}/onboarding`);
     if (!got) return [];
-    return [got.stale ? staleBanner(W, got.stale) : null, ...build(welcomeScreen(got.data, W, (ui.welcome ||= {})), dispatch)];
+    return [got.stale ? staleBanner(W, got.stale) : null, ...build(welcomeScreen(got.data, W, (ui.welcome ||= {})), dispatch)].flat();
   },
   async ask(pid) {
     const W = await loadWords(pid);
@@ -142,7 +142,7 @@ export async function screen(name, pidArg, ...rest) {
   return (await SCREENS[name](pid, ...rest)).filter(Boolean);
 }
 export const isWorkbench = (name) => Object.prototype.hasOwnProperty.call(SCREENS, name);
-export const loadingNode = () => loading(currentWords().t('wb.loading'));
+export const loadingNode = () => build(loadingBox(currentWords()), dispatch)[0];
 
 /** Carry out what a control asks for. Every action is one of the fixed list in vnode.js. */
 async function dispatch(action, el) {

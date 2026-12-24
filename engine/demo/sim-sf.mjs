@@ -65,6 +65,8 @@ function main() {
   const state = readJson(stateFile, null);
   if (!state || state.marker !== DEMO_MARKER) refuse('The demo project has no simulation state. Create the demo again: orgtomo demo <folder>');
   const save = () => { const tmp = `${stateFile}.tmp-${process.pid}`; fs.writeFileSync(tmp, JSON.stringify(state, null, 2)); fs.renameSync(tmp, stateFile); };
+  // No login and no browser, whatever is named: this comes before anything else is looked at.
+  if (topic.startsWith('org login') || topic.startsWith('org open')) refuse('The demo has no login and no browser. Nothing is opened.');
   const alias = flag('--target-org');
   const org = state.orgs[alias];
   if (!org) answer(null, 1, `No authorization found for ${alias}. The demo knows only: ${Object.keys(state.orgs).join(', ')}.`, 'NamedOrgNotFoundError');
@@ -207,7 +209,6 @@ function main() {
     // The only anonymous Apex the engine sends by itself is the e-mail probe. A simulated org cannot send e-mail.
     answer({ success: true, compiled: true, logs: '12:00:00.1 (1)|USER_DEBUG|[3]|ERROR|ORGTOMO_CANARY:BLOCKED:System.NoAccessException' });
   }
-  if (topic.startsWith('org login') || topic.startsWith('org open')) refuse('The demo has no login and no browser. Nothing is opened.');
   refuse(`The demo simulation does not answer "${topic}".`, 'OrgtomoDemoUnsupported');
 }
 

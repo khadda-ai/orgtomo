@@ -82,10 +82,16 @@ function costOf(root, usage) {
  * @returns {object} the view model of the Today screen
  */
 export function todayView(root, { usage = notRecorded } = {}) {
-  const cfg = loadConfig(root);
-  const { errors, warnings } = validateConfig(cfg);
   const actor = observedActor();
   const demo = isDemo(root);
+  let cfg;
+  // A configuration file that cannot even be read is a problem to show, not a reason to show nothing.
+  try { cfg = loadConfig(root); } catch (e) {
+    const why = `A file under orgtomo.config/ cannot be read: ${String(e.message || e).split('\n')[0]}`;
+    return { project: { id: projectOf(root).projectId, label: '', demo, lang: 'en', build_org: null, targets: [], actor }, state: 'degraded', loaded_at: nowIso(), problems: { demo: [], config: [why], warnings: [] }, approvals_after: [],
+      resume: [], decisions: [], blocked: [], jobs: { paused: [], waiting: [], going_on: [] }, going_on: { tickets: 0, jobs: 0 }, stale: [], production: [], cost: { state: 'not_recorded' }, next: { kind: 'fix_config', count: 1 }, counts: { tickets: null, done: null } };
+  }
+  const { errors, warnings } = validateConfig(cfg);
   const broken = demo ? demoProblems(root) : [];
   const project = { id: projectOf(root).projectId, label: String(cfg.orgs.company || ''), demo, lang: langOf(cfg), build_org: cfg.pipeline.build_org, targets: (cfg.pipeline.targets || []).map((x) => x.org), actor };
   const tickets = T.listTickets(root);

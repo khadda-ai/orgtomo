@@ -111,6 +111,11 @@ function behaviourCard(view, W) {
     b.changed_since_build.length ? warnBox(W.t('wb.behaviour.changed_since'), list(b.changed_since_build.map((f) => code(f)))) : null,
     table(W.t('wb.console.behaviour'), [W.t('wb.component'), W.t('wb.behaviour.part'), W.t('wb.behaviour.change'), W.t('wb.behaviour.kind'), W.t('ui.detail'), W.t('wb.behaviour.sensitive')],
       b.facts.map((f) => [code(f.ref), f.part, f.change, f.kind, f.detail || '', f.sensitive ? pill(W.t('wb.yes'), 'warn') : W.t('wb.no')]), W.t('wb.behaviour.none')),
+    v('h3', {}, W.tx('wb.behaviour.lines')),
+    (b.lines || []).length ? b.lines.map((l) => [v('h4', {}, code(l.ref), ' ', v('span', { class: 'muted small' }, l.file)),
+      l.base === 'none' ? v('p', { class: 'muted' }, W.tx('wb.behaviour.lines.no_base')) : !l.added.length && !l.removed.length ? v('p', { class: 'muted' }, W.tx('wb.behaviour.lines.same')) : table(`${W.t('wb.behaviour.lines')} ${l.ref}`, [W.t('wb.behaviour.change'), W.t('wb.behaviour.line'), W.t('wb.behaviour.text_of_line')],
+        [...l.removed.map((x) => [pill(W.t('wb.behaviour.lines.gone'), 'bad'), String(x.n), code(x.text.trim())]), ...l.added.map((x) => [pill(W.t('wb.behaviour.lines.new'), 'good'), String(x.n), code(x.text.trim())])], ''),
+      l.more_added + l.more_removed > 0 ? v('p', { class: 'counts', role: 'status' }, W.tx('wb.behaviour.lines.more', { count: l.more_added + l.more_removed })) : null]) : v('p', { class: 'muted' }, W.tx('wb.behaviour.lines.no_base')),
     fold(W.t('wb.behaviour.files', { count: b.files.length }), false, table(W.t('wb.behaviour.files', { count: b.files.length }), [W.t('wb.file'), 'SHA-256'], b.files.map((f) => [code(f.file), code(String(f.sha256).slice(0, 16))]), W.t('wb.none_yet'))));
 }
 

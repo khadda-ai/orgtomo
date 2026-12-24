@@ -265,7 +265,7 @@ export function createHandler(root, token, port, opts = {}) {
     const given = Buffer.from(String(req.headers['x-orgtomo-token'] || ''));
     const want = Buffer.from(token);
     if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) return send(401, { error: 'Open the link printed in your terminal; it carries the access token.' });
-    if (req.method === 'POST' && req.headers.origin && !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(req.headers.origin)) return send(403, { error: 'Bad origin.' });
+    if (req.method === 'POST' && req.headers.origin && !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(req.headers.origin)) return send(403, { error: 'Bad origin.', code: 'BAD_ORIGIN' });
     try {
       // ---- the workbench: every answer is about one project, named by its id
       if (req.method === 'GET' && url.pathname === '/api/projects') return send(200, projectList(root));

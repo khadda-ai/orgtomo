@@ -76,6 +76,11 @@ const INTERACTIVE = new Set(['button', 'a', 'input', 'select', 'textarea', 'summ
 const isControl = (n) => INTERACTIVE.has(n.tag) || n.attrs.tabindex === '0' || ['button', 'link', 'checkbox', 'tab'].includes(n.attrs.role);
 /** The name assistive technology reads for a node: its label attribute, else its text. */
 export const nameOf = (n) => String(n.attrs['aria-label'] || '').trim() || textOf(n);
+const FIELDS = new Set(['input', 'select', 'textarea']);
+/** The words of a label without the field that sits inside it. */
+const labelText = (label) => (label.kids || []).filter((k) => typeof k === 'string' || !FIELDS.has(k.tag)).map(textOf).join(' ').replace(/\s+/g, ' ').trim();
+/** The name of a control where it stands: a field takes it from its own label attribute, else from the label around it. */
+export const controlName = (n, parents = []) => (FIELDS.has(n.tag) ? String(n.attrs['aria-label'] || '').trim() || labelText([...parents].reverse().find((p) => p.tag === 'label') || { kids: [] }) : nameOf(n));
 
 /**
  * What is wrong with a tree as far as use without a mouse or without sight goes.
@@ -89,11 +94,7 @@ export function a11yProblems(tree) {
   let h1 = 0;
   walk(tree, (n, parents) => {
     if (n.tag === 'h1') h1 += 1;
-    const inLabel = parents.some((p) => p.tag === 'label');
-    if (isControl(n)) {
-      const named = ['input', 'select', 'textarea'].includes(n.tag) ? Boolean(String(n.attrs['aria-label'] || '').trim()) || inLabel || Boolean(n.attrs['aria-labelledby']) : Boolean(nameOf(n));
-      if (!named) out.push(`<${n.tag}${n.attrs.class ? ` class="${n.attrs.class}"` : ''}> has no name`);
-    }
+    if (isControl(n) && !controlName(n, parents)) out.push(`<${n.tag}${n.attrs.class ? ` class="${n.attrs.class}"` : ''}> has no name`);
     if (n.attrs.on?.click && !INTERACTIVE.has(n.tag) && n.attrs.tabindex !== '0') out.push(`<${n.tag}> reacts to a click and cannot be reached with the keyboard`);
     if (n.attrs.on?.click && !INTERACTIVE.has(n.tag) && !n.attrs.role) out.push(`<${n.tag}> reacts to a click and does not say what it is (role)`);
     if (n.tag === 'table') {
@@ -125,4 +126,4 @@ export function toHtml(node) {
 }
 
 /** Every action a tree can start, with the name of the control that starts it. */
-export const actionsOf = (tree) => { const out = []; walk(tree, (n) => { for (const [event, action] of Object.entries(n.attrs.on || {})) out.push({ event, action, name: nameOf(n), tag: n.tag, disabled: Boolean(n.attrs.disabled) }); }); return out; };
+export const actionsOf = (tree) => { const out = []; walk(tree, (n, parents) => { for (const [event, action] of Object.entries(n.attrs.on || {})) out.push({ event, action, name: controlName(n, parents), tag: n.tag, disabled: Boolean(n.attrs.disabled) }); }); return out; };
