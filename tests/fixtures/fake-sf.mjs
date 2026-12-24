@@ -118,7 +118,8 @@ if (!orgDir) out(null, 1, `No authorization found for ${alias}`, 'NamedOrgNotFou
     }
     out({ files: sent, status: 'Succeeded', success: true, done: true });
   }
-  if (topic.startsWith('project deploy report')) {
+  // only when a test planted deployment jobs of its own (state.deploy_jobs); the jobs of the guarded deploy are answered further down
+  if (topic.startsWith('project deploy report') && state.deploy_jobs) {
     const id = flag('--job-id');
     const job = state.deploy_jobs?.[id];
     if (!job) out(null, 1, `The deploy id ${id} was not found.`, 'DeployNotFound');

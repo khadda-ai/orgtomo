@@ -22,6 +22,7 @@ import { HUMAN_ACTIONS } from '../engine/lib/human-actions.js';
 import { sha256File } from '../engine/lib/util.js';
 import { checkBash } from '../engine/lib/guards/policy.js';
 import { handle } from '../engine/lib/hook.js';
+import { listChanges, dirtyNow, freshness } from '../engine/lib/snapshots.js';
 
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
 const SRC = 'source/dev/force-app/main/default';
@@ -351,6 +352,39 @@ test('human deploy: typed by the human in the host, the command is recorded with
     assert.equal(tg.status, 'deployed');
     assert.deepEqual([tg.deploy.source, tg.deploy.reference, tg.deploy.pack], ['claude-code:UserPromptSubmit', 'request 51, validated', pack.content_digest]);
     assert.equal(listDecisions(root, key, { verb: 'deployed' }).length, 1);
+  } finally { cleanup(ws); }
+});
+
+test('snapshot inbox: a deploy by the engine and a deploy a human confirmed both mark what was known about the org as out of date', () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    const key = 'INB-1';
+    const d = reviewed(ws, key);
+    const refs = ['ApexClass:CaseService', 'ApexClass:CaseServiceTest'];
+    // the build org: the job was accepted, then it ended; both are in the inbox, for exactly the deployed components
+    const dev = listChanges(root, 'dev').filter((e) => e.kind.startsWith('deploy_'));
+    assert.deepEqual(dev.map((e) => e.kind).sort(), ['deploy_accepted', 'deploy_ended']);
+    const ended = dev.find((e) => e.kind === 'deploy_ended');
+    assert.deepEqual([[...ended.refs].sort(), ended.source, ended.payload.ticket, ended.payload.status, /^0Af/.test(ended.payload.job_id)], [refs, 'engine', key, 'Succeeded', true]);
+    assert.deepEqual(dirtyNow(root, 'dev').filter((m) => m.depth === 0).map((m) => m.ref).sort(), refs, 'the pending mark of the accepted job is closed; what the deploy changed is marked');
+    assert.ok(dirtyNow(root, 'dev').every((m) => m.event === ended.id || m.depth > 0));
+    // the test org: nothing is known to have changed there yet
+    assert.deepEqual(dirtyNow(root, 'uat'), []);
+    d.pack();
+    assert.deepEqual(dirtyNow(root, 'uat'), [], 'a pack changes no org');
+    d.deployed('uat', { reference: 'request 7' });
+    const uat = listChanges(root, 'uat');
+    assert.deepEqual(uat.map((e) => [e.kind, [...e.refs].sort(), e.payload.ticket]), [['human_confirmed', refs, key]]);
+    assert.equal(target(ws, key, 'uat').deploy.change_event, uat[0].id);
+    assert.deepEqual(dirtyNow(root, 'uat').filter((m) => m.depth === 0).map((m) => m.ref).sort(), refs);
+    // asked about one of them, the engine says it may be out of date and why; it does not call it fresh
+    const f = freshness(root, cfg, 'uat', ['ApexClass:CaseService']).items[0];
+    assert.equal(f.dirty.event, uat[0].id);
+    assert.match(f.dirty.reason, /human|person|said|confirmed/i);
+    assert.notEqual(f.semantic, undefined, 'something is said about it');
+    // confirming the same deploy record twice is not possible, so there is one event per confirmation
+    assert.equal(listChanges(root, 'uat').length, 1);
   } finally { cleanup(ws); }
 });
 

@@ -7,6 +7,7 @@
 //     and before a write, a run or a test the org itself is asked again, now. No cached answer authorises a write.
 //   - a write holds the writer lock of the physical org, so two projects never write to one org at once
 import fs from 'node:fs';
+import { recordChange } from './snapshot-inbox.js';
 import path from 'node:path';
 import { org as getOrg, isProduction, canWriteData, canWriteMetadata, buildOrg } from './config.js';
 import { layout, rel } from './paths.js';
@@ -251,6 +252,8 @@ export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], a
         return { ok: false, org: o.name, check_only: false, components: refs, failures: failuresOf(sent), message: sent.message, evidence: ev.id };
       }
       noteEffect(root, fx.effect.id, { job });
+      // the org accepted a job: until its end is known, these components are "pending" there
+      noteOrgChange(root, cfg, o.name, { id: `deploy-accepted:${job}`, kind: 'deploy_accepted', refs, source: 'engine', payload: { job_id: job, ticket: key } });
     }
     // 4. Watch the job until the org says how it ended.
     const end = watchDeploy(root, cfg, o, job, statuses);
@@ -264,6 +267,7 @@ export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], a
       fail(`The deploy job ${job} on "${o.name}" succeeded only in part (${failures.length} component(s) failed). The org is in a state nobody planned. A human looks at it before anything else is deployed. (${ev.id})`, 'DEPLOY_PARTIAL');
     }
     if (end.kind === 'failed') {
+      noteOrgChange(root, cfg, o.name, { id: `deploy-ended:${job}`, kind: 'deploy_ended', refs, source: 'engine', payload: { job_id: job, status: statuses.at(-1) || 'Failed', ticket: key } });
       const ev = finish('failed', false, `Deploy to ${o.name} failed: ${failures.length} failure(s)`, { failures, message: end.report?.message || end.why, status: statuses.at(-1), validated: true });
       return { ok: false, org: o.name, check_only: false, components: refs, failures, message: end.report?.message || end.why, evidence: ev.id, job };
     }
@@ -275,6 +279,7 @@ export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], a
     if (t) { ((t.stages ||= {}).build ||= { status: 'pending', attempts: 0 }).deploys = (t.stages.build.deploys || 0) + 1; writeTicket(root, t); }
     // 6. What was known about these components in this org is older than the org now.
     appendLine(path.join(layout(root).state, 'org-changes.jsonl'), JSON.stringify({ at: nowIso(), org: o.name, org_id: receipt.org_id, kind: 'deploy-ended', ticket: key, job, refs, evidence: ev.id }));
+    noteOrgChange(root, cfg, o.name, { id: `deploy-ended:${job}`, kind: 'deploy_ended', refs, source: 'engine', payload: { job_id: job, status: 'Succeeded', ticket: key, evidence: ev.id } });
     if (!ok) fail(`The deploy job ${job} ended as Succeeded, but "${o.name}" does not hold what was sent: ${[...back.different.map((x) => `${x} differs`), ...back.missing.map((x) => `${x} is missing`)].join(', ')}. Tests against this org would test something else than the build. (${ev.id})`, 'READBACK_MISMATCH');
     return { ok: true, org: o.name, check_only: false, components: refs, failures: [], evidence: ev.id, job, statuses, readback: { same: back.same.length } };
   });
@@ -387,6 +392,14 @@ export function apexTest(root, cfg, { org: orgName, classes = [], tests = [], ke
   const out = { ok, org: orgName, summary: { ran: methods.length, passed: methods.filter((m) => m.outcome === 'pass').length, failed: methods.filter((m) => m.outcome === 'fail').length, coverage: res.summary?.testRunCoverage ?? null }, methods, problem: methods.length ? undefined : r.message };
   if (key) out.evidence = addEvidence(root, key, { kind: 'apex-test', org: orgName, actor, ok, command: `apex test ${[...classes, ...tests].join(' ')}`, summary: `${out.summary.passed}/${out.summary.ran} test method(s) passed on ${orgName}`, payload: out, scope: scopeOf(receipt) }).id;
   return out;
+}
+
+/**
+ * Tell the snapshot inbox that an org changed, so that what was known about these components counts as possibly out of
+ * date until the org is read again. A failure to write the note does not undo the action it describes; it is returned.
+ */
+export function noteOrgChange(root, cfg, orgName, event) {
+  try { return recordChange(root, cfg, orgName, event); } catch (e) { return { error: e.message }; }
 }
 
 /** Probe whether the org can send e-mail right now. */

@@ -28,6 +28,7 @@ import { recordBase } from './behavior.js';
 import { storeMatrix, writeManifest, manifestOf, manifestDelta } from './qamatrix.js';
 import { recordDecision, endDecisions, fileDigest, mayApprove, observedActor, trustedHumanSource } from './decisions.js';
 import { routeOf, stagesFor, nextStageId, reproModeFor, NEVER_LITE, ROUTES } from './routes.js';
+import { recordChange } from './snapshot-inbox.js';
 import { exists, readJson, writeJson, writeText, readText, appendLine, nowIso, fail, formatFrontmatter, listFiles, sha256, uniq } from './util.js';
 
 const TICKET_KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
@@ -923,6 +924,11 @@ export const human = {
     t.status = 'running'; t.await = null;
     const d = recordDecision(root, { ticket: key, verb: 'deployed', stage: 'handoff', target: org, digest: target.pack?.digest || null, intent_rev: t.intent?.rev, intent_digest: t.intent?.digest, ticket_rev: t.rev, source, note: redactInside(String(reference || ''), cfg.safety) });
     target.deploy = { by, at: target.deployed_at, source, reference: redactInside(String(reference || '').trim(), cfg.safety) || null, pack: target.pack?.digest || null, decision: d.id, artifact: currentArtifact(root, key)?.id || null };
+    // What Orgtomo knew about these components in that org is older than the org now, whoever is right about the deploy.
+    const packed = readContract(root, key, '04-build')?.components?.map((c) => c.ref).filter((r) => /^[A-Za-z]+:.+/.test(r)) || [];
+    const noted = ((event) => { try { return recordChange(root, cfg, org, event); } catch (e) { return { error: e.message }; } })({ id: `human-deploy:${d.id}`, kind: 'human_confirmed', refs: packed, source, payload: { ticket: key, decision: d.id, pack: target.pack?.digest || null } });
+    target.deploy.change_event = noted.id || null;
+    if (noted.error) target.deploy.change_event_problem = noted.error;
     target.deploys = [...(target.deploys || []), target.deploy];
     approvalLog(root, { key, verb: 'deployed', org, source });
     if (isProduction(getOrg(cfg, org)) && productionAccess(cfg) === 'disconnected') {
