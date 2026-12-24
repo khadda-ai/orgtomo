@@ -16,6 +16,7 @@ import * as M from '../engine/lib/migrate.js';
 import { addEvidence, listEvidence, getEvidence, verifyReceipt } from '../engine/lib/evidence.js';
 import { listReceipts, reconcileReceipts, evidenceDir } from '../engine/lib/receipts.js';
 import { assertClaim, listClaims, getClaim, invalidate, acceptanceStatus, dependenciesOf, addDependency, dependentsOf, currentArtifact } from '../engine/lib/claims.js';
+import { deriveMatrix } from '../engine/lib/qamatrix.js';
 import { openStore, closeStore } from '../engine/lib/store.js';
 import { loadConfig } from '../engine/lib/config.js';
 import { GATES } from '../engine/lib/gates.js';
@@ -160,13 +161,20 @@ test('claims: the tool worked and the value is wrong: execution success, busines
     // failed claims are kept with their context
     assert.equal(getClaim(root, 'CLM-1', c.id).outcome, 'FAIL');
     assert.equal(listClaims(root, 'CLM-1').length, 4);
-    // a failed tool run is not a failed expectation: nothing was observed
+    // a test run that reported a failing method did observe something: that method fails
     fakeState(ws, { failing_tests: ['CaseServiceTest'] });
     const run = O.apexTest(root, ws.cfg, { org: 'dev', classes: ['CaseServiceTest'], key: 'CLM-1', actor: 'tester' });
-    const t = assertClaim(root, 'CLM-1', { acceptance: 'AC2', subject: 'CaseServiceTest.appliesEscalationInBulk', field: 'outcome', operator: 'equals', expected: 'pass', receipt: run.evidence }, { actor: 'tester' });
-    assert.equal(t.outcome, 'HOLD');
+    const t = assertClaim(root, 'CLM-1', { subject: 'CaseServiceTest.appliesEscalationInBulk', field: 'outcome', operator: 'equals', expected: 'pass', receipt: run.evidence, critical: false }, { actor: 'tester' });
+    assert.equal(t.outcome, 'FAIL');
+    assert.equal(t.actual, 'fail');
     assert.equal(t.tool_ok, false);
-    assert.match(t.reasons.join(' '), /did not succeed, so nothing was observed/);
+    // a failed tool run is not a failed expectation: a run that returned no result (it timed out) observed nothing
+    fakeState(ws, { failing_tests: [], test_timeout: true });
+    const none = O.apexTest(root, ws.cfg, { org: 'dev', classes: ['CaseServiceTest'], key: 'CLM-1', actor: 'tester' });
+    const h = assertClaim(root, 'CLM-1', { subject: 'CaseServiceTest', field: 'outcome', operator: 'equals', expected: 'pass', receipt: none.evidence, critical: false }, { actor: 'tester' });
+    assert.equal(h.outcome, 'HOLD');
+    assert.equal(h.tool_ok, false);
+    assert.match(h.reasons.join(' '), /did not succeed, so nothing was observed/);
   } finally { cleanup(ws); }
 });
 
@@ -211,7 +219,7 @@ test('claims: a real receipt for another subject, another org, an earlier build 
     const blind = read(ws, 'CLM-2', ['Reason__c'], { persona: 'SupportRep' });
     assert.equal(blind.readable, false);
     assert.match(blind.not_readable, /No such column 'Reason__c'/);
-    hold({ receipt: blind.evidence }, /did not succeed, so nothing was observed/);
+    hold({ receipt: blind.evidence }, /holds no value for Reason__c: the record or the field could not be read by this user/);
     // an unknown test user, or a login that answers from another org
     assert.throws(() => read(ws, 'CLM-2', ['Reason__c'], { persona: 'Manager' }), code('NO_PERSONA'));
     fakeState(ws, { personas: {}, org_ids: { 't-dev-rep': '00D000000000888AAA' } });
@@ -382,17 +390,21 @@ test('withdrawal: an adopted change of the requirement withdraws the checks of t
   try {
     runStoryTicket(ws, 'REQ-1', { until: 'test' });
     assert.equal(T.loadTicket(root, 'REQ-1').stage, 'review');
-    // the reproduction left two failing checks (made before the build); the test stage left one passing check
+    // the test stage left one passing check for every case of the matrix, and one more for the failure of the
+    // reproduction, looked at again on the new build: that one takes the place of the two failing checks from before
+    const rows = deriveMatrix(root, cfg, 'REQ-1').rows;
     const before = listClaims(root, 'REQ-1', { current: true }).filter((c) => c.outcome === 'PASS');
-    assert.equal(before.length, 1);
-    assert.equal(listClaims(root, 'REQ-1', { current: true }).length, 3);
+    assert.equal(before.length, rows.length + 1);
+    assert.equal(listClaims(root, 'REQ-1', { current: true }).length, rows.length + 1);
+    assert.equal(listClaims(root, 'REQ-1').filter((c) => c.outcome === 'FAIL' && c.status === 'superseded').length, 2, 'the red checks stay in the record');
     assert.deepEqual(dependenciesOf(root, 'REQ-1', { kind: 'claim', id: before[0].id }).map((d) => d.kind).sort(), ['artifact', 'intent', 'receipt']);
     assert.throws(() => T.requirementChanged(root, cfg, 'REQ-1', { acceptance: ['AC1'], reason: ' ' }), /Say what changed/);
     const r = T.requirementChanged(root, cfg, 'REQ-1', { changes: { set: [{ id: 'AC1', text: 'High and Urgent priority cases get reason Auto.' }] }, reason: 'High and Urgent cases both get the reason now.', by: 'product owner' });
     assert.equal(r.intent.rev, 2, 'the new text is a new revision of the requirement');
     assert.equal(JSON.parse(fs.readFileSync(path.join(ws.L.ticketDir('REQ-1'), '01-understanding.json'), 'utf8')).acceptance_criteria[0].text, 'High and Urgent priority cases get reason Auto.');
     assert.ok(r.checks_withdrawn.includes(before[0].id));
-    assert.equal(r.checks_withdrawn.length, 3, 'every check of the changed criterion, the reproduction included');
+    assert.equal(r.checks_withdrawn.length, rows.filter((x) => x.acceptance === 'AC1').length + 1, 'every standing check of the changed criterion');
+    assert.ok(rows.some((x) => !x.acceptance), 'a case that belongs to no single criterion (bulk) keeps its check');
     assert.equal(r.stage, 'plan');
     assert.deepEqual(r.stages_reset, ['plan', 'build', 'test'], 'every stage that had started from the plan on');
     const t = T.loadTicket(root, 'REQ-1');

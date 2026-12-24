@@ -67,7 +67,7 @@ stages:
     owner: tester
     output: 05-qa
     contract: qa
-    gates: [contract, evidence, assertion-referee, claim-proof, rerun, no-regression, test-quality, data-safe]
+    gates: [contract, evidence, assertion-referee, claim-proof, qa-matrix, false-green, rerun, no-regression, test-quality, data-safe]
     lead_verify: true
     on_verdict:
       field: verdict

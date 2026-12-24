@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeWorkspace, writeOut, copyDir, cleanup, intakeOf, SELF_REVIEW, claimTestPassed, claimReproFailure } from './helpers.mjs';
+import { makeWorkspace, writeOut, copyDir, cleanup, intakeOf, SELF_REVIEW, coverMatrix, recheckRepro, claimReproFailure } from './helpers.mjs';
 import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
 import * as B from '../engine/lib/brain.js';
@@ -119,13 +119,17 @@ test('a bug ticket runs from open to done', () => {
     const tr = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key: KEY, actor: 'tester' });
     const rr = O.query(root, cfg, { org: 'dev', soql: "SELECT Id, Escalation_Reason__c FROM Case WHERE Subject = 'Orgtomo retest medium case' LIMIT 1", key: KEY, actor: 'tester' });
     // since 0.4 the engine checks each acceptance criterion itself; the result names that check
-    const qa = (org, proof, rerun) => ({
-      key: KEY, org, results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof, checks: [claimTestPassed(ws, KEY, 'AC1', proof[0], { org })] }],
+    // ... and every case of the engine's test matrix has its own check (matrix)
+    const qa = (org, proof, rerun, cov = coverMatrix(ws, KEY, { org })) => ({
+      key: KEY, org, matrix: cov.matrix, results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof, checks: cov.checks }],
       regression: [{ name: 'CaseServiceTest.appliesEscalationInBulk', outcome: 'pass', evidence: proof[0] }],
       repro_rerun: { outcome: 'fixed', proof: rerun }, bulk: { tested: true, records: 200, proof }, verdict: 'pass', failures: [],
       claims: [{ id: 'C1', text: 'CaseServiceTest passes in the org after the change.', proof }],
     });
-    writeOut(ws, KEY, '05-qa', qa('dev', [tr.evidence], [rr.evidence]));
+    // what the reproduction showed failing is read again on the new build and passes now
+    const devQa = qa('dev', [tr.evidence], [rr.evidence]);
+    devQa.results[0].checks.push(...recheckRepro(ws, KEY));
+    writeOut(ws, KEY, '05-qa', devQa);
     r = T.submit(root, cfg, KEY, 'test', { actor: 'tester' });
     assert.equal(r.passed, true, JSON.stringify(r.failed));
     const lead5 = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key: KEY, actor: 'lead' });

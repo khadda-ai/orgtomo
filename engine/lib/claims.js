@@ -78,7 +78,10 @@ export function observationOf(receipt, payload) {
         subjects: [obs.subject].filter(Boolean),
         value(field, op) {
           if (!field) return missing('name the field to compare');
-          if (!obs.fields || !(field in obs.fields)) return missing(`the receipt holds no value for ${field}`);
+          // Two things can be asked about the read itself: could the user read the record at all, and was it there.
+          if (field === '@readable') return { found: true, value: obs.readable !== false };
+          if (field === '@found') return { found: true, value: obs.found !== false };
+          if (!obs.fields || !(field in obs.fields)) return missing(obs.readable === false ? `the receipt holds no value for ${field}: the record or the field could not be read by this user. That it is refused can be asserted with --field @readable --op equals --expected false` : `the receipt holds no value for ${field}`);
           if ((obs.masked || []).includes(field)) return missing(`${field} is masked in this receipt, so its value cannot be compared`);
           if (op === 'changed' || op === 'unchanged') return obs.before && field in obs.before ? { found: true, value: { before: obs.before[field], after: obs.fields[field] } } : missing(`the receipt has no "before" value for ${field}`);
           return { found: true, value: obs.fields[field] };
@@ -99,7 +102,8 @@ export function observationOf(receipt, payload) {
         },
       };
     }
-    case 'apex-test': {
+    case 'apex-test':
+    case 'jest': {
       const methods = p.methods || [];
       return {
         subjects: [...methods.map((m) => m.name), ...new Set(methods.map((m) => m.name.split('.')[0]))],
@@ -107,6 +111,8 @@ export function observationOf(receipt, payload) {
           const mine = methods.filter((m) => m.name === subject || m.name.split('.')[0] === subject);
           if (!mine.length) return missing(`the test run holds no result for ${subject}`);
           if (field && field !== 'outcome') return missing('a test result has one field: outcome');
+          // a test that was skipped did not run: it is neither a pass nor a fail
+          if (mine.some((m) => m.outcome === 'skipped')) return missing(`${subject} was skipped in this run, so it shows nothing`);
           return { found: true, value: mine.every((m) => m.outcome === 'pass') ? 'pass' : 'fail' };
         },
       };
@@ -182,7 +188,9 @@ export function assertClaim(root, key, c, { actor = null } = {}) {
     const handed = deployedAt(t, r.org);
     if (handed && r.at <= handed) holds.push(`${c.receipt} is older than the human deploy to "${r.org}". Observe again after the deploy`);
     if (t.fresh_after?.[r.org] && r.at <= t.fresh_after[r.org]) holds.push(`${c.receipt} is older than the change a human made in "${r.org}". Observe again`);
-    if (!toolOk) holds.push(`${c.receipt} records a tool run that did not succeed, so nothing was observed`);
+    // A test run that reported its methods did observe something, also when a method failed: that failure is the observation.
+    const reported = ['apex-test', 'jest'].includes(r.kind) && (v.payload?.methods || []).length > 0;
+    if (!toolOk && !reported) holds.push(`${c.receipt} records a tool run that did not succeed, so nothing was observed`);
     const obs = observationOf(r, v.payload);
     if (!obs.subjects.includes(c.subject)) holds.push(`${c.receipt} is about ${obs.subjects.slice(0, 3).join(', ') || 'something else'}, not about ${c.subject}`);
     if (!holds.length) {
@@ -214,6 +222,26 @@ export function assertClaim(root, key, c, { actor = null } = {}) {
     return cid;
   });
   return getClaim(root, key, id);
+}
+
+/**
+ * A human decided that one failing check on a build was a false alarm (a
+ * flaky test, a record somebody else changed in between). The check is not
+ * deleted: it is marked as settled, with the reason and who said so, and no
+ * longer counts against the build. Only a FAIL that has a PASS twin on the same
+ * build can be settled this way.
+ */
+export function settleFlake(root, key, id, { reason, by = 'human' }) {
+  const s = db(root);
+  if (!String(reason || '').trim() || String(reason).trim().length < 20) fail('Say why this failing check is not a real failure, in a full sentence.', 'BAD_CLAIM');
+  return s.tx(() => {
+    const c = getClaim(root, key, id) || fail(`No claim ${id} on ${key}.`, 'NO_CLAIM');
+    if (c.status !== 'current' || c.outcome !== 'FAIL') fail(`${id} is not a current failing check.`, 'BAD_CLAIM');
+    const twin = listClaims(root, key, { current: true }).find((x) => x.outcome === 'PASS' && x.subject === c.subject && (x.field || '') === (c.field || '') && x.operator === c.operator && JSON.stringify(x.expected) === JSON.stringify(c.expected) && (x.scope.artifact || null) === (c.scope.artifact || null));
+    if (!twin) fail(`${id} has no passing check of the same thing on the same build. A failure nobody saw pass is a failure, not a flake.`, 'NOT_A_FLAKE');
+    s.run("UPDATE claims SET status = 'settled', revoked_at = ?, revoked_reason = ? WHERE ticket = ? AND id = ?", nowIso(), `settled as a flaky result by ${by}: ${String(reason).trim().slice(0, 300)} (passing twin: ${twin.id})`, key, id);
+    return getClaim(root, key, id);
+  });
 }
 
 /** Record that one thing rests on another (a pack on its claims, an approval on a plan, a verdict on a test run). */

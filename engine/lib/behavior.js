@@ -31,7 +31,7 @@ import { listReceipts } from './receipts.js';
 import { exists, readJson, readText, writeJson, listFiles, sha256File, sha256, nowIso, uniq, SOURCE_IGNORE } from './util.js';
 
 /** Kinds of change that always need to be an approved effect or a human decision. */
-export const SENSITIVE = ['email', 'recipient-change', 'notification', 'callout', 'async', 'platform-event', 'grant', 'access-removal', 'elevated-access', 'record-delete', 'removal', 'rule-deactivated', 'api-version', 'transaction'];
+export const SENSITIVE = ['test-weakened', 'email', 'recipient-change', 'notification', 'callout', 'async', 'platform-event', 'grant', 'access-removal', 'elevated-access', 'record-delete', 'removal', 'rule-deactivated', 'api-version', 'transaction'];
 
 const baseFile = (root, key) => path.join(layout(root).state, 'base', `${key}.json`);
 const sourceRoot = (root, cfg) => path.join(root, cfg.pipeline.source_dir || 'source', buildOrg(cfg).name);
@@ -118,6 +118,14 @@ function apexFacts(ref, now, before, { isTrigger }) {
   const out = [];
   const b = stripCode(now);
   const a = before === null ? '' : stripCode(before);
+  if (before !== null && /@isTest\b/i.test(before)) {
+    // A test that asserts less, or tests that are gone, make a red result green without the code being right.
+    const asserts = (x) => count(x, /\bAssert\s*\.\s*\w+\s*\(|\bSystem\s*\.\s*assert(Equals|NotEquals)?\s*\(/g);
+    const tests = (x) => count(x, /@isTest\s+(?:(?:static|private|public)\s+)+void\b|\btestMethod\b/gi);
+    if (tests(b) < tests(a)) out.push(fact(ref, 'tests', '-', 'test-weakened', `${tests(a) - tests(b)} test method(s) were removed (${tests(a)} before, ${tests(b)} now)`));
+    if (asserts(b) < asserts(a)) out.push(fact(ref, 'assertions', '-', 'test-weakened', `the tests assert less than before (${asserts(a)} assertions before, ${asserts(b)} now)`));
+    return out;
+  }
   for (const [kind, re, text] of APEX_MARKS) {
     const nb = count(b, re);
     const na = count(a, re);

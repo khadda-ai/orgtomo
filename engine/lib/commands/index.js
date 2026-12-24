@@ -9,6 +9,7 @@ import jobs from './jobs.js';
 import claim from './claim.js';
 import effects from './effects.js';
 import repair from './repair.js';
+import qa from './qa.js';
 
 export const COMMANDS = {
   migrate,
@@ -18,4 +19,5 @@ export const COMMANDS = {
   claim,
   effects,
   repair,
+  qa,
 };

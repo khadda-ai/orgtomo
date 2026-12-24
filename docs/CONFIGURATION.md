@@ -44,6 +44,16 @@ Two orgs, three or more: add as many entries as you have. Exactly one has role `
 | `api_version` | empty | Used for deploy packs when `sfdx-project.json` has no `sourceApiVersion` |
 | `keep_going` | true | The Lead does not stop between stages until a human gate |
 
+### Tests on this machine (0.4)
+
+```yaml
+local_tests:
+  jest: [npm, run, "test:unit", "--", "--", "--json", "--outputFile", "{out}"]
+  timeout_seconds: 600
+```
+
+`orgtomo qa jest <KEY>` runs this command in the source folder of the build org, without a shell, and reads the result file the runner writes (`{out}`, Jest's JSON format). The default is the `test:unit` script of a Salesforce DX project; what follows the second `--` goes to Jest itself. Change it when your project starts its component tests another way.
+
 ## safety.yaml
 
 | Key | Default | Meaning |

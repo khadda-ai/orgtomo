@@ -96,6 +96,7 @@ Read from the official documentation or from the installed Salesforce CLI (2.159
 | `sf org display --json` returns `username`, `id` and also `accessToken` | `OrgDisplayReturn` in the installed CLI | `identify` in `engine/lib/binding.js` keeps the user name and the org id and drops the rest |
 | The CLI keeps its logins under the home folder (`os.homedir()`) | `@salesforce/core` `Global` in the installed CLI | per-org login folders (`credentials.isolation: per-org`) |
 | MetadataComponentDependency is a Beta feature and returns "No more than 2000 records in a single query" | Tooling API Developer Guide, "MetadataComponentDependency" | the dependency witness is experimental and off by default |
+| `sfdx-lwc-jest` passes what follows `--` on to Jest, so `--json --outputFile <file>` reach it | Source of the installed package, version 7.9.0 (`src/utils/test-runner.js`); not run against a real component project | `orgtomo qa jest` reads the Jest result file; the command is configurable (`local_tests.jest`) |
 
 Not verified, and treated conservatively:
 

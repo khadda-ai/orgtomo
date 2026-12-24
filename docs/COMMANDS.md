@@ -58,6 +58,7 @@ Actions that only a person may take and that have no slash command of their own.
 | Action | Purpose |
 |---|---|
 | `orgtomo human accept-change <KEY> "<change id>" <why>` | Accept one change of behaviour that the approved plan did not list (an added e-mail, a changed recipient, a grant, a removal ...). The change id is shown in the gate report of the build. The decision holds for exactly the files as they are now |
+| `orgtomo human settle-flake <KEY> <CL-n> <why>` | Decide that one failing check was a false alarm, because the same check passed on the same build. The failing check stays in the list, marked as settled. Refused for a failure that never passed |
 | `orgtomo human reroute <KEY> <question\|bug\|feature\|config> <why>` | Move a ticket to another route. The work starts again at the first stage of the new route; earlier approvals and checks do not carry over |
 | `orgtomo human new-line <KEY> <what changed>` | Open a new line of work after an adopted change of the requirement. Its repair count starts at zero; the old line and its repairs stay on record. Refused when the requirement has not changed |
 
@@ -110,6 +111,17 @@ Before the engine deploys, runs or clicks something that cannot be taken back, i
 
 `orgtomo org deploy <KEY> <paths>` now does, in this order: check that the backups are unchanged; write the deploy down (an effect, keyed by the exact files); validate with a check-only run; send the deploy as a job; ask for its status until it ended; read the components back from the org and compare them with what was sent. The evidence carries the job id, the statuses and the digests of the files.  
 It stops with `DEPLOY_UNCERTAIN` (no known end), `DEPLOY_PARTIAL` (some components landed), `READBACK_MISMATCH` (the org holds something else) or `BACKUP_MISMATCH`, and blocks the ticket. Running the same command again looks at the job that exists first and sends nothing new while its end is unknown. The same files are never deployed twice.
+
+### The test matrix (0.4)
+
+`orgtomo qa matrix <KEY>` prints the cases the engine derived for the ticket: per acceptance criterion `positive`, and as far as they apply `negative`, `boundary`, `denied`, `repeat`, `rollback`; once per ticket `bulk`; and one `preserved` row for each thing the ticket says must not change. Each row says why it is there.  
+`orgtomo qa coverage <KEY> [--org <org>]` shows, for the last QA report of that org, which rows are covered by a check of the engine, which are not, which were set aside and why, and which kinds of probe the change needs.  
+`orgtomo qa delta <KEY> <org>` compares the QA run in a target org with the one in the build org: same plan, same build, same cases, same tests.  
+`orgtomo qa jest <KEY> [test file ...]` runs the component (Jest) tests of the build org's source folder on this machine and stores what the runner reported as evidence of kind `jest`. The command it runs is `local_tests.jest` in `pipeline.yaml`.
+
+In the QA contract, `matrix` maps each row to its own check: `{ "row": "M2", "check": "CL-7" }`, or sets it aside: `{ "row": "M4", "status": "not-applicable", "reason": "..." }`. A positive row cannot be set aside.
+
+A passing report also needs the kind of probe the change calls for (a saved record for a trigger, a flow or a validation rule; Jest and the real page for a component; a named test user for an access change), a second look at every failing check of the reproduction, and a result for every planned test. A check that failed and then passed on the same build stays a failure until a human settles it.
 
 ### Repairs and target failures (0.4)
 

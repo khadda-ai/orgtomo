@@ -63,3 +63,9 @@ baseline:
   max_test_classes: 40       # a longer regression list is a human decision before it is run
 
 keep_going: true             # the Lead does not stop between stages until a human gate
+
+# Tests that run on this machine (not in an org). "orgtomo qa jest <KEY>" runs this command in the source folder of
+# the build org and stores what the runner reported. {out} is the file the runner writes its result to (Jest JSON).
+local_tests:
+  jest: [npm, run, "test:unit", "--", "--", "--json", "--outputFile", "{out}"]
+  timeout_seconds: 600

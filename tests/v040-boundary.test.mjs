@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { makeWorkspace, cleanup, use, fakeState, copyDir, writeOut, claimTestPassed, HERE } from './helpers.mjs';
+import { makeWorkspace, cleanup, use, fakeState, copyDir, writeOut, coverMatrix, HERE } from './helpers.mjs';
 import { runStoryTicket } from './fixtures/story-ticket.mjs';
 import { readSfJournal } from './fixtures/sim.mjs';
 import * as T from '../engine/lib/ticket.js';
@@ -298,7 +298,8 @@ test('logins and production: by default production is not connected: the hand-ov
     T.recordParity(root, cfg, 'PRD-1', O.parity(root, cfg, { key: 'PRD-1', org: 'uat', components: comps }));
     O.canary(root, cfg, 'uat');
     const utr = O.apexTest(root, cfg, { org: 'uat', classes: ['CaseServiceTest'], key: 'PRD-1', actor: 'tester' });
-    writeOut(ws, 'PRD-1', '05-qa-uat', { key: 'PRD-1', org: 'uat', results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof: [utr.evidence], checks: [claimTestPassed(ws, 'PRD-1', 'AC1', utr.evidence, { org: 'uat' })] }], regression: [{ name: 'CaseServiceTest.appliesEscalationInBulk', outcome: 'pass', evidence: utr.evidence }], repro_rerun: { outcome: 'fixed', proof: [utr.evidence] }, bulk: { tested: true, records: 200, proof: [utr.evidence] }, verdict: 'pass', failures: [], claims: [{ id: 'C1', text: 'CaseServiceTest passes in the org after the change.', proof: [utr.evidence] }] });
+    const ucov = coverMatrix(ws, 'PRD-1', { org: 'uat' });
+    writeOut(ws, 'PRD-1', '05-qa-uat', { key: 'PRD-1', org: 'uat', matrix: ucov.matrix, results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof: [utr.evidence], checks: ucov.checks }], regression: [{ name: 'CaseServiceTest.appliesEscalationInBulk', outcome: 'pass', evidence: utr.evidence }], repro_rerun: { outcome: 'fixed', proof: [utr.evidence] }, bulk: { tested: true, records: 200, proof: [utr.evidence] }, verdict: 'pass', failures: [], claims: [{ id: 'C1', text: 'CaseServiceTest passes in the org after the change.', proof: [utr.evidence] }] });
     assert.equal(T.submit(root, cfg, 'PRD-1', 'handoff', { actor: 'tester' }).passed, true);
     // production: a pack and a hand checklist; the human's word is recorded; nothing is compared
     pack = buildPack(root, cfg, 'PRD-1');

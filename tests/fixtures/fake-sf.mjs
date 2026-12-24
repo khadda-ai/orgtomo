@@ -136,7 +136,8 @@ if (topic.startsWith('config set')) {
 }
 if (topic.startsWith('apex run test')) {
   const classes = flags('--class-names');
-  const tests = classes.flatMap((c) => [{ ApexClass: { Name: c }, MethodName: 'appliesEscalationInBulk', Outcome: (state.failing_tests || []).includes(c) ? 'Fail' : 'Pass', Message: (state.failing_tests || []).includes(c) ? 'Assertion Failed' : null }]);
+  const failing = (c, m) => (state.failing_tests || []).includes(c) || (state.failing_tests || []).includes(`${c}.${m}`);
+  const tests = state.test_timeout ? [] : classes.flatMap((c) => (state.test_methods?.[c] || ['appliesEscalationInBulk']).map((m) => ({ ApexClass: { Name: c }, MethodName: m, Outcome: failing(c, m) ? 'Fail' : 'Pass', Message: failing(c, m) ? 'Assertion Failed' : null })));
   out({ summary: { testRunCoverage: '91%' }, tests });
 }
 if (topic.startsWith('apex run')) {

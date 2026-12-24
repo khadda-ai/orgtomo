@@ -585,7 +585,7 @@ export function observeRecord(root, cfg, { org: orgName, object, id, fields = []
   }
   const payload = { subject: id, object, found: Boolean(raw), readable: !denied, fields: values, masked, ...(prior ? { before: prior, before_receipt: before } : {}), ...(denied ? { not_readable: String(r.message).slice(0, 300) } : {}) };
   const ev = addEvidence(root, key, {
-    kind: 'record-read', org: orgName, actor, ok: !denied, command: q,
+    kind: 'record-read', org: orgName, actor, ok: true, command: q,
     summary: denied ? `${object} ${id} is not readable${as ? ` as ${as.name}` : ''} on ${orgName}` : raw ? `${fields.length} field(s) of ${object} ${id} read${as ? ` as ${as.name}` : ''} on ${orgName}` : `${object} ${id} not found on ${orgName}`,
     payload, meta: { object, subject: id, persona: as?.name || null, found: Boolean(raw) }, scope: { ...scopeOf(receipt), ...(as ? { persona: as } : {}) },
   });

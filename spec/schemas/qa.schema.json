@@ -183,6 +183,35 @@
     },
     "explain": {
       "$ref": "_defs#/$defs/explain"
+    },
+    "matrix": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "row"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "type": "string",
+            "pattern": "^M[0-9]+$"
+          },
+          "check": {
+            "type": "string",
+            "pattern": "^CL-[0-9]+$"
+          },
+          "status": {
+            "enum": [
+              "covered",
+              "not-applicable"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

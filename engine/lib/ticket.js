@@ -24,6 +24,7 @@ import { reconcileJobs } from './leases.js';
 import { reconcileReceipts } from './receipts.js';
 import { recordIntent, currentIntent } from './acceptance.js';
 import { recordBase } from './behavior.js';
+import { storeMatrix, writeManifest, manifestOf, manifestDelta } from './qamatrix.js';
 import { recordDecision, endDecisions, fileDigest, mayApprove, observedActor } from './decisions.js';
 import { routeOf, stagesFor, nextStageId, reproModeFor, NEVER_LITE, ROUTES } from './routes.js';
 import { exists, readJson, writeJson, writeText, readText, appendLine, nowIso, fail, formatFrontmatter, listFiles, sha256, uniq } from './util.js';
@@ -276,6 +277,7 @@ export function submit(root, cfg, key, stageId, { actor } = {}) {
     save(root, t, { event: 'gates_failed', stage: stageId, gates: failed.map((r) => r.id) });
     return { passed: false, failed, next: `Gates failed. Fix exactly what vault/tickets/${key}/verify-${stageId}.md lists, then submit again (attempt ${st.attempts + 1} of ${max}).` };
   }
+  if (stageId === 'test' && ctx.contract?.org) { try { writeManifest(root, cfg, key, ctx.contract, results); } catch { /* the manifest is a record for the comparison of orgs; the gates decided */ } }
   // What passed the gates is this exact file. An approval later is an approval of this digest.
   st.checked_digest = fileDigest(path.join(layout(root).ticketDir(key), `${def.output}.json`));
   if (st.attempts === 1) observe(root, { ticket: key, stage: stageId, agent: def.owner, kind: 'good', source: 'gate', signature: `first-pass:${stageId}`, fact: `All ${results.length} gates of ${stageId} passed on the first attempt.` });
@@ -392,6 +394,7 @@ function finishStage(root, cfg, t, def) {
   t.stage = nextStageId(root, t, def.id);
   // Before the first file is edited: remember what the source looked like, so that the build can be compared with it.
   if (t.stage === 'build') { try { recordBase(root, cfg, key); } catch { /* no source folder yet: the build gate says so */ } }
+  if (t.stage === 'build' || t.stage === 'test') { try { storeMatrix(root, cfg, key); } catch { /* derived again when the test gate runs */ } }
   if (t.stage === 'handoff') return enterHandoff(root, cfg, t);
   if (t.stage === 'done') {
     t.status = 'done';
@@ -416,6 +419,10 @@ function classifyFailure(root, t, stageId, c, orgName) {
   const failedClaims = listClaims(root, t.key, { current: true }).filter((x) => x.outcome === 'FAIL' && x.scope.org === orgName && (!artifact || x.scope.artifact === artifact.id));
   const cited = [...(c.results || []).filter((r) => r.outcome === 'fail').flatMap((r) => r.proof || []), ...(c.regression || []).filter((r) => r.outcome === 'fail').map((r) => r.evidence), ...(c.repro_rerun?.outcome === 'still_failing' ? c.repro_rerun.proof || [] : [])];
   const failedRuns = cited.map((id) => byId.get(id)).filter((e) => e && e.org === orgName && e.kind === 'apex-test' && e.ok === false && (!artifact || artifact.org !== e.org || e.at > artifact.at));
+  // The same check failed and passed on this build, with nothing changed in between: nobody knows which one is true.
+  const passed = listClaims(root, t.key, { current: true }).filter((x) => x.outcome === 'PASS' && x.scope.org === orgName && (!artifact || x.scope.artifact === artifact.id));
+  const twin = (a) => passed.some((b) => b.subject === a.subject && (b.field || '') === (a.field || '') && b.operator === a.operator && JSON.stringify(b.expected) === JSON.stringify(a.expected));
+  if (failedClaims.length && failedClaims.every(twin) && !failedRuns.length) return { kind: 'untrusted-assertion', acceptance: [], flaky: failedClaims.map((x) => x.id) };
   if (failedClaims.length || failedRuns.length) return { kind: 'failed-assertion', acceptance: uniq(failedClaims.map((x) => x.acceptance).filter(Boolean)) };
   const said = new Set((c.failures || []).map((x) => x.kind).filter(Boolean));
   if (said.size === 1 && said.has('missing-data')) return { kind: 'missing-data', acceptance: [] };
@@ -538,9 +545,19 @@ function submitRetest(root, cfg, t, { actor }) {
   const def = { id: 'handoff', contract: 'qa', output: `05-qa-${target.org}` };
   const ctx = ctxFor(root, cfg, t, def, def.output);
   if (ctx.contract?.__invalid_json) ctx.contract = null;
-  const results = runGates(ctx, ['contract', 'evidence', 'assertion-referee', 'claim-proof', 'data-safe']);
+  // The same assurance as in the build org: the gates of the test stage, applied to the report of the target org.
+  const testGates = stagesOf(root).find((s) => s.id === 'test')?.gates || ['contract', 'evidence', 'assertion-referee', 'claim-proof', 'data-safe'];
+  const results = runGates(ctx, testGates);
   const wrongOrg = ctx.contract && ctx.contract.org !== target.org ? [{ id: 'org', type: 'org-check', ok: false, details: [`the retest must run in ${target.org}, the contract says ${ctx.contract.org}`], why: 'Retest runs in the target org.' }] : [];
-  const all = [...results, ...wrongOrg];
+  // Both runs must belong to the same plan, the same build and the same requirement, and the run here must not have left out what the build org ran.
+  const link = [];
+  if (ctx.contract && !results.some((r) => !r.ok) && !wrongOrg.length) {
+    const mine = writeManifest(root, cfg, t.key, ctx.contract, results);
+    const delta = manifestDelta(manifestOf(root, t.key, buildOrg(cfg).name), mine);
+    target.qa_delta = delta;
+    if (ctx.contract.verdict === 'pass' && delta.length) link.push({ id: 'same-assurance', type: 'diff', ok: false, details: delta, why: `The test run in ${target.org} gives the same assurance as the one in ${buildOrg(cfg).name}: same plan, same build, same cases, same tests.` });
+  }
+  const all = [...results, ...wrongOrg, ...link];
   writeGateReport(root, t, `handoff-${target.org}`, all);
   const failed = all.filter((r) => !r.ok);
   if (failed.length) { save(root, t, { event: 'gates_failed', stage: `handoff-${target.org}`, gates: failed.map((r) => r.id) }); return { passed: false, failed, next: `Fix what verify-handoff-${target.org}.md lists and submit again.` }; }

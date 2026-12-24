@@ -19,6 +19,7 @@ import { routeOf, reproModeFor } from './routes.js';
 import { behaviourCheck } from './behavior.js';
 import { checkConventions } from './conventions.js';
 import { platformChecks, planPlatformProblems } from './sfchecks.js';
+import { matrixCoverage, probeCoverage } from './qamatrix.js';
 
 const pass = (details = []) => ({ ok: true, details });
 const failG = (details, extra = {}) => ({ ok: false, details: [].concat(details), ...extra });
@@ -508,9 +509,62 @@ export const GATES = {
         else if (a.outcome === 'HOLD') problems.push(`${a.id}: the engine could not accept the proof (${a.claims.filter((id) => byId.get(id).outcome === 'HOLD').map((id) => `${id}: ${byId.get(id).reasons[0]}`).join('; ')})`);
         else if (!cited.some((id) => a.claims.includes(id))) problems.push(`${a.id}: no result names its check in "checks" (${a.claims.join(', ')})`);
       }
+      // A failing check that belongs to no single criterion (a bulk case, something that had to stay as it was) stands too, named in the report or not.
+      for (const x of claims.filter((y) => y.status === 'current' && y.outcome === 'FAIL' && !y.acceptance && isFresh(y) && (!c.org || y.scope.org === c.org))) problems.push(`${x.id}: the engine's check of ${x.subject}${x.field ? `.${x.field}` : ''} failed on this build (expected ${JSON.stringify(x.expected)}, the org holds ${JSON.stringify(x.actual)}), so the verdict cannot be pass. A failing check stands, also when the report does not name it`);
     }
     const n = status.filter((a) => a.outcome === 'PASS').length;
     return problems.length ? failG(problems) : pass([`${n} of ${status.length} acceptance criteria checked by the engine against ${c.org}`]);
+  },
+
+  qaMatrix(ctx) {
+    const c = ctx.contract;
+    const cov = matrixCoverage(ctx.root, ctx.cfg, ctx.key, c);
+    const probes = probeCoverage(ctx.root, ctx.key, c, ctx.read('03-plan'), ctx.read('04-build')?.components || []);
+    // What is covered, what is not and what was set aside is kept for the Reviewer, whatever the verdict.
+    fs.writeFileSync(path.join(ctx.dir, `qa-coverage-${c.org}.json`), JSON.stringify({ org: c.org, matrix: cov.digest, rows: cov.rows, probes }, null, 2) + '\n');
+    const problems = [...cov.problems];
+    if (c.verdict === 'pass') {
+      for (const r of cov.uncovered) problems.push(`${r.id} (${r.acceptance ? `${r.acceptance}, ` : ''}${r.kind}): ${r.why}. Not covered: ${r.note}`);
+      for (const p of probes.filter((x) => !x.ok)) problems.push(`probe "${p.probe}": ${p.why}. Missing: ${p.satisfied_by}`);
+    }
+    const covered = cov.rows.filter((r) => r.status === 'covered').length;
+    return problems.length ? failG(problems) : pass([`${covered} of ${cov.rows.length} case(s) of the matrix covered by a check of the engine in ${c.org}`, ...cov.set_aside.map((r) => `${r.id} (${r.kind}) was set aside: ${r.reason}`)]);
+  },
+
+  falseGreen(ctx) {
+    const c = ctx.contract;
+    if (c.verdict !== 'pass') return pass(['the report does not claim a pass']);
+    const problems = [];
+    const claims = listClaims(ctx.root, ctx.key);
+    const isFresh = freshness(ctx.root, ctx.key);
+    const live = claims.filter((x) => x.status === 'current' && isFresh(x) && (!c.org || x.scope.org === c.org));
+    // 1. Red before green: what the reproduction showed failing is looked at again, the same way, and passes now.
+    const repro = ctx.read('02-repro');
+    const b = buildOrg(ctx.cfg).name;
+    if (repro?.mode === 'bug' && c.org === b) {
+      const byId = new Map(claims.map((x) => [x.id, x]));
+      for (const id of repro.checks || []) {
+        const red = byId.get(id);
+        if (!red || red.outcome !== 'FAIL') continue;
+        const same = (x) => x.subject === red.subject && (x.field || '') === (red.field || '') && x.operator === red.operator && JSON.stringify(x.expected) === JSON.stringify(red.expected) && (x.scope.want?.persona || null) === (red.scope.want?.persona || null);
+        if (!live.some((x) => same(x) && x.outcome === 'PASS')) problems.push(`${id} showed the bug (${red.subject}${red.field ? `.${red.field}` : ''} was ${JSON.stringify(red.actual)}, expected ${JSON.stringify(red.expected)}). The same check was not made again on this build. Read the same record again and assert the same expectation: only then is it known that this red turned green`);
+      }
+    }
+    // 2. A result that failed and then passed on the same build, with nothing changed in between.
+    const groups = new Map();
+    for (const x of live) { const k = [x.acceptance, x.subject, x.field, x.operator, JSON.stringify(x.expected), x.scope.want?.persona].join('|'); groups.set(k, [...(groups.get(k) || []), x]); }
+    for (const g of groups.values()) if (g.some((x) => x.outcome === 'FAIL') && g.some((x) => x.outcome === 'PASS')) problems.push(`${g.map((x) => `${x.id} ${x.outcome}`).join(', ')}: the same check failed and passed on the same build. That is not a pass. A human looks at it (orgtomo human settle-flake ${ctx.key} <claim id> <why>), or the cause is found`);
+    // 3. A planned test with no result, and a result that did not run.
+    const plan = ctx.read('03-plan');
+    const have = new Set(c.results.map((r) => r.test));
+    for (const t of plan?.tests || []) if (!have.has(t.id)) problems.push(`the planned test ${t.id} (${t.kind}) has no result in this report. A test that was left out is said so (outcome "blocked", with the reason), never dropped`);
+    for (const r of c.results.filter((x) => x.outcome === 'blocked')) problems.push(`${r.test} did not run (${r.notes || 'blocked'}): a report with a test that did not run is not a pass`);
+    // 4. A test run that is cited as passing and returned no method (a timeout, a queued run).
+    for (const id of new Set(c.results.filter((r) => r.outcome === 'pass').flatMap((r) => r.proof))) {
+      const e = ev(ctx, id);
+      if (e?.kind === 'apex-test' && /^0\/0 /.test(e.summary || '')) problems.push(`${id} is a test run that returned no result (it timed out or is still queued). It proves nothing`);
+    }
+    return problems.length ? failG(problems) : pass();
   },
 
   rerun(ctx) {

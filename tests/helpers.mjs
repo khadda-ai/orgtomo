@@ -8,8 +8,9 @@ import { loadConfig } from '../engine/lib/config.js';
 import { layout } from '../engine/lib/paths.js';
 import { stringify } from '../engine/lib/yaml.js';
 import { closeStore } from '../engine/lib/store.js';
-import { assertClaim } from '../engine/lib/claims.js';
-import { observeRecord } from '../engine/lib/org.js';
+import { assertClaim, listClaims } from '../engine/lib/claims.js';
+import { observeRecord, apexTest } from '../engine/lib/org.js';
+import { deriveMatrix } from '../engine/lib/qamatrix.js';
 
 /** What a plan says about the platform when it changes automation (since 0.4), and the bulk test that goes with it. */
 export const PLAN_PLATFORM = { access: 'The class is declared with sharing; its query and update respect the permissions of the user.', bulk: 'The method takes the whole list of the save and updates it once.', errors: 'A failed update throws, and the save fails with the message of the error.' };
@@ -74,6 +75,13 @@ export const writeOut = (ws, key, name, contract, md, { raw = false } = {}) => {
   // the older suites get that default here; a test about that gate itself writes its plan with writeRaw.
   if (!raw && name === '03-plan' && Array.isArray(contract.components) && Array.isArray(contract.tests)) contract = { ...contract, platform: contract.platform || PLAN_PLATFORM, tests: contract.tests.some((t) => t.kind === 'bulk') ? contract.tests : [...contract.tests, BULK_TEST] };
   const dir = ws.L.ticketDir(key);
+  // ... and a passing QA report names every test of the plan. The older fixtures report one result; the planned
+  // tests they do not name are reported here with the same proof (a test about that rule uses writeRaw).
+  if (!raw && /^05-qa/.test(name) && contract.verdict === 'pass' && Array.isArray(contract.results) && contract.results.length) {
+    const plan = fs.existsSync(path.join(dir, '03-plan.json')) ? JSON.parse(fs.readFileSync(path.join(dir, '03-plan.json'), 'utf8')) : null;
+    const have = new Set(contract.results.map((r) => r.test));
+    contract = { ...contract, results: [...contract.results, ...(plan?.tests || []).filter((t) => !have.has(t.id)).map((t) => ({ test: t.id, covers: [], outcome: 'pass', proof: contract.results[0].proof }))] };
+  }
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(contract, null, 2));
   fs.writeFileSync(path.join(dir, `${name}.md`), md || `# ${name}\n\nThis file explains the result of the stage for a human reader in enough words to be useful.\n`);
@@ -95,6 +103,40 @@ export function claimTestPassed(ws, key, ac, evidenceId, { org = 'dev', subject 
   return c.id;
 }
 /**
+ * Cover every row of the engine's test matrix of a ticket with its own check, the way a Tester has to since 0.4:
+ * one test method per case, run in the org, and one claim per row. A row about a refused user is observed as that user.
+ * @returns {{checks: string[], matrix: {row: string, check: string}[], run: string}} for "checks" of a result and "matrix" of the QA contract
+ */
+export function coverMatrix(ws, key, { org = 'dev', actor = 'tester', setAside = {} } = {}) {
+  const m = deriveMatrix(ws.root, ws.cfg, key);
+  const method = (r) => `${r.kind}${r.acceptance ? `_${r.acceptance}` : ''}_${r.id}`;
+  const state = JSON.parse(fs.readFileSync(ws.stateFile, 'utf8'));
+  fakeState(ws, { test_methods: { ...(state.test_methods || {}), CaseMatrixTest: m.rows.map(method) } });
+  const run = apexTest(ws.root, ws.cfg, { org, classes: ['CaseMatrixTest'], key, actor });
+  const checks = [];
+  const matrix = [];
+  for (const r of m.rows) {
+    if (setAside[r.kind]) { matrix.push({ row: r.id, status: 'not-applicable', reason: setAside[r.kind] }); continue; }
+    let c;
+    if (r.kind === 'denied') {
+      // refused for the user it is about: the record cannot be read as that user
+      const id = '500000000000099AAA';
+      const seen = observeRecord(ws.root, ws.cfg, { org, object: 'Case', id, fields: ['Subject'], key, actor, persona: r.persona });
+      c = assertClaim(ws.root, key, { acceptance: r.acceptance, subject: id, field: '@readable', operator: 'equals', expected: seen.readable, receipt: seen.evidence, org, persona: r.persona }, { actor });
+    } else if (r.kind === 'repeat') {
+      // saved a second time: the saved record is read back from the org, which is also the look at a real save that a trigger or a flow needs
+      const id = '500000000000077AAA';
+      fakeState(ws, { queries: { ...JSON.parse(fs.readFileSync(ws.stateFile, 'utf8')).queries, [`FROM Case WHERE Id = '${id}'`]: [{ attributes: { type: 'Case' }, Id: id, Escalation_Reason__c: 'Auto' }] } });
+      const seen = observeRecord(ws.root, ws.cfg, { org, object: 'Case', id, fields: ['Escalation_Reason__c'], key, actor });
+      c = assertClaim(ws.root, key, { acceptance: r.acceptance, subject: id, field: 'Escalation_Reason__c', operator: 'equals', expected: 'Auto', receipt: seen.evidence, org }, { actor });
+    } else c = assertClaim(ws.root, key, { ...(r.acceptance ? { acceptance: r.acceptance } : {}), subject: `CaseMatrixTest.${method(r)}`, field: 'outcome', operator: 'equals', expected: 'pass', receipt: run.evidence, org, critical: Boolean(r.acceptance) }, { actor });
+    if (c.outcome !== 'PASS') throw new Error(`matrix row ${r.id} (${r.kind}): claim ${c.id} is ${c.outcome}: ${c.reasons.join('; ')}`);
+    checks.push(c.id); matrix.push({ row: r.id, check: c.id });
+  }
+  return { checks, matrix, run: run.evidence };
+}
+
+/**
  * Reproduce a failure the way the engine accepts it since 0.4: the saved record is read twice, the expected value is
  * asserted, and the engine's check says FAIL both times. Returns the claim ids for "checks" of the repro contract.
  */
@@ -110,6 +152,28 @@ export function claimReproFailure(ws, key, { ac = 'AC1', org = 'dev', field = 'E
     ids.push(c.id); proof.push(seen.evidence);
   }
   return { checks: ids, proof, record: id };
+}
+/**
+ * What the reproduction showed failing is read again on the current build and asserted the same way: now it passes.
+ * @returns {string[]} the claim ids (empty when the ticket has no reproduction checks)
+ */
+export function recheckRepro(ws, key, { org = 'dev', actor = 'tester', holds = null } = {}) {
+  const repro = JSON.parse(fs.existsSync(path.join(ws.L.ticketDir(key), '02-repro.json')) ? fs.readFileSync(path.join(ws.L.ticketDir(key), '02-repro.json'), 'utf8') : '{}');
+  // only what was seen in a record is read again here; a test about another kind of observation (a query, a job) makes its own second check
+  const red = listClaims(ws.root, key).filter((c) => (repro.checks || []).includes(c.id) && c.outcome === 'FAIL' && c.scope.kind === 'record-read');
+  const done = new Set();
+  const out = [];
+  for (const r of red) {
+    const k = `${r.subject} ${r.field}`;
+    if (done.has(k)) continue;
+    done.add(k);
+    fakeState(ws, { queries: { ...JSON.parse(fs.readFileSync(ws.stateFile, 'utf8')).queries, [`FROM Case WHERE Id = '${r.subject}'`]: [{ attributes: { type: 'Case' }, Id: r.subject, [r.field]: holds }] } });
+    const seen = observeRecord(ws.root, ws.cfg, { org, object: 'Case', id: r.subject, fields: [r.field], key, actor, persona: r.scope.want?.persona || null });
+    const c = assertClaim(ws.root, key, { acceptance: r.acceptance, subject: r.subject, field: r.field, operator: r.operator, expected: r.expected, receipt: seen.evidence, org, ...(r.scope.want?.persona ? { persona: r.scope.want.persona } : {}) }, { actor });
+    if (c.outcome !== 'PASS') throw new Error(`recheck of ${r.id}: claim ${c.id} is ${c.outcome}: ${c.reasons.join('; ')}`);
+    out.push(c.id);
+  }
+  return out;
 }
 export const SELF_REVIEW = { elsewhere: 'Searched the Brain for other writers of Escalation_Reason__c: none besides CaseService.', intent: 'No setting or comment says Medium cases are meant to be escalated.', withdrawn: [] };
 export const cleanup = (ws) => { closeStore(ws.root); fs.rmSync(ws.root, { recursive: true, force: true }); };

@@ -114,7 +114,12 @@
               "data",
               "negative",
               "bulk",
-              "regression"
+              "regression",
+              "permission",
+              "flow",
+              "callout",
+              "async",
+              "jest"
             ]
           },
           "description": {
@@ -240,6 +245,7 @@
         "properties": {
           "kind": {
             "enum": [
+              "test-weakened",
               "email",
               "recipient-change",
               "notification",

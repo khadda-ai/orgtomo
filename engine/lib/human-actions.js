@@ -15,6 +15,7 @@ import { human, loadTicket } from './ticket.js';
 import { layout } from './paths.js';
 import { behaviourFacts, componentDigest } from './behavior.js';
 import { recordDecision } from './decisions.js';
+import { settleFlake } from './claims.js';
 import { readJson } from './util.js';
 import { fail } from './util.js';
 
@@ -56,8 +57,22 @@ function acceptChange(root, cfg, words, { source }) {
 acceptChange.summary = 'Accept one change of behaviour that the approved plan did not list (an added e-mail, a changed recipient, a grant ...), for exactly the files as they are now.';
 acceptChange.usage = '<KEY> "<change id>" <why>';
 
+/** orgtomo human settle-flake <KEY> <CL-n> <why> */
+function settleFlakeAction(root, cfg, words, { source }) {
+  const key = keyOf(words);
+  const id = words.find((w) => /^CL-[0-9]+$/.test(w)) || fail('Name the failing check (CL-n).');
+  const why = restOf(words, [id]);
+  const c = settleFlake(root, key, id, { reason: why, by: source });
+  const t = loadTicket(root, key);
+  recordDecision(root, { ticket: key, verb: 'settle-flake', stage: t.stage, target: id, ticket_rev: t.rev, source, note: why });
+  return { ticket: key, settled: c.id, was: 'FAIL', note: c.revoked_reason, visible: 'The check stays in the list of claims, marked as settled.' };
+}
+settleFlakeAction.summary = 'Decide that one failing check was a false alarm because the same check passed on the same build. The failing check stays on record, marked as settled.';
+settleFlakeAction.usage = '<KEY> <CL-n> <why>';
+
 export const HUMAN_ACTIONS = {
   'accept-change': acceptChange,
+  'settle-flake': settleFlakeAction,
   reroute,
   'new-line': newLine,
 };

@@ -5,7 +5,7 @@
 // a failing retest in the target org).
 import fs from 'node:fs';
 import path from 'node:path';
-import { writeOut, intakeOf, SELF_REVIEW, claimTestPassed, claimReproFailure, fakeState, copyDir } from '../helpers.mjs';
+import { writeOut, writeRaw, intakeOf, SELF_REVIEW, coverMatrix, recheckRepro, claimReproFailure, fakeState, copyDir } from '../helpers.mjs';
 import * as T from '../../engine/lib/ticket.js';
 import * as O from '../../engine/lib/org.js';
 import * as B from '../../engine/lib/brain.js';
@@ -114,17 +114,26 @@ export function driver(ws, key, { type = 'bug', reportedAs = null } = {}) {
       if (r.passed) { lead('build'); approve('build'); }
       return { ...r, deploy: dep.evidence, builds };
     },
-    /** fail: the test run really fails, and the report says so. */
-    test({ fail = false, more = {} } = {}) {
+    /**
+     * fail: the test run really fails, and the report says so. mutate(report, coverage): change the report before it is
+     * written (a test about a gate removes or bends something). expectPass false: return the gate result. cover: options for coverMatrix.
+     * recheck false: do not look again at what the reproduction showed failing. raw: write the report exactly as it is (writeOut adds a result for every planned test the report does not name).
+     */
+    test({ fail = false, more = {}, mutate = null, expectPass = true, cover = {}, raw = false, recheck = true } = {}) {
       failing(fail);
       const tr = O.apexTest(root, cfg(), { org: 'dev', classes: ['CaseServiceTest'], key, actor: 'tester' });
       const rr = q('tester', "SELECT Id, Escalation_Reason__c FROM Case WHERE Subject = 'Orgtomo retest medium case' LIMIT 1");
       failing(false);
       const isBug = T.loadTicket(root, key).route === 'bug';
-      writeOut(ws, key, '05-qa', fail
+      const cov = fail ? null : coverMatrix(ws, key, cover);
+      const again = fail || !isBug || !recheck ? [] : recheckRepro(ws, key);
+      const report = fail
         ? { key, org: 'dev', results: [{ test: 'T1', covers: ['AC1'], outcome: 'fail', proof: [tr.evidence] }], regression: [{ name: TEST, outcome: 'fail', evidence: tr.evidence }], repro_rerun: { outcome: isBug ? 'still_failing' : 'not_applicable', proof: isBug ? [rr] : [] }, bulk: { tested: false, records: 0 }, verdict: 'fail', failures: [{ test: 'T1', why: 'Medium cases still get the reason Auto after the change.', suspected_stage: 'build', kind: 'assertion', proof: [tr.evidence] }], claims: [{ id: 'C1', text: 'CaseServiceTest fails in dev after the change.', proof: [tr.evidence] }], ...more }
-        : { key, org: 'dev', results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof: [tr.evidence], checks: [claimTestPassed(ws, key, 'AC1', tr.evidence)] }], regression: [{ name: TEST, outcome: 'pass', evidence: tr.evidence }], repro_rerun: { outcome: isBug ? 'fixed' : 'not_applicable', proof: isBug ? [rr] : [] }, bulk: { tested: true, records: 200, proof: [tr.evidence] }, verdict: 'pass', failures: [], claims: [{ id: 'C1', text: 'CaseServiceTest passes in dev after the change.', proof: [tr.evidence] }], ...more });
-      const r = must('test', 'tester');
+        : { key, org: 'dev', matrix: cov.matrix, results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof: [tr.evidence], checks: [...cov.checks, ...again] }], regression: [{ name: TEST, outcome: 'pass', evidence: tr.evidence }], repro_rerun: { outcome: isBug ? 'fixed' : 'not_applicable', proof: isBug ? [rr] : [] }, bulk: { tested: true, records: 200, proof: [tr.evidence] }, verdict: 'pass', failures: [], claims: [{ id: 'C1', text: 'CaseServiceTest passes in dev after the change.', proof: [tr.evidence] }], ...more };
+      if (mutate) mutate(report, cov, { run: tr.evidence, again });
+      (raw ? writeRaw : writeOut)(ws, key, '05-qa', report);
+      const r = expectPass ? must('test', 'tester') : submit('test', 'tester');
+      if (!r.passed) return r;
       const after = lead('test') || r;
       return { ...r, ...after, run: tr.evidence };
     },
@@ -152,11 +161,14 @@ export function driver(ws, key, { type = 'bug', reportedAs = null } = {}) {
       return { ...p, ...T.recordParity(root, cfg(), key, p) };
     },
     /** The retest in the target org. fail: the org holds the wrong value, the engine's check says FAIL, the report says so. */
-    retest(org, { fail = false } = {}) {
+    retest(org, { fail = false, mutate = null, cover = {} } = {}) {
       O.canary(root, cfg(), org);
       const tr = O.apexTest(root, cfg(), { org, classes: ['CaseServiceTest'], key, actor: 'tester' });
       if (!fail) {
-        writeOut(ws, key, `05-qa-${org}`, { key, org, results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof: [tr.evidence], checks: [claimTestPassed(ws, key, 'AC1', tr.evidence, { org })] }], regression: [{ name: TEST, outcome: 'pass', evidence: tr.evidence }], repro_rerun: { outcome: 'fixed', proof: [tr.evidence] }, bulk: { tested: true, records: 200, proof: [tr.evidence] }, verdict: 'pass', failures: [], claims: [{ id: 'C1', text: `CaseServiceTest passes in ${org} after the deploy.`, proof: [tr.evidence] }] });
+        const cov = coverMatrix(ws, key, { org, ...cover });
+        const report = { key, org, matrix: cov.matrix, results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof: [tr.evidence], checks: cov.checks }], regression: [{ name: TEST, outcome: 'pass', evidence: tr.evidence }], repro_rerun: { outcome: 'fixed', proof: [tr.evidence] }, bulk: { tested: true, records: 200, proof: [tr.evidence] }, verdict: 'pass', failures: [], claims: [{ id: 'C1', text: `CaseServiceTest passes in ${org} after the deploy.`, proof: [tr.evidence] }] };
+        if (mutate) mutate(report, cov, { run: tr.evidence });
+        writeOut(ws, key, `05-qa-${org}`, report);
         return submit('handoff', 'tester');
       }
       targetHolds('Auto');
