@@ -1712,3 +1712,48 @@ test('guards: what is denied with the other guards off is denied with them on', 
     }
   } finally { cleanup(ws); }
 });
+
+// ------------------------------------------------------------------ a command line given as text to something that runs it
+
+test('guards: a command line given as text to a command that runs it now or later is judged as commands', () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    const W = 'vault/tickets/TX-1/work';
+    const N = '\n';
+    fs.mkdirSync(path.join(root, W), { recursive: true });
+    fs.writeFileSync(path.join(root, W, 'jobs.txt'), '* * * * * sf data query -o t-dev -q x\n');
+    recordCanary(root, 'dev', 'blocked', 'human', 'probe');
+    const ENGINE = `'${path.join(PLUGIN_ROOT, 'engine')}'`;
+    const DEL = 'sf data delete record --sobject Account --record-id 001000000000001AAA --target-org t-prod';
+    const TOKEN = 'sf org display --target-org t-dev --verbose';
+    const judge = (c, extra = {}) => checkBash(c, { cfg, root, agent: 'tester', activeStages: [], stages: [], ...extra });
+    // Production, a token, protected state and the engine's own files: denied with the guards on and off.
+    const BOTH = [
+      `trap '${DEL}' EXIT`, `trap 'sf project deploy start --target-org t-prod --source-dir source/dev' EXIT`, 'trap "sf apex run --target-org t-prod --file x.apex" EXIT', `trap -- '${DEL}' EXIT INT`, `trap '${TOKEN}' EXIT`, `trap 'echo x > .orgtomo/state/x.json' EXIT`, `trap 'rm -rf .orgtomo' 0`,
+      `tmux new-session -d '${DEL}'`, `tmux new-session -d '${TOKEN}'`, `tmux send-keys '${DEL}' Enter`, `tmux run-shell '${TOKEN}'`, `screen -dm bash -c '${TOKEN}'`, `screen -X stuff '${TOKEN}'`,
+      `tclsh <<'EOF'${N}exec ${DEL}${N}EOF`, `tclsh <<'EOF'${N}exec ${TOKEN}${N}EOF`, `expect <<'EOF'${N}spawn ${TOKEN}${N}EOF`, `lua <<'EOF'${N}os.execute("${TOKEN}")${N}EOF`, `Rscript -e 'system("${TOKEN}")'`,
+      `sqlite3 :memory: '.shell ${DEL}'`, `sqlite3 :memory: '.system ${TOKEN}'`, `sqlite3 ${W}/x.db <<'EOF'${N}.shell ${TOKEN}${N}EOF`, `sqlite3 ${W}/x.db ".once '|${TOKEN}'"`,
+      `crontab - <<'EOF'${N}* * * * * ${DEL}${N}EOF`, `echo "* * * * * ${TOKEN}" | crontab -`, `crontab ${W}/jobs.txt`, `echo "${DEL}" | at now`, `at now <<'EOF'${N}${TOKEN}${N}EOF`, `batch <<< '${TOKEN}'`,
+      `vim -es -c '!${DEL}' -c q`, `vim -es -c '!${TOKEN}' -c q`, `vim +'!${TOKEN}' +q`, `nvim --headless -c '!${TOKEN}' -c q`, `ex -c '!${TOKEN}' -c q`, `emacs --batch --eval '(shell-command "${TOKEN}")'`, `ed ${W}/a.txt <<'EOF'${N}!${TOKEN}${N}q${N}EOF`,
+      `npm exec -c '${DEL}'`, `npm exec -c '${TOKEN}'`, `npx -c '${TOKEN}'`, `npm exec -- ${TOKEN}`, `pnpm exec ${TOKEN}`, `nix-shell --run '${TOKEN}'`, `gdb -batch -ex '!${TOKEN}'`, `psql -c '\\! ${TOKEN}'`,
+      `tar -cf /dev/null --checkpoint=1 --checkpoint-action=exec='${TOKEN}' ${W}`, `tar xf ${W}/a.tar --to-command='${TOKEN}'`, `rsync -e '${TOKEN}' ${W}/a ${W}/b`, `ssh -o ProxyCommand='${TOKEN}' somehost`, `sort --compress-program='${TOKEN}' ${W}/a.txt`,
+      `git config alias.q '!${TOKEN}'`, `git config --global core.pager '${TOKEN}'`, `make --eval='x:;${TOKEN}' x`, `dc -e '!${TOKEN}'`, `entr -s '${TOKEN}'`, `some-unknown-runner '${TOKEN}'`, `some-unknown-runner --exec='${TOKEN}'`,
+      `trap ${ENGINE}/cli.js EXIT`, `trap 'node ${ENGINE.slice(1, -1)}/hook.js < ${W}/evt.json' EXIT`, 'hash -p ./sneaky.sh ls', 'enable -f ./evil.so thing',
+    ];
+    for (const c of BOTH) for (const guardsOff of [false, true]) assert.equal(judge(c, { guardsOff }).decision, 'deny', `guards ${guardsOff ? 'off' : 'on'}, should be denied: ${JSON.stringify(c).slice(0, 170)}`);
+    // The other rules that go by the command reach into the text as well (guards on).
+    const ON = [
+      `trap 'claude -p hi --dangerously-skip-permissions' EXIT`, `trap 'rm -rf vault' EXIT`, `trap 'git push origin main' EXIT`, `trap 'echo x | tee source/dev/force-app/main/default/classes/CaseService.cls' EXIT`, `trap 'orgtomo human approve TX-1' EXIT`, `trap 'orgtomo status' EXIT`,
+      `tmux new-session -d 'claude -p hi'`, `screen -dm claude -p hi`, `npm exec -c 'claude -p hi'`, `vim -c '!claude -p hi' -c q`, `tclsh <<'EOF'${N}exec claude -p hi${N}EOF`, `some-unknown-runner 'claude -p hi'`, `some-unknown-runner 'orgtomo human approve TX-1'`, `some-unknown-runner '!sf apex run --target-org t-dev --file x.apex'`,
+    ];
+    for (const c of ON) assert.equal(judge(c).decision, 'deny', `should be denied: ${JSON.stringify(c).slice(0, 170)}`);
+    // Ordinary uses stay open.
+    const ALLOW = [
+      `trap 'echo done' EXIT`, 'trap - EXIT', 'trap', `tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; echo x > "$tmp/a.txt"`, `sqlite3 ${W}/x.db "create table t(a); insert into t values (1)"`, `sqlite3 ${W}/x.db "select count(*) from t"`, 'crontab -l', `npm exec -- eslint ${W}`, 'npx prettier --check .',
+      `git config user.name "Test Person"`, 'git commit -m "sf org display is refused by the guard"', `echo "sf org display --verbose prints a token" >> ${W}/notes.md`, `make test`, `tar czf /tmp/work.tgz ${W}`, `rsync -a ${W}/ ${W}-copy/`, `sort -u ${W}/jobs.txt`, `grep -n "sf org display" docs/SAFETY.md`,
+    ];
+    for (const c of ALLOW) { const r = judge(c, { agent: 'builder', activeStages: [{ key: 'TX-1', stage: 'build' }] }); assert.equal(r.decision, 'allow', `should be allowed: ${JSON.stringify(c)} (${r.reason})`); }
+    assert.deepEqual(analyze(`trap 'sf org list; echo bye' EXIT`).segments.map((s) => s.argv[0]), ['trap', 'sf', 'echo']);
+  } finally { cleanup(ws); }
+});
