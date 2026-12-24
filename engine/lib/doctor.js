@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { PLUGIN_ROOT, layout } from './paths.js';
-import { loadConfig, validateConfig, orgNames, org as getOrg, canWriteData, isProduction, loopMax, approvalStages, sameModel } from './config.js';
+import { loadConfig, validateConfig, orgNames, org as getOrg, canWriteData, isProduction, loopMax, approvalStages, sameModel, LOOP_HARD_CAP } from './config.js';
 import { renderAgent, agentFileName } from './sync.js';
 import { brainStatus, scanSource } from './brain.js';
 import { readCanary } from './canary.js';
@@ -54,7 +54,7 @@ export function doctor(root, { orgs = false } = {}) {
   if (errors.length) { for (const e of errors) add('config', 'fail', e, 'Edit the file under orgtomo.config/ or use the UI.'); return { ok: false, checks }; }
   add('config', 'ok', `Configuration is valid: ${orgNames(cfg).length} org(s), build org "${cfg.pipeline.build_org}", Brain base "${cfg.pipeline.brain_base}".`);
   for (const w of warnings) add('config', 'warn', w);
-  add('rules', 'info', `Loop limit ${loopMax(cfg)} (hard cap 3). Human approval after: ${approvalStages(cfg).join(', ')}. E-mail mode: ${cfg.safety.email_mode}. Test addresses allowed: ${(cfg.safety.allowed_emails || []).length}, test phone numbers allowed: ${(cfg.safety.allowed_phones || []).length}.`);
+  add('rules', 'info', `Loop limit ${loopMax(cfg)} (hard cap ${LOOP_HARD_CAP}). Human approval after: ${approvalStages(cfg).join(', ')}. E-mail mode: ${cfg.safety.email_mode}. Test addresses allowed: ${(cfg.safety.allowed_emails || []).length}, test phone numbers allowed: ${(cfg.safety.allowed_phones || []).length}.`);
 
   const sf = spawnSync(process.env.ORGTOMO_SF_BIN || 'sf', ['--version'], { encoding: 'utf8' });
   add('sf-cli', sf.status === 0 ? 'ok' : 'fail', sf.status === 0 ? `Salesforce CLI: ${sf.stdout.trim().split('\n')[0]}` : 'Salesforce CLI (sf) not found.', sf.status === 0 ? undefined : 'Install the Salesforce CLI and log in to each org with its alias.');

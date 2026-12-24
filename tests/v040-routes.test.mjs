@@ -18,7 +18,8 @@ import { currentIntent, intentHistory, intentDiff } from '../engine/lib/acceptan
 import { listDecisions, approvalStanding } from '../engine/lib/decisions.js';
 import { stagesForRoute, routeOf } from '../engine/lib/routes.js';
 import { HUMAN_ACTIONS } from '../engine/lib/human-actions.js';
-import { loadConfig, validateConfig } from '../engine/lib/config.js';
+import { loadConfig, validateConfig, LOOP_HARD_CAP } from '../engine/lib/config.js';
+import { doctor } from '../engine/lib/doctor.js';
 import { stringify } from '../engine/lib/yaml.js';
 
 const code = (c) => (e) => e.code === c;
@@ -342,6 +343,32 @@ test('repair meter: the same failure reported twice is charged once; a review th
     assert.ok(validateConfig(ws.cfg).warnings.some((w) => /above the hard cap; 2 is used/.test(w)));
     const bad = loadConfig(root); bad.pipeline.repair = { max: 3 };
     assert.ok(validateConfig(bad).errors.some((e) => /repair\.max must be 0, 1 or 2/.test(e)));
+  } finally { cleanup(ws); }
+});
+
+test('repair meter: doctor, the control panel and the configuration page name the cap the engine uses', () => {
+  const ws = makeWorkspace();
+  try {
+    const cap = LOOP_HARD_CAP;
+    assert.equal(repairCap(ws.cfg), cap, 'the shipped default is the cap');
+    // a workspace that asks for more: doctor says which number is used, and names no other cap
+    setConfig(ws, 'pipeline', (p) => { p.loop = { max: cap + 1 }; });
+    const checks = doctor(ws.root).checks;
+    const rules = checks.find((c) => c.id === 'rules').message;
+    assert.ok(rules.startsWith(`Loop limit ${cap} (hard cap ${cap}). `), rules);
+    assert.ok(checks.some((c) => c.level === 'warn' && c.message.includes(`loop.max ${cap + 1} is above the hard cap; ${cap} is used`)));
+    assert.deepEqual([...checks.map((c) => c.message).join('\n').matchAll(/hard cap (\d+)/g)].map((m) => Number(m[1])), [cap], 'one number for the cap in everything doctor prints');
+    // the control panel offers 0 up to the cap, and says the same number
+    const panel = fs.readFileSync(path.join(import.meta.dirname, '..', 'engine', 'ui', 'app.js'), 'utf8');
+    const field = /'Loops before the team stops \(hard cap (\d+)\)', select\(\[([^\]]*)\], String\(S\.pipeline\.loop_max\)/.exec(panel);
+    assert.ok(field, 'the loop limit field of the control panel');
+    assert.equal(Number(field[1]), cap);
+    assert.deepEqual(field[2].split(',').map((x) => Number(x.trim().replace(/'/g, ''))), Array.from({ length: cap + 1 }, (_, i) => i));
+    // the configuration page and the default file
+    const page = fs.readFileSync(path.join(import.meta.dirname, '..', 'docs', 'CONFIGURATION.md'), 'utf8');
+    const row = page.split('\n').find((l) => l.startsWith('| `loop.max` |'));
+    assert.ok(row.includes(`A value above ${cap} is treated as ${cap}`), row);
+    assert.deepEqual([...row.matchAll(/above (\d+)|as (\d+)/g)].map((m) => Number(m[1] || m[2])), [cap, cap]);
   } finally { cleanup(ws); }
 });
 

@@ -33,7 +33,7 @@ Two orgs, three or more: add as many entries as you have. Exactly one has role `
 | `brain_base` | `uat` | The org the Org Brain is built from |
 | `drift_check` | `[prod]` | A list for you: the orgs to compare with the base, with `orgtomo brain drift <base> <org>`. The engine does not run the comparison by itself. A production org can be compared only when `production.access` in `safety.yaml` is `read-parity` or `masked-read`; by default it is not connected and has no Brain |
 | `targets` | uat, prod | Ordered list of `{ org, tool, retest }`. Tools: `blue-canvas`, `change-set`, `git-cli`, `generic` |
-| `loop.max` | 2 | Failed test or review rounds before the team stops. Values above 3 are treated as 3. |
+| `loop.max` | 2 | How often the team may go back and fix one ticket by itself: 0, 1 or 2. One count for a failed test, changes asked by the Reviewer and a confirmed failure after your deploy. A value above 2 is treated as 2, and `orgtomo doctor` warns. |
 | `attempts.max` | 2 | Times one agent may redo a stage whose gates fail |
 | `autonomy` | `medium` | `low`: approve every stage. `medium`: plan and review. `high`: review only. Review approval cannot be removed. |
 | `lite` | on | `max_components`, `allowed_types` for the lite path |
