@@ -16,7 +16,7 @@ import { HOSTS, HOST_IDS, MARK, DOCS_ONLY, BASE_HOST_STATUS, enabledHosts, chang
 import { HUMAN_ACTIONS } from '../engine/lib/human-actions.js';
 import { BLOCK_START, BLOCK_END } from '../engine/lib/hosts/toml.js';
 import { run, decide, patchCalls } from '../engine/lib/hosts/hook-adapter.js';
-import { TOOLS, cliArgs } from '../engine/lib/mcp-server.js';
+import { TOOLS, cliArgs, toolPage } from '../engine/lib/mcp-server.js';
 import * as T from '../engine/lib/ticket.js';
 
 const ws = makeWorkspace();
@@ -568,6 +568,17 @@ test('MCP server: handshake, four tools, one code path through the CLI', async (
   await c.close();
   assert.ok(!c.lines.some((line) => JSON.parse(line).id === 'second'), 'no reply to the cancelled call');
   for (const line of c.lines) assert.equal(JSON.parse(line).jsonrpc, '2.0', 'nothing but JSON-RPC on stdout');
+});
+
+test('MCP server: the hosts page counts the tools the server lists', () => {
+  const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen'];
+  const all = toolPage('strict').tools.length;
+  const first = toolPage('compatible').tools.length;
+  assert.ok(words[all] && words[first] && all > first);
+  const page = fs.readFileSync(path.join(HERE, '..', 'docs', 'HOSTS.md'), 'utf8');
+  assert.ok(page.includes(`the first page of \`tools/list\` is these ${words[first]} tools`), `the default mode lists ${first} tools first`);
+  assert.ok(page.includes(`In strict mode all ${words[all]} tools are on one page.`), `strict mode lists ${all} tools`);
+  assert.ok(page.includes(`the names of the ${words[all]} MCP tools`), `a fixture names ${all} tools`);
 });
 
 test('MCP server: a very long answer is cut, with a note', async (t) => {

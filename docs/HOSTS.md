@@ -108,7 +108,7 @@ Each of these starts the `orgtomo` command itself. There is one code path, so ev
 
 An answer longer than about 60,000 characters is cut, with a note that says to ask a narrower question.
 
-A client set up for 0.3 sees what it saw before: in the default mode the first page of `tools/list` is these four tools, and the typed tools are on the next page (`nextCursor`). A client that does not follow `nextCursor` can still call a typed tool by name. In strict mode all eleven tools are on one page.
+A client set up for 0.3 sees what it saw before: in the default mode the first page of `tools/list` is these four tools, and the typed tools are on the next page (`nextCursor`). A client that does not follow `nextCursor` can still call a typed tool by name. In strict mode all twelve tools are on one page.
 
 ### Who is calling: two modes
 
@@ -180,7 +180,7 @@ Rules:
 - A level holds for the integration it was seen with. When the files of the host are missing, or the fixture of the host changed (another hook wiring, other tools, another answer of the hook), the host is back at `generated` and says why.
 - A level is a statement about your workspace. It does not change the "Tested" row in the table at the top, which says what this release itself was tried on.
 
-**The fixture.** `orgtomo hosts fixture <host>` prints, for one host: the files it is given, the hook command and the exit code of a deny, the names of the eleven MCP tools, four sample hook calls in the payload shape of that host with the answer the engine gives, who enforces each rule there, and the steps to verify the host. The samples are replayed through the engine's own hook code. That checks our side. It starts no client and proves nothing about the real host. The fixture has a version and a short digest; a recorded level is tied to that digest.
+**The fixture.** `orgtomo hosts fixture <host>` prints, for one host: the files it is given, the hook command and the exit code of a deny, the names of the twelve MCP tools, four sample hook calls in the payload shape of that host with the answer the engine gives, who enforces each rule there, and the steps to verify the host. The samples are replayed through the engine's own hook code. That checks our side. It starts no client and proves nothing about the real host. The fixture has a version and a short digest; a recorded level is tied to that digest.
 
 **Who enforces what.** Where a host's own hook cannot be relied on, the rule is either enforced in the engine's org layer (the broker), or it is not enforced on that host and a person supervises. `orgtomo hosts fixture <host>` says which, rule by rule. In short, for the four hosts other than Claude Code:
 
