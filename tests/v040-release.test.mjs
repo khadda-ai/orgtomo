@@ -159,6 +159,13 @@ test('release: no coding tool is called verified without a recorded check by a p
     const ver = text('docs/VERIFICATION.md');
     assert.match(ver, /never a real browser/);
     assert.match(ver, /None of this was run against a real org in this release/);
+    // a look in a real browser is named with the version it was made for, and 0.4 claims none
+    assert.match(ver, /^For 0\.3\.0 the pages and the control panel were opened in a real browser/m);
+    assert.match(ver, /no page or screen of 0\.4 was opened in a real browser/);
+    assert.doesNotMatch(ver, /^The pages and the control panel were opened in a real browser/m);
+    // what the tests did not use, and what was read for reference, are two sentences
+    assert.match(ver, /Nothing that 0\.4\.0 adds was run by the tests against a real Salesforce org, a real browser, a real host client or an outside service\./);
+    assert.match(text('CHANGELOG.md'), /The tests used no real org, no real browser, no host client and no outside service\./);
   } finally { cleanup(ws); }
 });
 
