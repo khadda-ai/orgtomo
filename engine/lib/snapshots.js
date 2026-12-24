@@ -162,7 +162,6 @@ function call(root, cfg, orgName, verb, args, opts) {
       : /INVALID_TYPE|Unknown type|not supported|is not a valid|no such metadata type/i.test(text) ? 'not_supported' : 'failed';
   return { ok: false, kind, message: String(r.message || r.name || 'the org did not answer').slice(0, 300) };
 }
-const decodeName = (n) => { try { return /%[0-9A-Fa-f]{2}/.test(n) ? decodeURIComponent(n) : n; } catch { return n; } };
 
 /**
  * The listed items that are in the scope of this workspace. A standard object is in scope only when the configuration
@@ -184,7 +183,7 @@ function listOne(root, cfg, o, type, { folder, api } = {}) {
   if (api) args.push('--api-version', api);
   const r = call(root, cfg, o.name, 'retrieve', args);
   if (!r.ok) return r;
-  const items = [].concat(r.result || []).filter((x) => x && x.fullName).map((x) => ({ type, name: decodeName(String(x.fullName)), id: x.id || null, namespace: x.namespacePrefix || '', state: x.manageableState || null, modified: x.lastModifiedDate || null }));
+  const items = [].concat(r.result || []).filter((x) => x && x.fullName).map((x) => ({ type, name: String(x.fullName), id: x.id || null, namespace: x.namespacePrefix || '', state: x.manageableState || null, modified: x.lastModifiedDate || null }));
   return { ok: true, items };
 }
 
@@ -361,7 +360,12 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
   // another list of types, objects or folders: files of the snapshot before must not stand in for what is no longer asked for
   else if ((head.checkpoint?.scope || null) !== scopeDigest) { mode = 'full'; modeReason = 'what the snapshot covers changed (brain.types, brain.standard_objects or brain.exclude_folders)'; }
   else if (!exists(mirrorSource(root, orgName, head.id))) { mode = 'full'; modeReason = 'the files of the last snapshot are gone'; }
-  const dirty = new Set(openDirtyMarks(root, orgName).filter((m) => m.track === 'live').map((m) => m.ref));
+  /** A name as the org spells it: a mark that was written in another letter case means the same component. */
+  const spelling = new Map();
+  const spell = (ref) => spelling.get(String(ref).toLowerCase()) || String(ref);
+  for (const ref of before.keys()) spelling.set(ref.toLowerCase(), ref);
+  for (const [type, l] of listing) for (const it of l.items) spelling.set(`${type}:${it.name}`.toLowerCase(), `${type}:${it.name}`);
+  const dirty = new Set(openDirtyMarks(root, orgName).filter((m) => m.track === 'live').map((m) => spell(m.ref)));
 
   // ---- B: fetch. A type that fails does not lose the others.
   const fetchNotes = new Map(); // type -> { status, reason }: a retrieve of components of this type failed
@@ -414,14 +418,21 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
       if (!r.ok) { quota = quota || r.kind === 'quota'; fetchNotes.set(type, { status: r.kind === 'denied' ? 'denied' : 'failed', reason: `Retrieve of ${part.length > 3 ? `${part.slice(0, 3).join(', ')} and ${part.length - 3} more` : part.join(', ')} failed: ${r.message}` }); }
     }
   }
-  // members the configuration names one by one. What was there before is taken out first: when the org does not
-  // hand a named member out, the older file must not be taken for the answer.
-  const stillToGet = named.filter((m) => !refetch.has(m) && !(mode === 'full' && refetch.has(parseRef(m).type) && !standardRefs.includes(m)));
-  if (stillToGet.length) {
-    if (mode === 'incremental') for (const m of stillToGet) removeComponent(source, before.get(m), m);
-    for (const m of stillToGet) refetch.add(m);
-    const r = retrieveInto(root, cfg, o, mirror, stillToGet, api);
-    if (!r.ok) { quota = quota || r.kind === 'quota'; for (const m of stillToGet) failedRefs.set(m, { status: r.kind === 'denied' ? 'denied' : 'failed', reason: `Retrieve of ${m} failed: ${r.message}` }); }
+  // What no list holds has no sign of change at all, so it is asked for by name, on every refresh: a member that
+  // brain.types names one by one, a component an earlier snapshot got although its list did not hold it, and a
+  // component under a mark that its list does not hold. What was there before is taken out first: when the org
+  // does not hand it out this time, the older file must not be taken for the answer. These go in calls of their
+  // own, so that a name the org does not know cannot fail the retrieve of a whole type.
+  const askable = (ref) => /^[A-Za-z]+:.+/.test(ref) && inScopeNow(ref) && !outside(ref);
+  const neverListed = mode === 'incremental' ? [...before].filter(([ref, p]) => p.state !== 'deleted' && !wasListed(p) && !listedRefs.has(ref) && askable(ref)).map(([ref]) => memberOf(ref)) : [];
+  const marked = [...dirty].filter((ref) => ref !== '*' && askable(ref)).map(memberOf).filter((m) => m && !listedRefs.has(m));
+  const stillToGet = uniq([...named, ...neverListed, ...marked].filter(Boolean)).filter((m) => !refetch.has(m) && !(mode === 'full' && refetch.has(parseRef(m).type) && !standardRefs.includes(m)));
+  for (let i = 0; i < stillToGet.length; i += CHUNK) {
+    const part = stillToGet.slice(i, i + CHUNK);
+    if (mode === 'incremental') for (const m of part) removeComponent(source, before.get(m), m);
+    for (const m of part) refetch.add(m);
+    const r = retrieveInto(root, cfg, o, mirror, part, api);
+    if (!r.ok) { quota = quota || r.kind === 'quota'; for (const m of part) failedRefs.set(m, { status: r.kind === 'denied' ? 'denied' : 'failed', reason: `Retrieve of ${m} failed: ${r.message}` }); }
   }
   // What a list held before and no longer holds is taken out of the mirror: either the org no longer has it, or the
   // list is not complete, and then an older generation must not fill the hole of a newer one.
@@ -600,20 +611,23 @@ export function stageSnapshot(root, cfg, orgName, { full = false } = {}) {
   // ---- which marks this read answers. A component was read again when it was asked for in this run; a component the
   // snapshot does not cover, or one the org did not hand out, is answered by nothing here.
   const stateOf = new Map(compRows.map((r) => [r.ref, r.state]));
+  for (const ref of stateOf.keys()) spelling.set(ref.toLowerCase(), ref);
   const readAgain = (ref) => { const { type, name } = parseRef(ref); return mode === 'full' || refetch.has(ref) || ALWAYS_READ.includes(type) || (CHILD_OF[type] === 'CustomObject' && refetch.has(`CustomObject:${name.split('.')[0]}`)); };
-  const answers = (ref) => {
-    if (!/^[A-Za-z]+:.+/.test(String(ref)) || outside(ref) || !inScopeNow(ref)) return false;
+  const answers = (asked) => {
+    const ref = spell(asked);
+    if (!/^[A-Za-z]+:.+/.test(ref) || outside(ref) || !inScopeNow(ref)) return false;
     const { type, name } = parseRef(ref);
     const state = stateOf.get(ref);
     // a flow is only answered when the org also said which of its versions is active
     if (state === 'present') return readAgain(ref) && (type !== 'Flow' || Boolean(identityStart.off) || (identityStart.ok && identityStart.flows.has(name)));
-    if (state === 'deleted') return true;
-    if (state) return false;
-    // never seen and not in a list that came back whole: the org does not have it
+    // not handed out: the question stays open
+    if (state && state !== 'deleted') return false;
+    // a tombstone, or a name that was never seen: only a list that came back whole, with no failed retrieve, says "the org does not have it"
     return judge(ref, type).ok && !listedRefs.has(ref);
   };
-  // everything the configuration asks for was read: a type is whole, or the only thing left out is what the configuration leaves out
-  const allRead = invRows.every((r) => r.status === 'complete' || (r.status === 'partial' && r.gaps.length > 0 && r.gaps.every((g) => ['out_of_scope', 'not_scanned'].includes(g.kind)) && !r.denied && !r.failed && !r.unknown));
+  // Everything the configuration asks for, and the org offers, was read: a type is whole, or the org does not offer
+  // it at all, or the only thing left out is what the configuration leaves out.
+  const allRead = invRows.every((r) => r.status === 'complete' || r.status === 'not_supported' || (r.status === 'partial' && r.gaps.length > 0 && r.gaps.every((g) => ['out_of_scope', 'not_scanned'].includes(g.kind)) && !r.denied && !r.failed && !r.unknown));
   const checkpoint = {
     scope: scopeDigest,
     flows: identityStart.ok ? Object.fromEntries([...identityStart.flows].map(([k, v]) => [k, [v.active_version_id, v.latest_version_id]])) : null,
@@ -986,7 +1000,7 @@ export function freshness(root, cfg, orgName, refs = []) {
     const built = index?.components?.[ref];
     const here = local.get(ref);
     const live = comps.get(ref);
-    const mine = marks.filter((m) => m.ref === ref || m.ref === '*');
+    const mine = marks.filter((m) => m.ref === '*' || String(m.ref).toLowerCase() === ref.toLowerCase());
     const liveMarks = mine.filter((m) => m.track === 'live');
     const fv = type === 'Flow' && head ? flowVersions(root, orgName, name) : null;
     let parity = 'UNKNOWN';

@@ -127,32 +127,46 @@ export function recordChange(root, cfg, orgName, event) {
 }
 
 /**
- * A person says: this was looked at, and it is in order now. That closes the open marks of things no snapshot can
- * read: a persona, or a component of a type the snapshot does not cover. A component the current snapshot does cover
- * keeps its mark, whoever asks: for it only reading the org again counts.
+ * A person says: this was looked at, and it is in order now. That closes an open mark in the cases where reading the
+ * org cannot:
+ *   - something no snapshot reads: a persona, or a component of a type the snapshot does not cover;
+ *   - a component the org was asked for again after the mark, and did not hand out (it is "unknown", "restricted" or
+ *     "deleted" in the current snapshot);
+ *   - the whole org ("*"), when a snapshot was taken after the mark. What that snapshot could not read is named in
+ *     its inventory; the person accepts it.
+ * A component that the current snapshot holds as present keeps its mark, whoever asks: for it only reading the org
+ * again counts.
  * @param {{refs: string[], by: string, note?: string}} what by: who says so (a person; the engine never calls this on its own)
  * @returns {{settled: string[], kept: {ref: string, reason: string}[]}}
  */
 export function settleChange(root, cfg, orgName, { refs = [], by, note } = {}) {
   getOrg(cfg, orgName);
   if (!by || !String(by).trim()) fail('Only a person closes a mark by hand. Say who.', 'NEEDS_HUMAN');
-  const names = [...new Set(refs.map(String).filter((r) => /^[A-Za-z]+:.+/.test(r)))];
-  if (!names.length || names.length !== refs.length) fail('Name what was checked as Type:Name.', 'BAD_EVENT');
+  const names = [...new Set(refs.map(String).filter((r) => r === '*' || /^[A-Za-z]+:.+/.test(r)))];
+  if (!names.length || names.length !== refs.length) fail('Name what was checked as Type:Name, or * for the whole org.', 'BAD_EVENT');
   const s = snapDb(root);
-  const covered = new Set(Object.keys(headRow(root, orgName)?.coverage || {}));
+  const head = headRow(root, orgName);
+  const covered = new Set(Object.keys(head?.coverage || {}));
   return s.tx(() => {
     const settled = [];
     const kept = [];
     const at = nowIso();
+    const who = `person:${String(by).slice(0, 80)}`;
     for (const ref of names) {
-      const type = parseRef(ref).type;
-      if (covered.has(type)) { kept.push({ ref, reason: `The snapshot reads ${type}. Only reading the org again clears this mark: orgtomo snapshot refresh ${orgName}` }); continue; }
-      const open = s.all("SELECT event_id FROM dirty_marks WHERE org_name = ? AND ref = ? AND track = 'live' AND cleared_at IS NULL", orgName, ref);
+      const open = s.all("SELECT ref, event_id, since FROM dirty_marks WHERE org_name = ? AND lower(ref) = lower(?) AND track = 'live' AND cleared_at IS NULL", orgName, ref);
       if (!open.length) { kept.push({ ref, reason: 'Nothing is marked on it.' }); continue; }
-      s.run("UPDATE dirty_marks SET cleared_at = ?, cleared_by = ? WHERE org_name = ? AND ref = ? AND track = 'live' AND cleared_at IS NULL", at, `person:${String(by).slice(0, 80)}`, orgName, ref);
+      const type = ref === '*' ? null : parseRef(ref).type;
+      if (ref === '*' || covered.has(type)) {
+        // the org has to have been asked again after the mark
+        const readSince = head && open.every((m) => m.since <= head.started_at);
+        if (!readSince) { kept.push({ ref, reason: `The org was not read again since this was reported. Read it first: orgtomo snapshot refresh ${orgName}` }); continue; }
+        const state = ref === '*' ? null : s.get('SELECT state FROM snapshot_components WHERE snapshot_id = ? AND lower(ref) = lower(?)', head.id, ref)?.state;
+        if (state === 'present') { kept.push({ ref, reason: `The snapshot holds ${ref} and did not read it again. Only reading the org again clears this mark: orgtomo snapshot refresh ${orgName}` }); continue; }
+      }
+      s.run("UPDATE dirty_marks SET cleared_at = ?, cleared_by = ? WHERE org_name = ? AND lower(ref) = lower(?) AND track = 'live' AND cleared_at IS NULL", at, who, orgName, ref);
       // what was marked only because it depends on this goes with it, when nothing else of the same event is open
-      for (const { event_id: ev } of open) if (!s.get('SELECT 1 AS x FROM dirty_marks WHERE org_name = ? AND event_id = ? AND depth = 0 AND cleared_at IS NULL', orgName, ev)) s.run('UPDATE dirty_marks SET cleared_at = ?, cleared_by = ? WHERE org_name = ? AND event_id = ? AND cleared_at IS NULL', at, `person:${String(by).slice(0, 80)}`, orgName, ev);
-      s.run("INSERT INTO timeline (org_name, track, at, ref, kind, detail) VALUES (?, 'structural', ?, ?, 'checked_by_a_person', ?)", orgName, at, ref, JSON.stringify({ by: String(by).slice(0, 80), note: note ? String(note).slice(0, 300) : undefined }));
+      for (const { event_id: ev } of open) if (!s.get('SELECT 1 AS x FROM dirty_marks WHERE org_name = ? AND event_id = ? AND depth = 0 AND cleared_at IS NULL', orgName, ev)) s.run('UPDATE dirty_marks SET cleared_at = ?, cleared_by = ? WHERE org_name = ? AND event_id = ? AND cleared_at IS NULL', at, who, orgName, ev);
+      s.run("INSERT INTO timeline (org_name, track, at, ref, kind, detail) VALUES (?, 'structural', ?, ?, 'checked_by_a_person', ?)", orgName, at, ref === '*' ? null : ref, JSON.stringify({ by: String(by).slice(0, 80), whole_org: ref === '*' || undefined, note: note ? String(note).slice(0, 300) : undefined }));
       settled.push(ref);
     }
     return { settled, kept };
