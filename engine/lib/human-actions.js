@@ -10,5 +10,9 @@
 //   fn.summary   one line for the help and the repository self-check
 //   fn.usage     the arguments, as text
 
+import { browserSignedIn, browserApproveImage } from './browser/human.js';
+
 export const HUMAN_ACTIONS = {
+  'browser-signed-in': browserSignedIn,
+  'browser-approve-image': browserApproveImage,
 };

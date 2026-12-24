@@ -2,63 +2,157 @@
   "$id": "journey",
   "title": "A replayable browser journey",
   "type": "object",
-  "required": ["id", "version", "title", "mutates", "start", "steps", "readback", "assertions"],
+  "required": [
+    "id",
+    "version",
+    "title",
+    "mutates",
+    "start",
+    "steps",
+    "readback",
+    "assertions"
+  ],
   "additionalProperties": false,
   "properties": {
-    "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,60}$" },
-    "version": { "type": "integer", "minimum": 1 },
-    "title": { "type": "string", "minLength": 8 },
-    "mutates": { "type": "boolean" },
-    "persona": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
-    "params": { "type": "object" },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{2,60}$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "title": {
+      "type": "string",
+      "minLength": 8
+    },
+    "mutates": {
+      "type": "boolean"
+    },
+    "persona": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+    },
+    "params": {
+      "type": "object"
+    },
     "requires": {
       "type": "array",
       "maxItems": 10,
       "items": {
         "type": "object",
-        "required": ["flow", "active_version"],
+        "required": [
+          "flow",
+          "active_version"
+        ],
         "additionalProperties": false,
         "properties": {
-          "flow": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
+          "flow": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
           "active_version": {}
         }
       }
     },
     "start": {
       "type": "object",
-      "required": ["object", "id"],
+      "required": [
+        "object",
+        "id"
+      ],
       "additionalProperties": false,
       "properties": {
-        "object": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
-        "id": { "type": "string", "minLength": 3 }
+        "object": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 3
+        }
       }
     },
-    "steps": { "type": "array", "minItems": 1, "maxItems": 60, "items": { "$ref": "journey#/$defs/step" } },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 60,
+      "items": {
+        "$ref": "journey#/$defs/step"
+      }
+    },
     "readback": {
       "type": "object",
-      "required": ["object", "id", "fields"],
+      "required": [
+        "object",
+        "id",
+        "fields"
+      ],
       "additionalProperties": false,
       "properties": {
-        "object": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
-        "id": { "type": "string", "minLength": 3 },
-        "fields": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*){0,4}$" } },
-        "before": { "type": "boolean" },
-        "as": { "enum": ["admin", "persona"] }
+        "object": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 3
+        },
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*){0,4}$"
+          }
+        },
+        "before": {
+          "type": "boolean"
+        },
+        "as": {
+          "enum": [
+            "admin",
+            "persona"
+          ]
+        }
       }
     },
-    "assertions": { "type": "array", "minItems": 1, "maxItems": 30, "items": { "$ref": "journey#/$defs/assertion" } },
+    "assertions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 30,
+      "items": {
+        "$ref": "journey#/$defs/assertion"
+      }
+    },
     "related": {
       "type": "array",
       "maxItems": 10,
       "items": {
         "type": "object",
-        "required": ["name", "soql"],
+        "required": [
+          "name",
+          "soql"
+        ],
         "additionalProperties": false,
         "properties": {
-          "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,30}$" },
-          "soql": { "type": "string", "minLength": 20 },
-          "count": { "type": "integer", "minimum": 0 },
-          "delta": { "type": "integer", "minimum": 0 }
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{1,30}$"
+          },
+          "soql": {
+            "type": "string",
+            "minLength": 20
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "delta": {
+            "type": "integer",
+            "minimum": 0
+          }
         }
       }
     }
@@ -66,76 +160,271 @@
   "$defs": {
     "locator": {
       "type": "object",
-      "required": ["role"],
+      "required": [
+        "role"
+      ],
       "additionalProperties": false,
       "properties": {
-        "role": { "type": "string", "minLength": 2 },
-        "name": { "type": "string", "minLength": 1 },
-        "exact": { "type": "boolean" },
-        "scope": { "$ref": "journey#/$defs/locator" }
+        "role": {
+          "type": "string",
+          "minLength": 2
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "exact": {
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "journey#/$defs/scope_1"
+        }
+      }
+    },
+    "scope_1": {
+      "type": "object",
+      "required": [
+        "role"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "type": "string",
+          "minLength": 2
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "exact": {
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "journey#/$defs/scope_2"
+        }
+      }
+    },
+    "scope_2": {
+      "type": "object",
+      "required": [
+        "role"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "type": "string",
+          "minLength": 2
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "exact": {
+          "type": "boolean"
+        },
+        "scope": {
+          "$ref": "journey#/$defs/scope_3"
+        }
+      }
+    },
+    "scope_3": {
+      "type": "object",
+      "required": [
+        "role"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "type": "string",
+          "minLength": 2
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "exact": {
+          "type": "boolean"
+        }
       }
     },
     "condition": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "visible": { "$ref": "journey#/$defs/locator" },
-        "gone": { "$ref": "journey#/$defs/locator" },
-        "focused": { "$ref": "journey#/$defs/locator" },
+        "visible": {
+          "$ref": "journey#/$defs/locator"
+        },
+        "gone": {
+          "$ref": "journey#/$defs/locator"
+        },
+        "focused": {
+          "$ref": "journey#/$defs/locator"
+        },
         "value": {
           "type": "object",
-          "required": ["locator", "equals"],
+          "required": [
+            "locator",
+            "equals"
+          ],
           "additionalProperties": false,
-          "properties": { "locator": { "$ref": "journey#/$defs/locator" }, "equals": { "type": "string" } }
+          "properties": {
+            "locator": {
+              "$ref": "journey#/$defs/locator"
+            },
+            "equals": {
+              "type": "string"
+            }
+          }
         }
       }
     },
     "assertion": {
       "type": "object",
-      "required": ["field", "operator"],
+      "required": [
+        "field",
+        "operator"
+      ],
       "additionalProperties": false,
       "properties": {
-        "field": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*){0,4}$" },
-        "operator": { "enum": ["equals", "not_equals", "is_null", "not_null", "contains", "not_contains", "in", "changed", "unchanged"] },
+        "field": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*){0,4}$"
+        },
+        "operator": {
+          "enum": [
+            "equals",
+            "not_equals",
+            "is_null",
+            "not_null",
+            "contains",
+            "not_contains",
+            "in",
+            "changed",
+            "unchanged"
+          ]
+        },
         "expected": {}
       }
     },
     "step": {
       "type": "object",
-      "required": ["id", "action"],
+      "required": [
+        "id",
+        "action"
+      ],
       "additionalProperties": false,
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{1,40}$" },
-        "action": { "enum": ["click", "fill", "select", "focus", "press", "type", "expect", "absent"] },
-        "locator": { "$ref": "journey#/$defs/locator" },
-        "value": { "type": "string" },
-        "key": { "type": "string", "pattern": "^(Tab|Shift\\+Tab|Enter|Escape|Space|ArrowDown|ArrowUp|ArrowLeft|ArrowRight|Home|End)$" },
-        "pre": { "type": "array", "maxItems": 6, "items": { "$ref": "journey#/$defs/condition" } },
-        "post": { "type": "array", "maxItems": 6, "items": { "$ref": "journey#/$defs/condition" } },
-        "effect": { "$ref": "journey#/$defs/effect" }
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,40}$"
+        },
+        "action": {
+          "enum": [
+            "click",
+            "fill",
+            "select",
+            "focus",
+            "press",
+            "type",
+            "expect",
+            "absent"
+          ]
+        },
+        "locator": {
+          "$ref": "journey#/$defs/locator"
+        },
+        "value": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^(Tab|Shift\\+Tab|Enter|Escape|Space|ArrowDown|ArrowUp|ArrowLeft|ArrowRight|Home|End)$"
+        },
+        "pre": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "$ref": "journey#/$defs/condition"
+          }
+        },
+        "post": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "$ref": "journey#/$defs/condition"
+          }
+        },
+        "effect": {
+          "$ref": "journey#/$defs/effect"
+        }
       }
     },
     "effect": {
       "type": "object",
-      "required": ["kind", "idempotent", "observe"],
+      "required": [
+        "kind",
+        "idempotent",
+        "observe"
+      ],
       "additionalProperties": false,
       "properties": {
-        "kind": { "enum": ["save", "create", "delete", "submit", "action"] },
-        "idempotent": { "type": "boolean" },
-        "expect": { "enum": ["committed", "rejected"] },
+        "kind": {
+          "enum": [
+            "save",
+            "create",
+            "delete",
+            "submit",
+            "action"
+          ]
+        },
+        "idempotent": {
+          "type": "boolean"
+        },
+        "expect": {
+          "enum": [
+            "committed",
+            "rejected"
+          ]
+        },
         "observe": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
             "record": {
               "type": "object",
-              "required": ["object", "id", "fields", "committed_when"],
+              "required": [
+                "object",
+                "id",
+                "fields",
+                "committed_when"
+              ],
               "additionalProperties": false,
               "properties": {
-                "object": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
-                "id": { "type": "string", "minLength": 3 },
-                "fields": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*){0,4}$" } },
-                "committed_when": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "$ref": "journey#/$defs/assertion" } }
+                "object": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 3
+                },
+                "fields": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*){0,4}$"
+                  }
+                },
+                "committed_when": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 10,
+                  "items": {
+                    "$ref": "journey#/$defs/assertion"
+                  }
+                }
               }
             },
             "children": {
@@ -144,23 +433,52 @@
               "maxItems": 5,
               "items": {
                 "type": "object",
-                "required": ["name", "soql", "new"],
+                "required": [
+                  "name",
+                  "soql",
+                  "new"
+                ],
                 "additionalProperties": false,
                 "properties": {
-                  "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,30}$" },
-                  "soql": { "type": "string", "minLength": 20 },
-                  "new": { "type": "integer", "minimum": 1 }
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{1,30}$"
+                  },
+                  "soql": {
+                    "type": "string",
+                    "minLength": 20
+                  },
+                  "new": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
                 }
               }
             },
             "async": {
               "type": "object",
-              "required": ["soql", "pending"],
+              "required": [
+                "soql",
+                "pending"
+              ],
               "additionalProperties": false,
               "properties": {
-                "soql": { "type": "string", "minLength": 20 },
-                "field": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$" },
-                "pending": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                "soql": {
+                  "type": "string",
+                  "minLength": 20
+                },
+                "field": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+                },
+                "pending": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
               }
             }
           }

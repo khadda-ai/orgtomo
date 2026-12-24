@@ -57,6 +57,8 @@ Actions that only a person may take and that have no slash command of their own.
 
 | Action | Purpose |
 |---|---|
+| `orgtomo human browser-signed-in <job id>` | Confirm that you finished a sign-in (for example a second step) for a paused journey job. Only then may it resume |
+| `orgtomo human browser-approve-image <sha256> [note]` | Approve one picture, named by its digest, so that an export of a journey run may name it |
 
 ## Engine commands (agents)
 
@@ -102,6 +104,22 @@ Before the engine deploys, runs or clicks something that cannot be taken back, i
 `orgtomo effects list [--ticket <KEY>] [--open]` shows the actions and their state: `intended`, `committed`, `failed`, `uncertain`, `absent`. `orgtomo effects show <id>` shows one.  
 `orgtomo effects interrupted` marks actions that were cut off (still `intended` after a restart) as `uncertain`.  
 `orgtomo effects reconcile <id> --observed committed|absent --evidence <E###>` records what a look at the target showed. The evidence must be newer than the action. Only `absent` allows the action to be tried again. An action whose end is not known is never repeated without that look.
+
+### Browser journeys (0.4)
+
+A journey is a pinned list of steps that the engine replays in its own checked browser session. It ends with a read of the saved record, stored as a receipt of kind `ui-journey` that a claim can be checked against. See [BROWSER.md](BROWSER.md).
+
+| Command | Purpose |
+|---|---|
+| `orgtomo journey validate <file>` | Check a journey file. Prints every problem in plain words; changes nothing |
+| `orgtomo journey run <file or id> --ticket <KEY> --org <org> [--as <persona>] [--param name=value ...] [--version n]` | Run a journey. Answers `PASS`, `FAIL` (the org holds another value), `HOLD` (nothing was observed, with the reason) or `PAUSED` (the login ran out). Run by the Tester, the Reproducer, the Lead or a person; never by the Builder; never on production |
+| `orgtomo journey resume <run id>` | Continue a paused run. The engine first checks that the browser is signed in to the right org as the right user |
+| `orgtomo journey list` / `orgtomo journey show <id> [--version n]` | The pinned journeys; one journey with its steps, what it reads back and what it asserts |
+| `orgtomo journey runs [--ticket <KEY>] [--state <state>]` | Runs and how they ended |
+| `orgtomo journey sessions` | The browser profile of each org and test user, whether a session uses it now, and the jobs that wait for a login |
+| `orgtomo journey heal <id> --file <repair.json>` | Pin a repaired version in which only locators changed. Refused when it would change anything that decides pass or fail, or make a locator weaker |
+| `orgtomo journey export <run id> [--trace <events.json>] [--image <file> ...]` | Write the safe summary of a run to the ticket folder. A cookie, a session address, a token, inbox content or a picture nobody approved stops the export |
+| `orgtomo journey login <org> [--as <persona>]` | Human only. Open the dedicated profile in a visible window so that you can finish a sign-in; jobs that waited for it are confirmed |
 
 ### Evidence
 

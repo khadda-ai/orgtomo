@@ -146,7 +146,9 @@ async function lookAfter(env, observe, pre) {
     await env.sleep(env.asyncWaitMs);
     look = lookAt(env, observe, pre);
   }
-  if (look.pending > 0) { look.state = 'unknown'; look.why = `${look.pending} queued job(s) did not finish in time, so the end state is not known yet`; look.async_pending = true; }
+  // The click itself can be known to have happened while its queued work is still running. That is a hold of its own:
+  // the action is settled, but nothing is claimed about the end state.
+  if (look.pending > 0 && look.state !== 'committed') { look.state = 'unknown'; look.why = `${look.pending} queued job(s) did not finish in time, and the record does not show the change yet`; }
   return look;
 }
 
@@ -201,6 +203,11 @@ async function actFresh(env, step, loc, value) {
 /** The same step of the same journey with the same values on the same org is one logical action, whichever run asks for it. */
 const logical = (orgName, journeyId, stepId, params) => sha256([orgName, journeyId, stepId, canonical(params)].join('|')).slice(0, 16);
 const logicalOf = (env, step) => logical(env.run.org, env.journey.id, step.id, env.run.context.params);
+
+/** Work that the change queued and that did not finish in the time given: no pass is claimed, and nothing is clicked again. */
+function stillQueued(step, look) {
+  if (look.pending > 0) throw new Hold('ASYNC_PENDING', `Step ${step.id}: the change is saved, but ${look.pending} queued job(s) did not finish in time. The end state is not known yet, so nothing is claimed. Run the journey again when the queue is empty.`, { step: step.id });
+}
 
 /** One step that changes the org. See the order at the top of this file. */
 async function doEffect(env, step, loc, perform) {
@@ -277,6 +284,7 @@ async function doEffect(env, step, loc, perform) {
       const expected = fx.expect || 'committed';
       settle(root, intent.effect.id, look.state === 'committed' ? 'committed' : 'failed', { evidence: look.evidence[0], result: { look: look.state, page_confirmed: entry.page_confirmed } });
       done(look, getEffect(root, intent.effect.id));
+      stillQueued(step, look);
       if (look.state === 'committed' && expected === 'rejected') ctx.early_end = { step: step.id, reason: 'the org saved a change the journey expects it to refuse' };
       if (look.state === 'absent' && expected === 'committed') ctx.early_end = { step: step.id, reason: entry.page_confirmed ? 'the page reported success, but the org does not hold the change' : 'the org did not save the change' };
       if (look.state === 'absent' && expected === 'rejected' && !entry.page_confirmed) throw new Hold('POSTCONDITION', `Step ${step.id}: the org refused the change as expected, but the page does not show what the journey expects after it. The journey stopped here.`, { step: step.id });
@@ -292,6 +300,7 @@ async function doEffect(env, step, loc, perform) {
       done(look, getEffect(root, intent.effect.id));
       if ((fx.expect || 'committed') === 'rejected') ctx.early_end = { step: step.id, reason: 'the org saved a change the journey expects it to refuse' };
       ctx.page_unknown = true;
+      stillQueued(step, look);
       return;
     }
     if (fx.idempotent === true && attempt < 2) { await reload(env); continue; }
@@ -455,9 +464,10 @@ async function drive(env) {
   return finish(env, hold);
 }
 
-async function pause(env, hold) {
+async function pause(env, hold, { linkFailed = false } = {}) {
   const { root, run, journey: j } = env;
-  const needsHuman = hold.code === 'LOGIN_NEEDS_HUMAN';
+  // A second sign-in step needs a person. So does a browser that a fresh one-time link did not sign in: trying more links would not help.
+  const needsHuman = hold.code === 'LOGIN_NEEDS_HUMAN' || linkFailed;
   run.step = run.context.checkpoint || 0;
   await closeSession(root, env.session);
   setJob(root, run.job, 'awaiting_login', { detail: { reason: hold.code, needs_human: needsHuman, human_cleared: null, paused_at: nowIso(), resume_from_step: run.step } });
@@ -568,15 +578,15 @@ async function start(env, { link, resuming = false }) {
     hold = e.hold ? e : new Hold(e.code, e.message);
   }
   if (!hold) return drive(env);
-  if (resuming) return stayPaused(env, hold);
-  if (PAUSE.includes(hold.code)) return pause(env, hold);
+  if (resuming) return stayPaused(env, hold, { linkFailed: link === 'fresh' && hold.code === 'SESSION_EXPIRED' });
+  if (PAUSE.includes(hold.code)) return pause(env, hold, { linkFailed: hold.code === 'SESSION_EXPIRED' });
   return finish(env, hold);
 }
 
 /** A resume whose session could not be opened and checked changes nothing: the run stays paused, and a sign-in confirmed by a person is used up. */
-function stayPaused(env, hold) {
+function stayPaused(env, hold, { linkFailed = false } = {}) {
   const { root, run, journey: j } = env;
-  const needsHuman = hold.code === 'LOGIN_NEEDS_HUMAN' || getJob(root, run.job).detail.needs_human === true;
+  const needsHuman = hold.code === 'LOGIN_NEEDS_HUMAN' || linkFailed || getJob(root, run.job).detail.needs_human === true;
   setJob(root, run.job, 'awaiting_login', { detail: { last_refusal: { code: hold.code, at: nowIso() }, needs_human: needsHuman, human_cleared: null } });
   try { release(root, env.lease); } catch { /* ran out by itself */ }
   saveRun(root, run, { state: 'paused', outcome: 'PAUSED' });
