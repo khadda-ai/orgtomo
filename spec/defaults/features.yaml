@@ -43,7 +43,8 @@ language:
 
 # Coding tools Orgtomo writes files for: claude-code | codex | cursor | copilot | antigravity.
 # Change it with: orgtomo hosts add <id> / orgtomo hosts remove <id>. See docs/HOSTS.md.
-# Only Claude Code has been run on the real host. The others are built from the vendors' documentation.
+# No host was run in a real session for this release. The files for Claude Code are tested offline;
+# the others are built from the vendors' documentation. See docs/VERIFICATION.md.
 hosts:
   - claude-code
 

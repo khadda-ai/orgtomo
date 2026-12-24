@@ -4,11 +4,13 @@ A host is the coding tool the agents run in. Orgtomo knows five: Claude Code, Op
 
 ## Read this first: what has been tested
 
-**Only Claude Code has been run on the real host.**
+**No host was run in a real session, Claude Code included.**
+
+Claude Code is the host the engine was written for. Its files are generated and tested offline. What was observed on a real Claude Code install is only what [VERIFICATION.md](VERIFICATION.md#verified-against-the-real-claude-code-command-line) lists with a date: a plugin update on 2026-12-22, and one install record that was read on 2026-12-24. No session was started for either. Whether the hooks, the agent files and the commands work in a session is in the same page under "not yet against a live session".
 
 Everything for the other four hosts is built from the vendor's documentation and checked by fixture tests. It has not yet been run on the real host. A fixture test proves that Orgtomo writes the files and answers a hook the way the vendor's page describes. It does not prove that the host behaves the way its page says.
 
-`orgtomo hosts` and `orgtomo doctor` print the same sentence for each of the four hosts. Treat every one of them as a preview until you have tried it yourself.
+`orgtomo hosts`, `orgtomo doctor` and `orgtomo eval hosts` say the same about each host. Treat every host as a preview until you have tried it yourself.
 
 Safety does not depend on any of this working. See [The three walls](#the-three-walls).
 
@@ -20,7 +22,7 @@ Safety does not depend on any of this working. See [The three walls](#the-three-
 |---|---|---|---|---|---|
 | Host id | `claude-code` | `codex` | `cursor` | `copilot` | `antigravity` |
 | Tier | full | full | partial | partial | full |
-| Tested | on the real host | docs only | docs only | docs only | docs only |
+| Tested | offline, no real session | docs only | docs only | docs only | docs only |
 | Instructions | `CLAUDE.md`, which imports `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` | `AGENTS.md` |
 | Skills | `.claude/skills/` | `.agents/skills/` | `.agents/skills/` | `.agents/skills/` | `.agents/skills/` |
 | MCP servers | `.mcp.json` | `.codex/config.toml` | `.cursor/mcp.json` | `.mcp.json` | `.agents/mcp_config.json` |
@@ -63,7 +65,7 @@ Think of three walls between an agent and your production org. Each one is indep
 
 1. **A production login that cannot write.** Log the Salesforce CLI in to production with a user who has no permission to change anything. This wall is Salesforce's own. It holds when everything else fails. It is the first recommendation in [SAFETY.md](SAFETY.md) for this reason.
 2. **The engine's own checks.** Every org action that goes through `orgtomo` is checked in the engine's code (`engine/lib/org.js`, `engine/lib/guards/`): production is refused for every write, an org is written to only when the org itself says it is a sandbox, data is masked, human-only commands are refused. This wall is the same on every host, because it is inside the command, not around it.
-3. **The host's sandbox and hooks.** A seat belt. The hook stops a risky tool call before it starts, and the sandbox limits what a shell command can reach. This wall differs from host to host, and on four hosts it is untested.
+3. **The host's sandbox and hooks.** A seat belt. The hook stops a risky tool call before it starts, and the sandbox limits what a shell command can reach. This wall differs from host to host. It was not seen working in a real session of any host: for Claude Code it is tested offline, for the other four it is built from the vendors' pages.
 
 **Safety must not depend on wall 3.** A hook can be untrusted, switched off, timed out or simply not called. Orgtomo is built so that walls 1 and 2 still hold then. What wall 3 adds is this: it also catches an agent that goes around the engine and types `sf` itself. Without a hook, only wall 1 stops that.
 

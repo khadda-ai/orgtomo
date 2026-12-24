@@ -149,8 +149,10 @@ test('release: no coding tool is called verified without a recorded check by a p
     assert.ok(rows.length >= 5);
     assert.ok(rows.every((r) => r.level === LEVELS[0]), `a fresh workspace knows every host as "${LEVELS[0]}": ${rows.map((r) => `${r.host}=${r.level}`).join(', ')}`);
     const hosts = text('docs/HOSTS.md');
-    assert.match(hosts, /\*\*Only Claude Code has been run on the real host\.\*\*/);
-    assert.match(hosts, /\| Tested \| on the real host \| docs only \| docs only \| docs only \| docs only \|/);
+    assert.match(hosts, /\*\*No host was run in a real session, Claude Code included\.\*\*/);
+    assert.match(hosts, /\| Tested \| offline, no real session \| docs only \| docs only \| docs only \| docs only \|/);
+    // no page of the package says that Claude Code was run for real
+    for (const page of ['README.md', 'docs/HOSTS.md', 'docs/VERIFICATION.md', 'spec/defaults/features.yaml']) assert.doesNotMatch(text(page), /Only Claude Code has been run|built and tested on \[?Claude Code/, page);
     assert.match(hosts, /Nothing in the 0\.4 work ran a real host client/);
     // the verification page says what was not run against a real system
     const ver = text('docs/VERIFICATION.md');
