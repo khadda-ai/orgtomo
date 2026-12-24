@@ -28,6 +28,7 @@ import { restore, browserLoginUrl } from './org.js';
 import { answerQuestion } from './discover.js';
 import { sync } from './sync.js';
 import { HUMAN_ACTIONS } from './human-actions.js';
+import { skillDispatch } from './skills-route.js';
 import { exists, readText, readJson, writeJson, readJsonl, appendLine, nowIso, now, OrgtomoError } from './util.js';
 
 const READ_ONLY = new Set(['cat', 'head', 'tail', 'less', 'grep', 'rg', 'ls', 'find', 'wc', 'stat', 'diff', 'jq', 'cd', 'pwd', 'echo', 'sort', 'uniq', 'cut', 'tree', 'file', 'true']);
@@ -248,6 +249,17 @@ function preToolUse(root, cfg, input, { problems, guardsOff, rewrite = true }) {
     return pre('deny', `Agent "${input.agent_type}" is not an Orgtomo agent. In this workspace only the Orgtomo team works; run other agents in another folder.`);
   }
 
+  // A skill of a Salesforce plugin is used by the role it is given to (capabilities.yaml: sf_skills). Other skills are not judged here.
+  if (tool === 'Skill' && !guardsOff) {
+    const r = skillDispatch(cfg, agent, String(ti.skill || ti.name || ''));
+    return r?.decision === 'deny' ? pre('deny', `Orgtomo skill guard: ${r.reason}`) : null;
+  }
+  // The shell policy reads POSIX shells. A PowerShell command that reaches for Salesforce or for engine state cannot be judged, so it does not run.
+  if (tool === 'PowerShell') {
+    const cmd = String(ti.command || '');
+    if (/(^|[^A-Za-z0-9_-])(sf|sfdx)(\.cmd|\.exe|\.ps1)?([^A-Za-z0-9_-]|$)|salesforce|\.sfdx|orgtomo|\.claude|\.mcp\.json/i.test(cmd)) return pre('deny', 'Orgtomo policy: this workspace is guarded for POSIX shells. A PowerShell command that names the Salesforce CLI, the engine or protected files cannot be checked. Use the Bash tool.');
+    return null;
+  }
   if (tool === 'Bash') {
     const cmd = String(ti.command || '');
     const r = checkBash(cmd, ctx);
