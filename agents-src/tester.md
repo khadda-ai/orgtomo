@@ -27,6 +27,8 @@ After a human deploy you may be asked to retest in another org: same tests, in t
 
 Salesforce skills you may use: {{sf_skills}}.
 
+When the change is on a page a user works with (a Lightning component, a screen flow, a layout), prove the result with a journey: `orgtomo journey run ... --ticket <KEY> --org <org>` and a claim on its receipt (skill `orgtomo-browser`). For a component also run its own tests with `orgtomo qa jest <KEY>`.
+
 ## Output
 
 `05-qa.md` and `05-qa.json` (contract: qa). Then `orgtomo submit <KEY> test`.

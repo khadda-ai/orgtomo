@@ -24,6 +24,8 @@ If you need to see how production data looks, ask for a masked read: `orgtomo or
 
 Salesforce skills you may use: {{sf_skills}}.
 
+When the ticket describes a failure on a page (a click, a save in Lightning), reproduce it with a journey and assert the expected value on its receipt (skill `orgtomo-browser`). As the user of the ticket: `--as <test user>`.
+
 ## Output
 
 `02-repro.md` and `02-repro.json` (contract: repro), every step with proof ids. Then `orgtomo submit <KEY> repro`.

@@ -18,6 +18,8 @@ import { HUMAN_ACTIONS } from '../engine/lib/human-actions.js';
 import { listDecisions } from '../engine/lib/decisions.js';
 import { loadConfig } from '../engine/lib/config.js';
 import { stringify } from '../engine/lib/yaml.js';
+import { makeClient, JOURNEYS } from './fixtures/browser/journeys.mjs';
+import { seedCase } from './fixtures/browser/world.mjs';
 
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
 const SRC = 'source/dev/force-app/main/default';
@@ -260,6 +262,33 @@ test('probes: a unit test is not a saved record, Jest is not the page, the admin
     assert.throws(() => runJest(root, { ...ws.cfg, pipeline: { ...ws.cfg.pipeline, local_tests: { jest: ['npm', 'test'] } } }, { key }), code('BAD_CONFIG'));
     void d;
   } finally { cleanup(ws); }
+});
+
+test('probes: a journey on the real page, with its read-back, is the look a component change needs', async () => {
+  const c = makeClient({ seed: 21 });
+  try {
+    const caseId = seedCase(c.world);
+    const lwc = [{ ref: 'LightningComponentBundle:casePanel', change: 'modify' }];
+    const flow = [{ ref: 'Flow:Case_AfterSave_Notify_Owner', change: 'modify' }];
+    const qa = { org: 'dev', results: [{ test: 'T1', covers: [], outcome: 'pass', proof: [], checks: [] }] };
+    const probes = (comps) => Object.fromEntries(probeCoverage(c.root, c.key, qa, {}, comps).map((p) => [p.probe, p.ok]));
+    assert.equal(probes(lwc).page, false);
+    // the engine replays the journey in its own checked session: open the record, edit, save, read the saved record back
+    const run = await c.run(JOURNEYS['scoped-save'], { caseId, subject: 'Edited on the real page' });
+    assert.equal(run.outcome, 'PASS');
+    const claim = assertClaim(c.root, c.key, { subject: caseId, field: 'Subject', operator: 'equals', expected: 'Edited on the real page', receipt: run.evidence, org: 'dev' }, { actor: 'tester' });
+    assert.deepEqual([claim.outcome, claim.scope.kind], ['PASS', 'ui-journey']);
+    assert.equal(probes(lwc).page, false, 'the run exists, and the report does not name its check yet');
+    qa.results[0].proof.push(run.evidence);
+    qa.results[0].checks.push(claim.id);
+    assert.equal(probes(lwc).page, true);
+    // the same read-back is also a look at a real save, which a flow change needs
+    assert.equal(probes(flow)['saved-record'], true);
+    // a journey whose read-back shows another value than expected gives a failing check, and a failing check is no probe
+    const wrong = assertClaim(c.root, c.key, { subject: caseId, field: 'Subject', operator: 'equals', expected: 'Something nobody typed', receipt: run.evidence, org: 'dev' }, { actor: 'tester' });
+    assert.equal(wrong.outcome, 'FAIL');
+    assert.equal(Object.fromEntries(probeCoverage(c.root, c.key, { org: 'dev', results: [{ test: 'T1', covers: [], outcome: 'pass', proof: [run.evidence], checks: [wrong.id] }] }, {}, lwc).map((p) => [p.probe, p.ok])).page, false);
+  } finally { c.close(); }
 });
 
 test('probes gate: a change to a flow is not passed on unit tests alone', () => {
