@@ -137,6 +137,8 @@ Every operator except `is_null`, `not_null`, `changed` and `unchanged` needs `--
 - A result of zero rows needs a control: `--control <E###>` names a query on the same object, in the same org, on the same build, that does find rows. Without it the zero is a `HOLD`: nobody knows whether the filter matched nothing or the query could not see anything.
 - A query that groups or sums (`COUNT(Id)`, `SUM(...)`, `GROUP BY`) gives result lines, not a number of records, and a query with `OFFSET` or `USING SCOPE` leaves rows out. Both are a `HOLD` for a count.
 
+**Test runs.** The subject `Class.method` asks about one test method; the subject `Class` asks how the whole class ended. A run that did not complete (a time-out, a run that was cut), that did not return something it was asked for, or that was asked for single methods only, does not show how the whole class ended: `HOLD`. A method that did report its result can still be asserted by its own name.
+
 `changed` and `unchanged` compare two readings of one field. They work only on a record read that was made with `--before <E###>` (or a journey that read the record before and after). A query row, a test run or a record read once holds one reading: the answer is `HOLD`.
 
 ### Effects (0.4)

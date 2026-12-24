@@ -181,6 +181,12 @@ export function observationOf(receipt, payload) {
     case 'apex-test':
     case 'jest': {
       const methods = p.methods || [];
+      // What the run was asked for and what did not come back, when the receipt says so.
+      const asked = p.requested && typeof p.requested === 'object' ? [].concat(p.requested.classes || []).map(String) : null;
+      const lost = Array.isArray(p.missing) ? p.missing.map(String) : [];
+      // The run did not complete: the receipt says so, or, for a receipt that does not say, the run failed with a
+      // problem of its own (a time-out, a run that was cut). A method that failed is not such a problem: it is a result.
+      const cut = p.complete === false || (p.complete === undefined && receipt.ok === false && flat(p.problem) !== '');
       return {
         subjects: [...methods.map((m) => m.name), ...new Set(methods.map((m) => m.name.split('.')[0]))],
         value(field, op, subject) {
@@ -190,6 +196,15 @@ export function observationOf(receipt, payload) {
           if (field && field !== 'outcome') return missing('a test result has one field: outcome');
           // a test that was skipped did not run: it is neither a pass nor a fail
           if (mine.some((m) => m.outcome === 'skipped')) return missing(`${subject} was skipped in this run, so it shows nothing`);
+          // A claim about a whole class says how all of its methods ended. A run that was cut, that did not return
+          // what it was asked for, or that was asked for single methods only, does not show that.
+          if (!methods.some((m) => m.name === subject)) {
+            const again = `Run the class again; a method that did report can be asserted by its own name (${mine[0].name})`;
+            if (cut) return missing(`the test run did not complete${flat(p.problem) ? ` (${flat(p.problem).slice(0, 160)})` : ''}, so it does not show how the whole class ${subject} ended. ${again}`);
+            const mineLost = lost.filter((n) => n === subject || n.split('.')[0] === subject);
+            if (mineLost.length) return missing(`the test run did not return ${mineLost.slice(0, 3).join(', ')}, so it does not show how the whole class ${subject} ended. ${again}`);
+            if (asked && !asked.includes(subject)) return missing(`the test run was asked for ${mine.length} method(s) of ${subject}, not for the whole class. Assert each method by its own name, or run the whole class`);
+          }
           return { found: true, value: mine.every((m) => m.outcome === 'pass') ? 'pass' : 'fail' };
         },
       };

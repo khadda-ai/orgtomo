@@ -280,3 +280,45 @@ test('claim assert on the command line: a count names its object, its filter and
     assert.deepEqual(listed.map((c) => [c.subject, c.field, c.operator, c.expected, c.actual, c.outcome, c.control]), [['query:Case', "Priority = 'Urgent'", 'count_equals', 0, 0, 'PASS', cases.evidence]]);
   } finally { cleanup(ws); }
 });
+
+// ------------------------------------------------------------------ a test run that did not complete
+
+test('claims: a test run that did not complete does not show how a whole class ended', () => {
+  const ws = makeWorkspace();
+  try {
+    builtTicket(ws, 'RUN-1');
+    const two = [{ name: 'CaseServiceTest.keepsReason', outcome: 'pass' }, { name: 'CaseServiceTest.setsReason', outcome: 'pass' }];
+    const run = (payload, ok) => addEvidence(ws.root, 'RUN-1', { kind: 'apex-test', org: 'dev', actor: 'tester', ok, command: 'apex test CaseServiceTest', summary: `${payload.methods.filter((m) => m.outcome === 'pass').length}/${payload.methods.length} test method(s) passed on dev`, payload: { ok, org: 'dev', ...payload } }).id;
+    const whole = (receipt, more = {}) => claim(ws, 'RUN-1', { subject: 'CaseServiceTest', field: 'outcome', operator: 'equals', expected: 'pass', receipt, critical: false, ...more });
+    const one = (receipt, name = 'CaseServiceTest.keepsReason') => claim(ws, 'RUN-1', { subject: name, field: 'outcome', operator: 'equals', expected: 'pass', receipt, critical: false });
+    // a run that was cut off: it failed, it says why, and it lists the two methods that had finished
+    const timedOut = run({ methods: two, problem: 'The test run timed out after 30 minutes' }, false);
+    held(whole(timedOut, { acceptance: 'AC1', critical: true }), /the test run did not complete \(The test run timed out after 30 minutes\), so it does not show how the whole class CaseServiceTest ended/);
+    held(whole(timedOut, { expected: 'fail' }), /did not complete/);
+    assert.equal(acceptanceStatus(ws.root, 'RUN-1', { org: 'dev' }).find((a) => a.id === 'AC1').outcome, 'HOLD');
+    assert.equal(one(timedOut).outcome, 'PASS', 'a method that reported its own result did run');
+    // the same, said by the engine itself in the receipt: what was asked for, what did not come back
+    const partial = run({ methods: two, requested: { classes: ['CaseServiceTest'], tests: [] }, missing: [], complete: false }, false);
+    held(whole(partial), /the test run did not complete, so it does not show how the whole class CaseServiceTest ended/);
+    const lost = run({ methods: two, requested: { classes: [], tests: ['CaseServiceTest.keepsReason', 'CaseServiceTest.setsReason', 'CaseServiceTest.bulk'] }, missing: ['CaseServiceTest.bulk'], complete: true }, true);
+    held(whole(lost), /the test run did not return CaseServiceTest\.bulk/);
+    held(one(lost, 'CaseServiceTest.bulk'), /is about .*not about CaseServiceTest\.bulk/);
+    // a run that was asked for single methods says nothing about the methods it was not asked for
+    const some = run({ methods: [two[0]], requested: { classes: [], tests: ['CaseServiceTest.keepsReason'] }, missing: [], complete: true }, true);
+    held(whole(some), /was asked for 1 method\(s\) of CaseServiceTest, not for the whole class/);
+    assert.equal(one(some).outcome, 'PASS');
+    // a run that completed is an observation of the class: all passed, or one failed
+    const done = run({ methods: two, requested: { classes: ['CaseServiceTest'], tests: [] }, missing: [], complete: true }, true);
+    assert.equal(whole(done, { acceptance: 'AC1', critical: true }).outcome, 'PASS');
+    const red = run({ methods: [two[0], { name: 'CaseServiceTest.setsReason', outcome: 'fail', message: 'Assertion Failed' }], requested: { classes: ['CaseServiceTest'], tests: [] }, missing: [], complete: true }, false);
+    const failed = whole(red);
+    assert.deepEqual([failed.outcome, failed.actual, failed.tool_ok], ['FAIL', 'fail', false], 'a method that failed in a complete run is a real failure of the class');
+    // the engine's own runs through the stand-in CLI: a full run passes, a failing method fails, a run with no result holds
+    const real = O.apexTest(ws.root, ws.cfg, { org: 'dev', classes: ['CaseServiceTest'], key: 'RUN-1', actor: 'tester' });
+    assert.equal(whole(real.evidence).outcome, 'PASS');
+    fakeState(ws, { failing_tests: ['CaseServiceTest'] });
+    assert.equal(whole(O.apexTest(ws.root, ws.cfg, { org: 'dev', classes: ['CaseServiceTest'], key: 'RUN-1', actor: 'tester' }).evidence).outcome, 'FAIL');
+    fakeState(ws, { failing_tests: [], test_timeout: true });
+    held(whole(O.apexTest(ws.root, ws.cfg, { org: 'dev', classes: ['CaseServiceTest'], key: 'RUN-1', actor: 'tester' }).evidence), /did not succeed, so nothing was observed/);
+  } finally { cleanup(ws); }
+});
