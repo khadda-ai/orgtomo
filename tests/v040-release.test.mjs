@@ -1,0 +1,223 @@
+// Release checks: the version is the same everywhere, the package holds what
+// the engine loads and nothing else, the packed files run outside the
+// checkout, every test file is run, and the publication preflight stops on
+// private text, secrets, a protected branch and uncommitted work.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { makeWorkspace, cleanup, HERE } from './helpers.mjs';
+import { discoverTests } from '../scripts/tests-list.mjs';
+import { scanText, scanTree, scanCommits, branchState, branchProblems, packProblems, extraPatterns, preflight, SECRET_PATTERNS } from '../scripts/preflight.mjs';
+import { conformance, LEVELS } from '../engine/lib/hosts/conformance.js';
+
+const REPO = path.join(HERE, '..');
+const json = (p) => JSON.parse(fs.readFileSync(path.join(REPO, p), 'utf8'));
+const text = (p) => fs.readFileSync(path.join(REPO, p), 'utf8');
+const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', shell: false, maxBuffer: 64 * 1024 * 1024, ...opts });
+let packed = null;
+/** What npm would pack, asked once. */
+const packList = () => {
+  if (!packed) { const r = run('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: REPO }); packed = JSON.parse(r.stdout)[0].files.map((f) => f.path); }
+  return packed;
+};
+const tmp = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `orgtomo-${name}-`));
+const git = (dir, ...args) => run('git', ['-C', dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', '-c', 'commit.gpgsign=false', '-c', 'init.defaultBranch=develop', ...args]);
+
+test('release: one version in the package, the plugin, the marketplace, the changelog and the readme', () => {
+  const version = json('package.json').version;
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  assert.equal(json('.claude-plugin/plugin.json').version, version);
+  assert.equal(json('.claude-plugin/marketplace.json').metadata.version, version);
+  const log = text('CHANGELOG.md');
+  const entry = new RegExp(`^## \\[${version.replace(/\./g, '\\.')}\\] - \\d{4}-\\d{2}-\\d{2}$`, 'm');
+  assert.match(log, entry, 'the changelog has a dated entry for this version');
+  // it is the newest entry
+  assert.equal(/^## \[(\d+\.\d+\.\d+)\]/m.exec(log)[1], version);
+  assert.match(log, new RegExp(`^\\[${version.replace(/\./g, '\\.')}\\]: https://github\\.com/khadda-ai/orgtomo/compare/v\\d+\\.\\d+\\.\\d+\\.\\.\\.v${version.replace(/\./g, '\\.')}$`, 'm'));
+  assert.match(text('README.md'), new RegExp(`Version ${version.replace(/\./g, '\\.')}\\.`));
+  // the engine answers with the same number
+  assert.equal(run(process.execPath, [path.join(REPO, 'engine', 'cli.js'), 'version']).stdout.trim().replace(/"/g, ''), version);
+  // the pinned Salesforce plugins are named the same in both places that name them
+  const lock = json('sf-skills.lock');
+  const market = json('.claude-plugin/marketplace.json').plugins.filter((p) => p.source?.sha);
+  assert.ok(market.length >= 2);
+  for (const p of market) assert.equal(p.source.sha, lock.sha, `${p.name} is pinned to the commit of sf-skills.lock`);
+});
+
+test('release: the package holds every file the engine loads, the assets it reads, and nothing that is state, a test or a secret', () => {
+  const files = packList();
+  const set = new Set(files);
+  // 1. every relative import of a packed module is packed too
+  const missing = [];
+  for (const f of files.filter((x) => /\.(js|mjs)$/.test(x) && !x.startsWith('engine/vendor/') && !x.startsWith('engine/ui/'))) {
+    const src = text(f);
+    for (const m of src.matchAll(/(?:^|\n)\s*(?:import|export)\s[^'"\n]*?from\s+['"](\.{1,2}\/[^'"]+)['"]|(?:^|\n)\s*import\s+['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(f), m[1] || m[2]));
+      if (!set.has(target)) missing.push(`${f} imports ${target}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+  // 2. the assets the engine reads at run time
+  for (const need of ['engine/cli.js', 'engine/hook.js', 'engine/lib/store.js', 'engine/lib/migrate.js', 'engine/ui/index.html', 'engine/ui/app.js', 'spec/stages.yaml', 'spec/gates.yaml', 'spec/defaults/pipeline.yaml', 'spec/defaults/safety.yaml', 'spec/defaults/features.yaml', 'spec/defaults/capabilities.yaml',
+    'spec/schemas/plan.schema.json', 'spec/schemas/qa.schema.json', 'spec/schemas/journey.schema.json', 'spec/sf-skills/reviewed.json', 'hooks/hooks.json', 'commands/deployed.md', 'commands/do.md', 'docs/COMMANDS.md', 'docs/MIGRATION.md', 'docs/VERIFICATION.md', 'docs/SAFETY.md', 'docs/BROWSER.md', 'docs/HOSTS.md',
+    '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'sf-skills.lock', 'LICENSE', 'NOTICE', 'README.md', 'package.json']) assert.ok(set.has(need), `${need} is packed`);
+  for (const dir of ['spec/schemas', 'spec/defaults', 'commands', 'agents-src', 'engine/ui', 'engine/lib/commands', 'engine/lib/i18n'].filter((d) => fs.existsSync(path.join(REPO, d)))) {
+    for (const f of fs.readdirSync(path.join(REPO, dir), { withFileTypes: true }).filter((e) => e.isFile())) assert.ok(set.has(`${dir}/${f.name}`), `${dir}/${f.name} is packed`);
+  }
+  for (const skill of fs.readdirSync(path.join(REPO, 'skills-src'))) assert.ok(set.has(`skills-src/${skill}/SKILL.md`), `skill ${skill} is packed`);
+  // 3. nothing else
+  assert.deepEqual(packProblems(REPO, files), []);
+  assert.ok(!files.some((f) => /^(tests|scripts|\.github)\//.test(f)), 'tests, scripts and CI files are not part of the package');
+  assert.ok(!files.some((f) => /\.orgtomo|\.db$|\.env|playwright-mcp|node_modules/.test(f)));
+  // 4. and no packed file holds a machine path or a secret
+  const dirty = files.filter((f) => !/\.(png|jpe?g|gif|ico)$/.test(f)).flatMap((f) => scanText(text(f)).map((what) => `${f}: ${what}`));
+  assert.deepEqual(dirty, []);
+  // the rule itself: a file outside the named folders, state, a recording or a login file would be reported
+  assert.deepEqual(packProblems(REPO, ['engine/cli.js', 'notes/plan.md', 'engine/.orgtomo/v4/store.db', 'docs/run.har', 'engine/.sfdx/key.json']).map((x) => x.split(':')[0]).sort(), ['docs/run.har', 'engine/.orgtomo/v4/store.db', 'engine/.sfdx/key.json', 'notes/plan.md']);
+});
+
+test('release: the packed tarball runs outside the checkout, on its own files only', () => {
+  const dir = tmp('pack');
+  try {
+    const r = run('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', dir], { cwd: REPO });
+    assert.equal(r.status, 0, r.stderr);
+    const tarball = path.join(dir, JSON.parse(r.stdout)[0].filename);
+    assert.ok(fs.existsSync(tarball));
+    assert.equal(run('tar', ['-xzf', tarball, '-C', dir]).status, 0);
+    const pkg = path.join(dir, 'package');
+    const cli = path.join(pkg, 'engine', 'cli.js');
+    const env = { ...process.env, ORGTOMO_WORKSPACE: '', ORGTOMO_HOME: path.join(dir, 'home') };
+    delete env.ORGTOMO_WORKSPACE;
+    const at = (cwd, ...args) => run(process.execPath, [cli, ...args], { cwd, env });
+    const elsewhere = path.join(dir, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    // version, help and a contract come from the packed files (package.json, docs, spec/schemas)
+    assert.equal(at(elsewhere, 'version').stdout.trim().replace(/"/g, ''), JSON.parse(fs.readFileSync(path.join(pkg, 'package.json'), 'utf8')).version);
+    assert.match(at(elsewhere, 'help').stdout, /# Command reference/);
+    const contract = at(elsewhere, 'contract', 'show', 'qa');
+    assert.equal(contract.status, 0, contract.stderr);
+    assert.equal(JSON.parse(contract.stdout).contract, 'qa');
+    // every module of the packed engine loads (a missing file or a broken import shows here)
+    const probe = `import fs from 'node:fs'; import path from 'node:path'; import { pathToFileURL } from 'node:url';
+      const root = ${JSON.stringify(path.join(pkg, 'engine', 'lib'))}; const bad = [];
+      const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith('.js') ? [path.join(d, e.name)] : []);
+      const files = walk(root).filter((f) => !/playwright-driver\\.js$/.test(f));
+      for (const f of files) { try { await import(pathToFileURL(f).href); } catch (e) { bad.push(path.relative(root, f) + ': ' + e.message.split('\\n')[0]); } }
+      console.log(JSON.stringify({ loaded: files.length, bad }));`;
+    const loaded = run(process.execPath, ['--input-type=module', '-e', probe], { cwd: elsewhere, env });
+    assert.equal(loaded.status, 0, loaded.stderr);
+    const result = JSON.parse(loaded.stdout.trim().split('\n').at(-1));
+    assert.deepEqual(result.bad, []);
+    assert.ok(result.loaded > 80, `${result.loaded} modules loaded`);
+    // a command that needs a workspace says so, in words, and does not create one
+    const none = at(elsewhere, 'status');
+    assert.notEqual(none.status, 0);
+    assert.ok(!fs.existsSync(path.join(elsewhere, '.orgtomo')) && !fs.existsSync(path.join(elsewhere, 'orgtomo.config')));
+    // the tarball holds no tests and no state
+    const inside = run('tar', ['-tzf', tarball]).stdout.split('\n').filter(Boolean);
+    assert.ok(inside.length > 100 && !inside.some((f) => /package\/(tests|scripts)\//.test(f) || /\.orgtomo|\.db$/.test(f)));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('release: every test file is run by the package script, and both supported Node lines are tested in CI', () => {
+  const found = [];
+  const walk = (d, rel) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.isDirectory()) { if (!['node_modules', '.git'].includes(e.name)) walk(path.join(d, e.name), `${rel}${e.name}/`); } else if (/\.test\.(m?js|ts)$/.test(e.name)) found.push(`${rel}${e.name}`); } };
+  walk(REPO, '');
+  assert.deepEqual(found.filter((f) => !f.includes('/fixtures/')).sort(), discoverTests());
+  assert.equal(json('package.json').scripts.test, 'node scripts/test.mjs');
+  const listed = run(process.execPath, [path.join(REPO, 'scripts', 'test.mjs'), '--list']).stdout.trim().split('\n');
+  assert.deepEqual(listed, discoverTests());
+  assert.ok(listed.includes('tests/v040-release.test.mjs'));
+  const ci = text('.github/workflows/ci.yml');
+  assert.match(ci, /node: \[22, 24\]/);
+  assert.match(ci, /run: npm run check/);
+  assert.match(ci, /run: npm test/);
+  assert.match(json('package.json').engines.node, /^>=22\./);
+  // CI needs no secret and writes nothing
+  assert.match(ci, /permissions:\n {2}contents: read/);
+  assert.doesNotMatch(ci, /secrets\./);
+});
+
+test('release: no coding tool is called verified without a recorded check by a person', () => {
+  const ws = makeWorkspace();
+  try {
+    const rows = conformance(ws.root, ws.cfg);
+    assert.ok(rows.length >= 5);
+    assert.ok(rows.every((r) => r.level === LEVELS[0]), `a fresh workspace knows every host as "${LEVELS[0]}": ${rows.map((r) => `${r.host}=${r.level}`).join(', ')}`);
+    const hosts = text('docs/HOSTS.md');
+    assert.match(hosts, /\*\*Only Claude Code has been run on the real host\.\*\*/);
+    assert.match(hosts, /\| Tested \| on the real host \| docs only \| docs only \| docs only \| docs only \|/);
+    assert.match(hosts, /Nothing in the 0\.4 work ran a real host client/);
+    // the verification page says what was not run against a real system
+    const ver = text('docs/VERIFICATION.md');
+    assert.match(ver, /never a real browser/);
+    assert.match(ver, /None of this was run against a real org in this release/);
+  } finally { cleanup(ws); }
+});
+
+test('preflight: private words, secrets, a protected branch, a branch behind its base and uncommitted work stop publication', () => {
+  // the rules, on text
+  // (the sample path is put together here, so that this file does not hold one itself)
+  assert.deepEqual(scanText(`const home = "/${'Users'}/dana/project";`), ['a path of a person\'s machine (macOS)']);
+  assert.deepEqual(scanText('-----BEGIN RSA PRIVATE KEY-----'), ['a private key']);
+  assert.deepEqual(scanText(`sid=00D${'5'.repeat(15)}!${'A'.repeat(40)}`), ['a Salesforce session id']);
+  assert.deepEqual(scanText(`token: ghp_${'a'.repeat(36)}`), ['a GitHub token']);
+  assert.deepEqual(scanText('an ordinary sentence about /usr/local and example.test'), []);
+  assert.deepEqual(scanText('Shipped for Northwind Freight', extraPatterns('northwind, acme corp')), ['the word "northwind" (listed in ORGTOMO_FORBIDDEN_STRINGS)']);
+  assert.ok(SECRET_PATTERNS.length >= 8);
+  // the rules, on a branch
+  const ok = { branch: 'feat/thing', base: 'origin/develop', ahead: 3, behind: 0, uncommitted: [] };
+  assert.deepEqual(branchProblems(ok), []);
+  assert.match(branchProblems({ ...ok, branch: 'develop' })[0], /"develop" is a protected branch/);
+  assert.match(branchProblems({ ...ok, branch: 'main' })[0], /"main" is a protected branch/);
+  assert.match(branchProblems({ ...ok, behind: 2 })[0], /2 commit\(s\) behind origin\/develop/);
+  assert.match(branchProblems({ ...ok, ahead: 0 })[0], /adds no commit/);
+  assert.match(branchProblems({ ...ok, uncommitted: ['notes.md'] })[0], /1 file\(s\) are changed or new and not committed: notes\.md/);
+  assert.match(branchProblems({ ...ok, ahead: null, behind: null })[0], /the base "origin\/develop" is not known here/);
+
+  // the whole check, on a small repository of its own
+  const dir = tmp('preflight');
+  const was = process.env.ORGTOMO_FORBIDDEN_STRINGS;
+  try {
+    assert.equal(git(dir, 'init', '-q').status, 0);
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'sample', version: '1.0.0', files: ['lib'] }));
+    fs.mkdirSync(path.join(dir, 'lib'));
+    fs.writeFileSync(path.join(dir, 'lib', 'a.js'), 'export const a = 1;\n');
+    git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', 'chore: start');
+    process.env.ORGTOMO_FORBIDDEN_STRINGS = 'northwind';
+    // on the protected branch itself
+    assert.ok(preflight(dir, { base: 'develop', pack: false }).problems.some((p) => /protected branch/.test(p)));
+    git(dir, 'checkout', '-q', '-b', 'feat/work');
+    assert.deepEqual(preflight(dir, { base: 'develop', pack: false }).problems, ['this branch adds no commit to develop']);
+    fs.writeFileSync(path.join(dir, 'lib', 'b.js'), 'export const b = 2;\n');
+    git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', 'feat: add b');
+    let r = preflight(dir, { base: 'develop', pack: false });
+    assert.deepEqual([r.ok, r.problems, r.state.ahead, r.state.behind, r.state.branch], [true, [], 1, 0, 'feat/work']);
+    // a private word in a file, a secret in a file, a private word in a commit message, an uncommitted file
+    fs.writeFileSync(path.join(dir, 'lib', 'c.js'), '// written for Northwind\n');
+    fs.writeFileSync(path.join(dir, 'lib', 'd.js'), `const t = "ghp_${'b'.repeat(36)}";\n`);
+    git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', 'fix: what Northwind asked for');
+    fs.writeFileSync(path.join(dir, 'scratch.txt'), 'not committed\n');
+    r = preflight(dir, { base: 'develop', pack: false });
+    assert.equal(r.ok, false);
+    const all = r.problems.join(' | ');
+    assert.match(all, /lib\/c\.js: holds the word "northwind"/);
+    assert.match(all, /lib\/d\.js: holds a GitHub token/);
+    assert.match(all, /commit [0-9a-f]{7,}: its message or author holds the word "northwind"/);
+    assert.match(all, /1 file\(s\) are changed or new and not committed: scratch\.txt/);
+    assert.ok(!all.includes('ghp_'), 'a finding never repeats the secret it found');
+    assert.deepEqual(scanTree(dir).length, 2);
+    assert.equal(scanCommits(dir, 'develop').length, 1);
+    assert.equal(branchState(dir, 'develop').ahead, 2);
+    // an unknown base is a problem, not a pass
+    assert.ok(preflight(dir, { base: 'origin/nowhere', pack: false }).problems.some((p) => /the base "origin\/nowhere" is not known here/.test(p)));
+    // the base moved on: the branch is behind
+    git(dir, 'stash', '-u', '-q'); git(dir, 'checkout', '-q', 'develop');
+    fs.writeFileSync(path.join(dir, 'lib', 'e.js'), 'export const e = 5;\n');
+    git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', 'feat: e on develop'); git(dir, 'checkout', '-q', 'feat/work');
+    assert.ok(preflight(dir, { base: 'develop', pack: false }).problems.some((p) => /1 commit\(s\) behind develop/.test(p)));
+  } finally { if (was === undefined) delete process.env.ORGTOMO_FORBIDDEN_STRINGS; else process.env.ORGTOMO_FORBIDDEN_STRINGS = was; fs.rmSync(dir, { recursive: true, force: true }); }
+});

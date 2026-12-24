@@ -14,6 +14,7 @@ git clone https://github.com/khadda-ai/orgtomo.git
 cd orgtomo
 npm test          # offline suite, no org and no network needed
 npm run check     # cross-references between specs, agents, skills and commands
+npm run preflight # before you push a branch for review: branch state, private text, secrets, package contents
 ```
 
 Node.js 22.16 or newer. There are no dependencies to install.

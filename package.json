@@ -37,7 +37,8 @@
   },
   "scripts": {
     "test": "node scripts/test.mjs",
-    "check": "node scripts/check.mjs"
+    "check": "node scripts/check.mjs",
+    "preflight": "node scripts/preflight.mjs"
   },
   "files": [
     "engine",
