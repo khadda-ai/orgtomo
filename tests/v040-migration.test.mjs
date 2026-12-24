@@ -22,6 +22,7 @@ import { projectOf } from '../engine/lib/scope.js';
 import { COMMANDS } from '../engine/lib/commands/index.js';
 import { discoverTests, strayTests, REPO } from '../scripts/tests-list.mjs';
 import { orphanGates, commandProblems, testSetProblems, classifyFailures } from '../scripts/xref.mjs';
+import { scanText, packProblems, extraPatterns, SECRET_PATTERNS } from '../scripts/preflight.mjs';
 import { parse } from '../engine/lib/yaml.js';
 
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
@@ -377,7 +378,12 @@ test('self-check: the packed package installs and runs outside the checkout', { 
     const info = JSON.parse(pack.stdout)[0];
     const names = info.files.map((f) => f.path);
     for (const must of ['engine/cli.js', 'engine/lib/store.js', 'engine/lib/migrate.js', 'spec/stages.yaml', 'spec/gates.yaml', 'docs/COMMANDS.md', '.claude-plugin/plugin.json', 'hooks/hooks.json', 'sf-skills.lock', 'LICENSE', 'NOTICE']) assert.ok(names.includes(must), `${must} ships`);
-    for (const f of names) assert.ok(!/^(tests|scripts|\.github)\//.test(f) && !/progress\.json|MASTER-PROMPT|\.env$/.test(f), `${f} must not ship`);
+    // no test, script or CI file, no environment file, and no name that holds a machine path, a secret or a word a maintainer
+    // lists as private (ORGTOMO_FORBIDDEN_STRINGS: such words come from the environment of the run, never from this file)
+    for (const f of names) assert.ok(!/^(tests|scripts|\.github)\//.test(f) && !/\.env$/.test(f) && scanText(f, [...SECRET_PATTERNS, ...extraPatterns()]).length === 0, `${f} must not ship`);
+    // and nothing outside what the package names: a working note, a state file or a login file put next to the code is not packed
+    assert.deepEqual(packProblems(REPO, names), []);
+    assert.deepEqual(packProblems(REPO, [...names, 'notes/plan-of-work.md', 'work-state.json']).map((x) => x.split(':')[0]), ['notes/plan-of-work.md', 'work-state.json'], 'the rule sees a file the package does not name');
     const x = spawnSync('tar', ['-xzf', path.join(tmp, info.filename), '-C', tmp], { encoding: 'utf8' });
     assert.equal(x.status, 0, x.stderr);
     const pkgDir = path.join(tmp, 'package');

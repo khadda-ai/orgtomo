@@ -36,7 +36,7 @@ const code = (c) => (e) => e.code === c;
 
 // ------------------------------------------------------------------ projects
 
-test('projects: two projects called Service, with ticket S-1, alias dev and the same API names, never meet', () => {
+test('projects: two clients whose project name, ticket key, org alias and component names are all alike share nothing', () => {
   const home = sharedHome();
   const a = makeWorkspace({ company: 'Service', home });
   const b = makeWorkspace({ company: 'Service', home });
@@ -436,7 +436,7 @@ test('leases: five projects advance on their own while one job waits for a login
   } finally { for (const ws of projects) cleanup(ws); fs.rmSync(path.dirname(home), { recursive: true, force: true }); }
 });
 
-test('leases: only one lease wins a race between processes', async () => {
+test('leases: of several processes that ask at the same moment, exactly one gets the lease', async () => {
   const ws = makeWorkspace();
   try {
     T.openTicket(ws.root, ws.cfg, { key: 'RACE-1' });

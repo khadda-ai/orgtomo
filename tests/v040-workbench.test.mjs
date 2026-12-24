@@ -363,7 +363,7 @@ test('onboarding: a missing answer or an unclear org identity is named with its 
     assert.match(shown, /The reading stopped at "dev"\..*Not contacted after that: uat\./);
     fakeState(ws, { production: ['t-prod'] });
 
-    // ---- complete answers: a preview says what will be read and written, a new folder is set up, an existing one is changed value by value
+    // ---- complete answers: a preview lists the reads and the writes, a new folder is set up, an existing one is changed value by value
     const preview = previewOnboarding(root, goodAnswers({ first_sync: { orgs: ['dev'] } }));
     assert.deepEqual([preview.ok, preview.reads.map((x) => x.org), preview.skipped.map((x) => `${x.org}: ${x.why}`)], [true, ['dev'], ['uat: not chosen for the first reading', 'prod: production is not connected']]);
     assert.ok(preview.never.includes('passwords, tokens or login links') && preview.writes.includes('orgtomo.config/orgs.yaml'));
@@ -992,7 +992,7 @@ test('ask: the route says "not available" with a code until the service is plugg
 
 // ------------------------------------------------------------------ the delivery console
 
-test('console: a support lead sees why a release is held and who owns it, reads the evidence, and takes the right next action from that screen', async () => {
+test('console: a support lead sees the reason a release waits and its owner, reads the evidence, and takes the right next action from that screen', async () => {
   const d = theDemo();
   const { root } = d;
   const s = await serve(root);

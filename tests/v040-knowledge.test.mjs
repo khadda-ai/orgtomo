@@ -1004,7 +1004,7 @@ const FACT = {
     evidence: ['E014', 'E015'],
   },
   risk: { level: 'high', items: ['The test org runs the earlier version of the automation.'], blocked_by: 'The approved version is not active in uat.', safe_next: 'Ask the release owner to activate the approved version, then run the retest.' },
-  decision: { question: 'UAT is on the earlier automation. Should the release owner activate the approved revision before the retest?', options: ['Activate the approved revision, then retest.', 'Keep the earlier revision and move the retest.'], owner: 'Release owner', needed_by: { unknown: true, why: 'no date was given' }, impact: 'The retest cannot pass until the approved revision is active.' },
+  decision: { question: 'UAT still runs the automation from before. Should the release owner activate the approved revision before the retest?', options: ['Activate the approved revision, then retest.', 'Keep the earlier revision and move the retest.'], owner: 'Release owner', needed_by: { unknown: true, why: 'no date was given' }, impact: 'The retest cannot pass until the approved revision is active.' },
 };
 /** Things only one role is shown. If one of them turns up in another role's view, data leaked. */
 const ONLY = {
@@ -1031,7 +1031,7 @@ test('views: one result is shown as a business example, a developer path, QA ste
   assert.match(view.developer.text, /## Path for the developer[\s\S]*`Flow:Case_Before_Save`, `ApexClass:CaseService`[\s\S]*Active version in the org:\*\* `301Fx0000001AAAIA2`[\s\S]*Approved version:\*\* `301Fx0000002BBBIA2`[\s\S]*`force-app\/main\/default\/flows\/Case_Before_Save\.flow-meta\.xml` line 118[\s\S]*`sha256:9f2c4e7a11b0`[\s\S]*Failing assertion[\s\S]*`500Fx00000KQ7ZZIA1`[\s\S]*`Escalation_Reason__c`[\s\S]*`equals`[\s\S]*Expected: `Auto`[\s\S]*Actual: `null`[\s\S]*`E014`/);
   assert.match(view.qa.text, /## Steps for QA[\s\S]*Test data:\*\* One Urgent case on the test account[\s\S]*Acting user:\*\* `Support_Agent_Persona`[\s\S]*Original expectation:\*\* High and Urgent priority cases get the reason Auto\.[\s\S]*1\. Log in as the support agent persona\.\n\s*2\. Create an Urgent case\.\n\s*3\. Save and read the reason back\.[\s\S]*`E014`, `E015`/);
   assert.match(view.lead.text, /## Risk note for the lead[\s\S]*Risk:\*\* high[\s\S]*The test org runs the earlier version of the automation\.[\s\S]*Blocked by:\*\* The approved version is not active in uat\.[\s\S]*Next safe action:\*\* Ask the release owner to activate the approved version, then run the retest\./);
-  assert.match(view.manager.text, /## Decision draft for the manager[\s\S]*Decision needed:\*\* UAT is on the earlier automation\. Should the release owner activate the approved revision before the retest\?[\s\S]*1\. Activate the approved revision, then retest\.\n\s*2\. Keep the earlier revision and move the retest\.[\s\S]*Who decides:\*\* Release owner[\s\S]*Needed by:\*\* unknown \(no date was given\)/);
+  assert.match(view.manager.text, /## Decision draft for the manager[\s\S]*Decision needed:\*\* UAT still runs the automation from before\. Should the release owner activate the approved revision before the retest\?[\s\S]*1\. Activate the approved revision, then retest\.\n\s*2\. Keep the earlier revision and move the retest\.[\s\S]*Who decides:\*\* Release owner[\s\S]*Needed by:\*\* unknown \(no date was given\)/);
   // nobody is shown what belongs to another role
   for (const role of V.ROLES) for (const other of V.ROLES.filter((r) => r !== role)) for (const token of ONLY[other]) assert.ok(!view[role].text.includes(token), `the ${role} view shows "${token}", which is for the ${other}`);
   for (const role of V.ROLES) for (const token of ONLY[role]) assert.ok(view[role].text.includes(token), `the ${role} view lacks "${token}"`);
@@ -1042,7 +1042,7 @@ test('views: one result is shown as a business example, a developer path, QA ste
   assert.throws(() => V.render(FACT, { role: 'ba', detail: 'everything' }), code('BAD_DETAIL'));
 });
 
-test('language: Hindi and Hinglish keep API names, ids and numbers exactly, and what is unknown stays unknown', () => {
+test('language: in Hindi and in Hinglish every identifier and every number is the same as in English, and an unknown value stays unknown', () => {
   assert.deepEqual(LANGS, ['en', 'hi', 'hinglish']);
   assert.deepEqual(Object.keys(LANGUAGES), LANGS);
   // the shipped languages are complete; a gap would show here as a list of keys, not as a silent English word
@@ -1361,7 +1361,7 @@ function plannedTicket(ws, key, plan, { passed = true, finished = false } = {}) 
 }
 const engineSaw = (root, ticket, n = 1) => Array.from({ length: n }, () => L.observe(root, { ticket, stage: 'test', agent: 'planner', kind: 'mistake', source: 'engine', signature: 'loop:test', intent: 'negative-test-for-validation-rule', root_cause: 'blocked-save-not-planned', fact: 'test sent the ticket back to plan: no test of the blocked save' }).id);
 
-test('learning: an approved regression rule stops the next matching omission, and can be taken back on its own', () => {
+test('learning: a rule a person approved holds the next result with the same gap, and is withdrawn without touching another rule', () => {
   const ws = makeWorkspace();
   const { root, cfg } = ws;
   try {
@@ -1443,7 +1443,7 @@ test('learning: an approved regression rule stops the next matching omission, an
   } finally { done(ws); }
 });
 
-test('learning: what happened is grouped by rule, intent and root cause, a rule is tried on passing and failing cases, and a bad one is not approved', () => {
+test('learning: the same kind of mistake is counted once, a rule is tried on passing and failing cases, and a bad one is not approved', () => {
   const ws = makeWorkspace();
   const { root, cfg } = ws;
   try {
