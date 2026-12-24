@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 The engine now checks claims itself instead of reading reports, knows which org it is talking to before every call, keeps what it knows about an org as dated snapshots, and holds the hand-over to a target org to the same standard as the work in the build org. A workspace of 0.3 has to be upgraded once (`orgtomo migrate plan`, then `apply`); see [docs/MIGRATION.md](docs/MIGRATION.md).
 
-Everything in this release was tested offline, against stand-ins for the Salesforce CLI, the browser and the hosts. No real org, browser, host client or outside service was used. What that means for each part is listed in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+Everything in this release was tested offline, against stand-ins for the Salesforce CLI, the browser and the hosts. The tests used no real org, no real browser, no host client and no outside service. Some things were read for reference while it was built, and nothing was run against them: vendor documentation, the upstream plugin repository through the GitHub API, the files of the installed Salesforce CLI, and one install record of Claude Code. What that means for each part is listed in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ### Added
 

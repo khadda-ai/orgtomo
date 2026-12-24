@@ -2,7 +2,7 @@
 
 Orgtomo's own rule is that nothing is claimed without proof. This page applies that rule to Orgtomo itself. It is updated with every release.
 
-Version 0.4.0, 2026-12-24. Nothing that 0.4.0 adds was run against a real Salesforce org, a real browser, a real host client or an outside service. Each part below says what it was tested with.
+Version 0.4.0, 2026-12-24. Nothing that 0.4.0 adds was run by the tests against a real Salesforce org, a real browser, a real host client or an outside service. Some things were read for reference while it was built, and each is listed below with its date: vendor documentation, the upstream plugin repository (through the GitHub API), the files of the installed Salesforce CLI, and one install record of Claude Code (read only, no session started). Each part below says what it was tested with.
 
 ## Verified by the automated test suite (offline)
 
