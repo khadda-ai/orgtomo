@@ -250,6 +250,39 @@ Everything in this section ran against the stand-in only. The Salesforce documen
 | Error names the org uses for refused access and for a used-up request limit | `INSUFFICIENT_ACCESS`, `REQUEST_LIMIT_EXCEEDED` are matched in the message | Another message counts as "failed" instead of "denied" or "quota": still a gap, still not a deletion, with no waiting time for quota |
 | `sf project deploy report --job-id` outside a ticket | Whether the CLI needs the project folder | It is run in the project folder of the build org |
 
+## The control panel workbench (0.4)
+
+Run offline by `tests/v040-workbench.test.mjs`, against the real request handler and against the screens as plain data. One test also runs the files that touch the page (`dom.js`, `workbench.js`, `app.js`) against a small stand-in for the page (`tests/fixtures/workbench/fake-page.mjs`). No test opens a browser. See [UI.md](UI.md).
+
+| Area | What the tests show |
+|---|---|
+| Demo | `createDemo` makes a project with no external service. The real stage machine ran its four tickets: every gate report says pass, every receipt is intact, and the check of the reproduced record failed before the fix and passes after it. One ticket is done, one is held with `parity_hold` and its owner, one waits for an approval, one is blocked on a login. Two snapshots hold different active flow versions. |
+| Demo marks | The layout mark, the banner on every screen in every language, `DEMO` in the vault copy, org ids that are not Salesforce ids on every binding and on every receipt that came from an org. The simulation refuses a folder without the mark (also with copied simulation state), a login and a browser. A project that is not a demo is not given the simulation by the panel. A demo with a foreign org id is shown as broken and takes no action. The wizard cannot change the orgs of a demo. A demo is not made inside another workspace. |
+| Set up | A missing answer, one alias for two orgs, an alias that names another org, one address twice, two build orgs and a credential each give a named problem; nothing is written and the journal of the stand-in CLI shows no call. An org that answers "not a sandbox" stops the first reading and the next org is not contacted. The report lists visible, skipped, restricted and unreadable kinds of metadata with numbers. |
+| Today | Five projects on one machine: five summaries with numbers only; the same ticket key opens the ticket of the selected project only; an unknown id, a label and a folder select nothing; an unreadable project says why. A paused sign-in job is listed with the running job and the running ticket. A cost that was not recorded has no number. An org that was never read is "unknown". |
+| Who may act | No token: 401. No origin, another origin, another port: 403. Not JSON: 415. The source in the request is ignored; the engine records `ui`. |
+| Stale tab | An approval with an older revision, with an older digest, or without either is refused with 409 and nothing is recorded. The fresh screen can approve. On the stand-in page the refusal is shown and the ticket is loaded again. |
+| Explorer | Readers, writers, grants, file and line (the line named is the line that writes the field), observed values with their receipts, the active flow version per org and the difference between two orgs. Filtered and cut lists carry their numbers. Each row of the answer is one box of the picture and one line of the table with the same words. The blind spots are on the screen for every component. |
+| Console | Why a ticket waits, the owner, the one action that is right; criteria with checks per org, the matrix with what was set aside and why, the reproduction before and after, the changed lines, the pack with its hashes, the decisions, the receipts. The copy for the vault is redacted. |
+| Text | A title, a criterion, a reason and a receipt summary that hold markup, a script, a link and a `javascript:` address stay text in every screen: no element, no attribute, no link and no control is made from them. A tree that asks for more than text is refused before it reaches the page. |
+| Language | Every key a screen asks for exists in English, Hindi and Hinglish. Component names, ids and numbers are the same in all three. A missing wording is shown in English with a mark. The language is kept per project. |
+| Without a mouse or sight | Every control of every screen has a name; what reacts to a click has a role and a place in the tab order; tables name their columns; the picture has a title and a text alternative; a state always carries a word. On the stand-in page, Enter on a box of the picture opens that component. |
+
+Each rule in this table was broken on purpose once (45 single changes to the code, one at a time). Every one of them turns at least one test red. Two were not caught at first (an API name translated inside the picture, and a vault copy written without redaction); the tests were made stronger until they were.
+
+### Not run against the real thing
+
+| Item | What was done instead | What could differ |
+|---|---|---|
+| A browser | The screens are checked as data, and the page files run against a stand-in that keeps elements, attributes and listeners and draws nothing | Layout, colours and contrast, the focus order a browser computes, what a screen reader really says, how `<details>`, `<select>` and the SVG picture behave in a given browser, and anything the stand-in does not model |
+| The `Origin` header | The tests send it by hand, as a browser does for a POST from the page | A browser or an extension that strips or rewrites it: the action is then refused |
+| The demo and the real Salesforce CLI | The simulation is the only program the tests start. The real CLI was never started for a demo | What the real CLI does when another `orgtomo` command is typed in a demo folder. The engine gives it the login folder of that demo org, which the demo left empty. If a real org ever answered, its org id would differ from the simulated one: the engine suspends the org, and the panel shows the demo as broken |
+| The first reading of a real org through the wizard | Run against the stand-in CLI only | Time (minutes on a large org), and the cases listed under "Not run against a real org" above |
+| Hindi and Hinglish wording | Written by the engineers | Not reviewed by a native speaker |
+| The question service behind `/api/ask` | The route answers 501 with a code, and the box is tested against the agreed shape of an answer | Everything the service does, once it is plugged in |
+| Recorded cost on Today | The reader of usage is a parameter; the tests pass a stand-in | The numbers of the real usage records, once that part of the engine is connected to the panel |
+| The screens that came with 0.3 | Not changed, except that their decisions carry what the screen showed. They are English only and show the project the panel was started in | Nothing new was tested for them beyond `tests/ui.test.mjs` |
+
 ## Known limits by design
 
 See [SAFETY.md](SAFETY.md#limits). In short: guards inspect what an agent asks to run; they are not an operating-system sandbox. The strongest protections are the ones that do not depend on inspection: a production login that is itself read-only (recommended in setup), the engine asking the org whether it is a sandbox before any write, and target orgs being deployed by you.

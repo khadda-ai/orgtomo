@@ -28,6 +28,7 @@ import ask from './ask.js';
 import usage from './usage.js';
 import evalCommand from './eval.js';
 import retention from './retention.js';
+import demo from './demo.js';
 
 export const COMMANDS = {
   ask,
@@ -68,4 +69,5 @@ export const COMMANDS = {
   usage,
   eval: evalCommand,
   retention,
+  demo,
 };
