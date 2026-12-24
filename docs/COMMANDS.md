@@ -64,6 +64,22 @@ Actions that only a person may take and that have no slash command of their own.
 | `orgtomo human browser-signed-in <job id>` | Confirm that you finished a sign-in (for example a second step) for a paused journey job. Only then may it resume |
 | `orgtomo human browser-approve-image <sha256> [note]` | Approve one picture, named by its digest, so that an export of a journey run may name it |
 | `orgtomo human host-verified <host> <level> build=<client build> command=<what you ran> checks=<a,b,c> [note=<text>]` | Record how far a coding tool was really tried in this workspace: `client-connected`, `read-verified` or `guarded-sandbox-verified`. It needs the exact client build, the command you ran and every check of that level (`orgtomo hosts conformance` lists them). `orgtomo human host-verified <host> withdraw [reason]` takes a record back. See [HOSTS.md](HOSTS.md#conformance-levels) |
+| `orgtomo human source-bind <kind> <ids> [label="..."]` | Bind one outside source to this project by ids, never by a name. `orgtomo connectors kinds` shows what each kind needs |
+| `orgtomo human source-revoke <source id> <reason>` | Stop a source: nothing more is taken from it, and what came from it is removed |
+| `orgtomo human source-retention <source id> days=<n> \| ephemeral` | Approve how long the text of a source may be kept, or go back to short-lived |
+| `orgtomo human source-remove-item <source id> <item id> <reason>` | Remove one imported item, its text and everything that was made from it |
+| `orgtomo human import-file <source id> <file>` | Bring a hand-over file into a source yourself (files and trackers without a read tool) |
+| `orgtomo human intent-adopt <IP-id> [final-decision] [note]` | Adopt a proposed change of acceptance criteria or of who receives something. The checks of the changed criteria are withdrawn and the affected work is planned again. `final-decision`: a tentative note has become a decision |
+| `orgtomo human intent-dismiss <IP-id> <reason>` | Dismiss a proposed change, with the reason |
+| `orgtomo human person-prefs <Name> [role=...] [language=...] [detail=...] [glossary="word=>their word;..."]` | Set how results are shown to one person: the role they read as (`ba`, `developer`, `qa`, `lead`, `manager`), language (`en`, `hi`, `hinglish`), detail and their own words for things |
+| `orgtomo human rule-approve <RL-id> [v<n>] [shadow\|enforce] [anyway] [note]` | Approve a rule the engine checks. It is tried on its samples and on the project first. `v<n>`: the version you read (another one waiting is refused). `shadow`: it watches and holds nothing. `enforce`: let the watching version hold. `anyway`: approve although it would have stopped a stage that passed |
+| `orgtomo human rule-reject <RL-id> <reason>` | Reject the proposed version of a rule |
+| `orgtomo human rule-rollback <RL-id> <reason>` | Take back the version of a rule that is in force. The version before it applies again; other rules are not touched |
+| `orgtomo human rule-false-positive <hold number> <reason>` | Say that a hold of a rule was wrong. At the limit (`self_learning.false_positive_limit`) the version is taken back |
+| `orgtomo human policy-approve <RL-id> [v<n>] [shadow\|enforce] [anyway] [note]` | The separate decision for a policy: a rule meant for more than this project |
+| `orgtomo human policy-export <RL-id>` | Write an approved policy to a file with nothing identifying in it. A person carries the file; nothing is sent |
+| `orgtomo human policy-adopt <file> owner=<name>` | Take a policy file into this project as a proposal |
+| `orgtomo human preference <agent> owner=<name> <sentence>` | State a private preference for how an agent works for you. Advice only: never a policy, never about safety |
 
 ## Engine commands (agents)
 
@@ -249,6 +265,37 @@ Orgtomo deploys nothing to a target org. There is no command for it.
 `orgtomo learn list | patterns | observations [KEY] | propose <KEY>`  
 `orgtomo people list | show <Name> | brief <Name> ... | propose --person <Name> --note <text> --basis <where>`  
 `orgtomo meetings plan | list | pending | ingest --file <contract.json>` (`--file -` reads standard input)
+
+### Source adapters (0.4)
+
+Read-only. The engine has no network client: a read tool of the host, or a file of yours, hands the engine a hand-over (contract `import-batch`). See [KNOWLEDGE.md](KNOWLEDGE.md#source-adapters).
+
+`orgtomo connectors kinds` lists the kinds of source and what a binding of each needs. `orgtomo connectors sources` lists the bound sources.  
+`orgtomo connectors import --file <hand-over.json>` (`--file -` reads standard input) takes one hand-over. All of it is checked before any of it is stored; the same hand-over twice changes nothing.  
+`orgtomo connectors items [--source <id>] [--ticket <KEY>] [--all]` lists stored items. `orgtomo connectors context <KEY>` gives what outside sources hold about a ticket, marked as untrusted, with a count of what was held back and why. Of an item only some people may see, nothing but its existence is kept; it is counted and never shown.  
+`orgtomo connectors purge` removes text whose time has passed. `orgtomo connectors policy` prints the one-way rule (nothing is sent, no tracker is edited, no whole inbox is read).
+
+### Decisions from notes (0.4)
+
+`orgtomo meetings propose --file <proposal.json>` (`--file -` reads standard input; contract `intent-proposal`) turns what a note says about a ticket into a proposal: a link and a before/after difference of the acceptance criteria. The engine reads the "before" from the ticket itself and answers `REVIEW` (waits for the owner), `PRESERVE_NEW` (the note is older than the approval in force; it cannot be adopted) or `DATA_ONLY` (the note asks for an action; it is kept as information). `orgtomo meetings ingest` makes the same proposals from the links of a meeting.  
+`orgtomo intent list [KEY] [--status review]`, `orgtomo intent show <IP-id>`, `orgtomo intent criteria <KEY>` (the criteria in force, with every adopted decision applied), `orgtomo intent check --text "<text>"` (does a text read like an instruction).  
+Only a person adopts or dismisses a proposal: see the human actions above.
+
+### Reader views and languages (0.4)
+
+`orgtomo views fact <KEY>` builds the result of a ticket from the ticket's own records (contract `result`); what is not on record is marked unknown with the reason.  
+`orgtomo views render <KEY> --for "<Name>"` shows it to one person, in the role, language, detail and words that were verified for them. `--lang` and `--detail` can be chosen for one call; a view of another role under a person's name is refused. `orgtomo views render <KEY> --role <ba|developer|qa|lead|manager> [--lang en|hi|hinglish] [--detail short|medium|detailed]` shows it by role. `orgtomo views all <KEY>` gives all five. Add `--file <result.json>` to show a result that was written by hand.  
+`orgtomo views check <KEY> (--for "<Name>" | --role <role>) --draft <file>` checks a text somebody wrote for that reader: identifiers exact, numbers unchanged, unknowns named, nothing of another role in it.  
+`orgtomo views draft <KEY> (--for "<Name>" | --role <role>) [--draft <file>] [--channel tracker|chat|email]` stores the view, or a checked text, as a local draft file. Nothing is sent.  
+`orgtomo views langs` lists the languages and how many words each one still lacks.  
+`orgtomo people prefer --person "<Name>" --field <view_role|language|detail_level|glossary> --value <value> --basis "<where>"` proposes a reader preference; it counts only after a person confirmed it (`/orgtomo:people confirm <P-id>`).
+
+### Rules and controlled learning (0.4)
+
+`orgtomo learn observe --agent <agent> --signature <kind of thing> --fact "<what happened>" [--ticket <KEY>] [--kind mistake|good|feedback]` keeps a report of an agent as an untrusted observation. `orgtomo learn clusters` shows mistakes grouped by rule, intent and root cause.  
+`orgtomo learn rule propose --file <rule.json>` (contract `rule`) proposes a rule the engine can check: when it applies, what it asks for, its exceptions, its owner and samples. The answer carries the backtest: how the rule did on its samples and on the project's own stage results. `orgtomo learn rule list`, `orgtomo learn rule show <RL-id>`, `orgtomo learn rule backtest <RL-id>`, `orgtomo learn rule hits <RL-id>`.  
+`orgtomo learn check <KEY> <stage>` checks a stage result against the approved rules before it is submitted. A hold names the rule and what is missing. A pass is not proof of anything in the org.  
+Approving, rejecting, taking back, marking a wrong hold and everything about policies are human actions (above).
 
 ### Workspace and project
 

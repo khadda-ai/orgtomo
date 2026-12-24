@@ -78,8 +78,11 @@ export function checkBash(command, ctx) {
       else if (/^[-$]/.test(to)) cwd = null; // not known from the text
       else cwd = path.resolve(cwd || root, to);
     }
-    if ('ORGTOMO_ACTOR' in seg.env || 'ORGTOMO_HUMAN' in seg.env || 'ORGTOMO_GUARDS' in seg.env || 'ORGTOMO_SF_BIN' in seg.env) {
-      return deny('Orgtomo identity and guard variables are set by the engine, never by a command.');
+    // Every ORGTOMO_* variable steers the engine: who acts, which workspace and home, which CLI, and for tests even the clock
+    // (ORGTOMO_NOW) and planned faults. None of them is set in front of a command by an agent. One is harmless: a stack trace.
+    const steering = Object.keys(seg.env).filter((k) => /^ORGTOMO_/.test(k) && k !== 'ORGTOMO_DEBUG');
+    if (steering.length) {
+      return deny(`Orgtomo identity, guard and engine variables are set by the engine, never by a command (${steering.join(', ')}).`);
     }
     if (name === 'export' || name === 'declare' || name === 'set' || name === 'unset' || name === 'typeset' || name === 'readonly') {
       if (/ORGTOMO_|^SF_|SFDX_/.test(seg.argv.slice(1).join(' ')) || seg.argv.slice(1).some((t) => SETTING_VARS.test(t))) return deny('Changing ORGTOMO_*, SF_* or SFDX_* variables is not allowed.');

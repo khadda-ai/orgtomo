@@ -13,6 +13,15 @@ import qa from './qa.js';
 import journey from './journey.js';
 import skills from './skills.js';
 import { hostsConformance, hostsFixture } from './hosts-conformance.js';
+import connectors from './connectors.js';
+import intent from './intent.js';
+import meetingsPropose from './meetings-propose.js';
+import views from './views.js';
+import peoplePrefer from './people-prefer.js';
+import learnRule from './learn-rule.js';
+import learnCheck from './learn-check.js';
+import learnObserve from './learn-observe.js';
+import learnClusters from './learn-clusters.js';
 
 export const COMMANDS = {
   migrate,
@@ -27,4 +36,13 @@ export const COMMANDS = {
   skills,
   'hosts conformance': hostsConformance,
   'hosts fixture': hostsFixture,
+  connectors,
+  intent,
+  'meetings propose': meetingsPropose,
+  views,
+  'people prefer': peoplePrefer,
+  'learn rule': learnRule,
+  'learn check': learnCheck,
+  'learn observe': learnObserve,
+  'learn clusters': learnClusters,
 };

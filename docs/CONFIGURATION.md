@@ -114,7 +114,8 @@ See [AGENTS.md](AGENTS.md#models-and-effort). Also `max_turns.default`.
 |---|---|---|
 | `lite_path` | true | |
 | `self_learning.enabled` | true | |
-| `self_learning.auto_apply_min_observations` | 2 | |
+| `self_learning.auto_apply_min_observations` | 2 | Records of the engine itself (a gate, the Lead's check, the runner) that a lesson must cite to apply itself, when it tells an agent to add something to its work. `0` = never; `1` is read as 2. Lessons about safety or policy, lessons that make less of something, and rules always wait for a person |
+| `self_learning.false_positive_limit` | 2 | Holds of a rule a person marked as wrong before that version is taken back |
 | `meetings.enabled` / `provider` / `store_transcripts` / `lookback_days` | off / granola / false / 2 | |
 | `people_profiles.enabled` | false | |
 | `sf_skills.flow_generator` | true | Salesforce-hosted Flow generation, build org only |
@@ -122,6 +123,10 @@ See [AGENTS.md](AGENTS.md#models-and-effort). Also `max_turns.default`.
 | `sf_skills.skills_first` | `enforce` | The Salesforce plugin's own setting |
 | `mcp.mode` | `compatible` | How the engine's MCP server treats its callers. `compatible`: a caller states its role, as in 0.3. `strict`: the engine decides the role, the generic `orgtomo_cli` tool takes only workflow commands, and a host nobody verified with its guards may only read. See [HOSTS.md](HOSTS.md#strict-mode) |
 | `tracker.provider` | `atlassian` | or `none` |
+| `connectors.enabled` | false | Source adapters (tracker items, notes, mail, chat), read-only. See [KNOWLEDGE.md](KNOWLEDGE.md#source-adapters) |
+| `connectors.ephemeral_minutes` | 60 | How long the text of an imported item is kept when no period was approved for its source |
+| `connectors.max_retention_days` | 30 | The longest period a person can approve for one source |
+| `language.default` | `en` | The language of a reader view when a person has no verified language: `en`, `hi` or `hinglish` |
 
 ## conventions.yaml
 

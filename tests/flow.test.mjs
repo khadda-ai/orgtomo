@@ -129,7 +129,7 @@ test('the lite path is decided by facts, and still verifies the build', () => {
       assert.equal(T.loadTicket(ws.root, key).path, expect, `${key} claims lite; engine says ${expect}`);
     }
     assert.equal(T.next(ws.root, ws.cfg, 'LIT-1').mode, 'light');
-    assert.deepEqual(T.stagesOf(ws.root).find((s) => s.id === 'repro').gates, ['contract', 'evidence', 'repro-proof', 'data-safe'], 'gates are the same on both paths');
+    assert.deepEqual(T.stagesOf(ws.root).find((s) => s.id === 'repro').gates, ['contract', 'evidence', 'repro-proof', 'data-safe', 'lesson-rules'], 'gates are the same on both paths');
   } finally { cleanup(ws); }
 });
 

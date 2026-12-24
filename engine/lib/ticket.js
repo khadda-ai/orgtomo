@@ -682,7 +682,7 @@ export function targetOnlyFailure(root, cfg, key, { reason, actor, kind = 'parit
  * Human only: the caller records who adopted the change.
  * @param {{acceptance?: string[], reason: string, by?: string, source?: string}} change
  */
-export function requirementChanged(root, cfg, key, { acceptance = [], changes = null, reason, by = 'human', source = 'terminal' } = {}) {
+export function requirementChanged(root, cfg, key, { acceptance = [], changes = null, reason, by = 'human', source = 'terminal', complete = false } = {}) {
   const t = forWrite(root, key);
   if (!String(reason || '').trim()) fail('Say what changed in the requirement.');
   if (t.status === 'done') fail(`Ticket ${key} is done. A changed requirement after the end is a new ticket.`, 'TICKET_DONE');
@@ -700,14 +700,17 @@ export function requirementChanged(root, cfg, key, { acceptance = [], changes = 
   if (hasText) {
     for (const x of set) if (!/^AC[0-9]+$/.test(String(x.id)) || String(x.text || '').trim().length < 3) fail('Each changed criterion needs an id (AC1, AC2 ...) and its new text.', 'BAD_CHANGE');
     const byId = new Map(u.acceptance_criteria.map((a) => [a.id, a]));
-    for (const x of set) byId.set(x.id, { id: x.id, text: redactInside(String(x.text).trim(), cfg.safety), source: 'derived' });
+    // where the wording comes from: a decision in a meeting note says so; anything else is the engine's own record of an adopted change
+    for (const x of set) byId.set(x.id, { id: x.id, text: redactInside(String(x.text).trim(), cfg.safety), source: x.source === 'meeting' ? 'meeting' : 'derived' });
     for (const id of remove) byId.delete(id);
     u.acceptance_criteria = [...byId.values()];
     writeJson(path.join(dir, '01-understanding.json'), u);
     const intent = recordIntent(root, key, u, { source: `adopted change by ${by}` });
     t.intent = { rev: intent.rev, digest: intent.digest };
   }
-  const back = hasText ? 'plan' : 'understand';
+  // complete: the caller holds the whole change as an adopted, recorded decision (for example who receives a message), so there is
+  // nothing left for the Analyst to work in and the work restarts at the plan, also when no criterion text changed.
+  const back = hasText || (complete && u && !u.__invalid_json) ? 'plan' : 'understand';
   const from = ids.indexOf(back);
   const at = ids.indexOf(t.stage);
   const withdrawn = [];

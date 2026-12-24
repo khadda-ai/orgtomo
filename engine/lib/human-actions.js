@@ -101,6 +101,8 @@ function confirmDelivery(root, cfg, words, { source }) {
 confirmDelivery.summary = 'Record that a person looked at the change in a target org (production included) and that it works there. Kept apart from the deploy itself and from what Orgtomo checked.';
 confirmDelivery.usage = '<KEY> <org> <what you looked at>';
 
+import { KNOWLEDGE_ACTIONS } from './commands/knowledge-actions.js';
+
 export const HUMAN_ACTIONS = {
   'confirm-delivery': confirmDelivery,
   'accept-change': acceptChange,
@@ -110,4 +112,6 @@ export const HUMAN_ACTIONS = {
   'browser-signed-in': browserSignedIn,
   'browser-approve-image': browserApproveImage,
   'host-verified': hostVerified,
+  // sources, decisions from meeting notes, reader preferences, rules (commands/knowledge-actions.js)
+  ...KNOWLEDGE_ACTIONS,
 };

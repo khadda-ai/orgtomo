@@ -28,6 +28,8 @@ gates:
   platform-checks:       { type: lint,     impl: platformChecks,       why: "Salesforce rules read from the files with the API version of each class: object, field and record access, queries and DML in loops, partial results, fault paths in flows, error handling in components." }
   plan-platform:         { type: lint,     impl: planPlatform,         why: "A plan that changes automation says how access, 200 records in one save and failures are handled, and plans a bulk test." }
   review-findings:       { type: lint,     impl: reviewFindings,       why: "Every point the engine left for the Reviewer is answered in the review." }
+  lesson-rules:          { type: lint,     impl: lessonRules,          why: "An approved rule of this project found the omission it was made for." }
+  adopted-criteria:      { type: diff,     impl: adoptedCriteria,      why: "The criteria are worded as the decisions a person adopted." }
   backup-check:          { type: org-check, impl: backupCheck,         why: "Every modified or deleted component was backed up before the change." }
   naming-lint:           { type: lint,     impl: namingLint,           why: "Component and element names follow conventions.yaml." }
   comment-lint:          { type: lint,     impl: commentLint,          why: "Headers, change lines and Flow descriptions follow conventions.yaml." }

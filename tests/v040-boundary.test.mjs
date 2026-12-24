@@ -482,3 +482,31 @@ test('leases: an org that others write to outside this machine takes one build a
     assert.equal(O.deploy(root, cfg, { key: 'SHR-2', paths: [cls], actor: 'builder', ticket: T.loadTicket(root, 'SHR-2') }).ok, true);
   } finally { cleanup(ws); }
 });
+
+test('guards: an agent cannot steer the engine through its own variables, and a contract cannot hide a field behind a built-in name', async () => {
+  const { checkBash } = await import('../engine/lib/guards/policy.js');
+  const { validate } = await import('../engine/lib/schema.js');
+  const ws = makeWorkspace();
+  try {
+    const sh = (cmd, agent = 'tester') => checkBash(cmd, { cfg: ws.cfg, root: ws.root, agent });
+    // the clock, planned faults, the user, the home folder, the workspace, the role, the CLI: none is set in front of a command
+    for (const v of ['ORGTOMO_NOW=2099-01-01T00:00:00Z', 'ORGTOMO_FAULT=migrate:before-pointer', 'ORGTOMO_USER=dana.release', 'ORGTOMO_HOME=/tmp/other', 'ORGTOMO_WORKSPACE=/tmp/other', 'ORGTOMO_ACTOR=lead', 'ORGTOMO_SF_BIN=/tmp/sf', 'ORGTOMO_POLL_MS=0', 'ORGTOMO_MCP_MODE=compatible']) {
+      const r = sh(`${v} orgtomo status`);
+      assert.equal(r.decision, 'deny', v);
+      // (a variable that holds a CLI path is refused by an earlier rule, in other words)
+      if (!v.startsWith('ORGTOMO_SF_BIN')) assert.match(r.reason, new RegExp(`set by the engine, never by a command \\(${v.split('=')[0]}\\)`));
+    }
+    assert.equal(sh('export ORGTOMO_NOW=2099-01-01T00:00:00Z').decision, 'deny');
+    // a stack trace for an internal error is harmless
+    assert.equal(sh('ORGTOMO_DEBUG=1 orgtomo status').decision, 'allow');
+    assert.equal(sh('orgtomo status').decision, 'allow');
+    // the contract check looks at the fields a contract really has
+    const schema = { $id: 'sample', type: 'object', required: ['key', 'constructor'], additionalProperties: false, properties: { key: { type: 'string' }, constructor: { type: 'string' } } };
+    const strict = { $id: 'sample2', type: 'object', required: ['key'], additionalProperties: false, properties: { key: { type: 'string' } } };
+    const errs = (s, v) => validate(v, s).errors || validate(v, s);
+    assert.ok(JSON.stringify(errs(strict, JSON.parse('{"key":"A-1","constructor":{"x":1}}'))).includes('constructor: unknown field'));
+    assert.ok(JSON.stringify(errs(strict, JSON.parse('{"key":"A-1","toString":"x"}'))).includes('toString: unknown field'));
+    assert.ok(JSON.stringify(errs(schema, { key: 'A-1' })).includes('constructor: required'), 'a required field is not satisfied by what every object inherits');
+    assert.deepEqual([].concat(errs(strict, { key: 'A-1' })), []);
+  } finally { cleanup(ws); }
+});

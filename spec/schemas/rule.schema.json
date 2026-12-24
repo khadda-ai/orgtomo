@@ -1,0 +1,32 @@
+{
+  "$id": "rule", "title": "A rule the engine can check on a stage's contract: when it applies, what it asks for, its exceptions, its owner and samples to try it on. It has no field that allows, skips or grants anything.", "type": "object",
+  "required": ["agent", "stage", "intent", "root_cause", "statement", "why", "owner", "when", "require", "samples", "observations"], "additionalProperties": false,
+  "properties": {
+    "agent": { "type": "string", "minLength": 2 },
+    "stage": { "type": "string", "minLength": 2 },
+    "scope": { "enum": ["project", "policy"] },
+    "intent": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,60}$" },
+    "root_cause": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,60}$" },
+    "statement": { "type": "string", "minLength": 15 },
+    "why": { "type": "string", "minLength": 10 },
+    "owner": { "type": "string", "minLength": 2 },
+    "when": { "type": "array", "minItems": 1, "items": { "$ref": "rule#/$defs/condition" } },
+    "require": { "type": "array", "minItems": 1, "items": { "$ref": "rule#/$defs/condition" } },
+    "exceptions": { "type": "array", "items": { "type": "object", "required": ["why", "when"], "additionalProperties": false,
+      "properties": { "why": { "type": "string", "minLength": 5 }, "when": { "type": "array", "minItems": 1, "items": { "$ref": "rule#/$defs/condition" } } } } },
+    "samples": { "type": "object", "required": ["passing", "failing"], "additionalProperties": false,
+      "properties": { "passing": { "type": "array", "minItems": 1, "items": { "$ref": "rule#/$defs/sample" } }, "failing": { "type": "array", "minItems": 1, "items": { "$ref": "rule#/$defs/sample" } } } },
+    "observations": { "type": "array", "items": { "type": "string", "pattern": "^O-[0-9]+$" } }
+  },
+  "$defs": {
+    "condition": { "type": "object", "required": ["path", "op"], "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\[\\])?(\\.[A-Za-z_][A-Za-z0-9_]*(\\[\\])?)*$" },
+        "op": { "enum": ["exists", "equals", "matches", "includes", "count_gte"] },
+        "value": {},
+        "not": { "type": "boolean" }
+      } },
+    "sample": { "type": "object", "required": ["name", "contract"], "additionalProperties": false,
+      "properties": { "name": { "type": "string", "minLength": 3 }, "contract": { "type": "object" } } }
+  }
+}

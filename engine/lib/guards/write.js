@@ -78,7 +78,7 @@ export function checkWrite(filePath, ctx) {
       }
       const support = { '00-baseline': 'baseline', '09-retro': 'coach' };
       for (const [prefix, owner] of Object.entries(support)) if (rest.startsWith(prefix)) return owner === agent ? ALLOW : deny(`"${rest}" belongs to the ${owner}.`);
-      if (/^(status|verify-|escalation|updates|context-pack)/.test(rest) || rest.startsWith('07-deploy-pack/') || /^(0\d-[A-Za-z0-9_-]+|story)\.html$/.test(rest)) return deny(`"${rest}" is written by the engine.`);
+      if (/^(status|verify-|escalation|updates|context-pack|requirement|qa-matrix|qa-coverage-|qa-manifest-|platform-findings)/.test(rest) || rest.startsWith('07-deploy-pack/') || rest.startsWith('drafts/') || /^(0\d-[A-Za-z0-9_-]+|story)\.html$/.test(rest)) return deny(`"${rest}" is written by the engine.`);
       return ALLOW; // work files: scripts, notes, screenshots
     }
     return deny('Agents write in the vault only inside a ticket folder or (Cartographer) understanding notes.');

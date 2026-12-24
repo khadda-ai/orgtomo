@@ -20,6 +20,8 @@ import { behaviourCheck } from './behavior.js';
 import { checkConventions } from './conventions.js';
 import { platformChecks, planPlatformProblems } from './sfchecks.js';
 import { matrixCoverage, probeCoverage } from './qamatrix.js';
+import { ruleGate } from './learning.js';
+import { criteriaGate } from './intent.js';
 
 const pass = (details = []) => ({ ok: true, details });
 const failG = (details, extra = {}) => ({ ok: false, details: [].concat(details), ...extra });
@@ -327,6 +329,19 @@ export const GATES = {
     const repro = ctx.read('02-repro');
     if (repro?.root_cause?.confirmed === false && String(ctx.contract.confirms_cause || '').trim().length < 15) problems.push('the cause of the bug is not confirmed yet: say in confirms_cause which step of this plan confirms it, before the fix is built on it');
     return problems.length ? failG(problems) : pass();
+  },
+
+  /** An approved rule of this project (learned from repeated, recorded mistakes) finds the omission it was made for. */
+  lessonRules(ctx) {
+    // the retest in a target org is a test report: the rules of the test stage apply to it
+    const r = ruleGate(ctx.def.id === 'handoff' ? { ...ctx, def: { ...ctx.def, id: 'test' } } : ctx);
+    return r.ok ? pass(r.details) : failG(r.details);
+  },
+
+  /** The criteria this stage works from are worded as the decisions a person adopted. */
+  adoptedCriteria(ctx) {
+    const r = criteriaGate(ctx);
+    return r.ok ? pass() : failG(r.details);
   },
 
   reviewFindings(ctx) {
