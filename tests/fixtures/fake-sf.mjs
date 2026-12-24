@@ -18,14 +18,24 @@ const orgDir = state.orgs[alias];
 // short, so the script stops by unwinding and lets Node end by itself once the output is flushed.
 class Done extends Error {}
 process.on('uncaughtException', (e) => { if (!(e instanceof Done)) { console.error(e); process.exitCode = 1; } });
-const out = (result, status = 0, message, name) => { process.stdout.write(`${JSON.stringify({ status, result, message, ...(name ? { name } : {}) })}\n`); process.exitCode = status ? 1 : 0; throw new Done(); };
+const journal = (outcome) => fs.appendFileSync(`${process.env.FAKE_SF_STATE}.journal`, `${JSON.stringify({ adapter: 'sf', scope: { org: alias || null, tooling: args.includes('--use-tooling-api'), check_only: args.includes('--dry-run'), async: args.includes('--async') }, op: args.slice(0, Math.max(0, args.findIndex((a) => a.startsWith('-')) >>> 0)).join(' '), outcome })}\n`);
+const out = (result, status = 0, message, name) => { journal(status ? `error:${name || 'failed'}` : 'ok'); process.stdout.write(`${JSON.stringify({ status, result, message, ...(name ? { name } : {}) })}\n`); process.exitCode = status ? 1 : 0; throw new Done(); };
 /** Nearest folder at or above `dir` that holds sfdx-project.json, like the real CLI resolves its project. */
 const projectOf = (dir) => { for (let d = path.resolve(dir); ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, 'sfdx-project.json'))) return d; if (path.dirname(d) === d) return null; } };
 const walk = (d, rel = '') => (fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(d, e.name), `${rel}${e.name}/`) : [`${rel}${e.name}`])) : []);
 const log = (line) => fs.appendFileSync(process.env.FAKE_SF_STATE + '.log', `${args.join(' ')}${line ? ` # ${line}` : ''}\n`);
 log('');
-if (!orgDir) out(null, 1, `No authorization found for ${alias}`);
 const topic = args.filter((a) => !a.startsWith('-')).slice(0, 3).join(' ');
+if (!orgDir) out(null, 1, `No authorization found for ${alias}`, 'NamedOrgNotFoundError');
+{
+  // A fault is used up call by call; the counters live next to the state so they survive across processes.
+  const file = `${process.env.FAKE_SF_STATE}.faults.json`;
+  const used = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  const i = (state.faults || []).findIndex((x, n) => topic.startsWith(x.op) && (!x.org || x.org === alias) && ((used[n] ||= { seen: 0, fired: 0 }), true) && (used[n].seen += 1) > (x.skip || 0) && used[n].fired < (x.times ?? 1));
+  if (i >= 0) used[i].fired += 1;
+  fs.writeFileSync(file, JSON.stringify(used));
+  if (i >= 0) out(null, 1, state.faults[i].message || 'simulated failure', state.faults[i].name || 'SimulatedFault');
+}
 
 if (topic.startsWith('data query')) {
   const q = flag('--query');
@@ -79,6 +89,10 @@ if (topic.startsWith('project deploy start')) {
 if (topic.startsWith('org open')) {
   if (!args.includes('--url-only')) out(null, 1, 'fake sf: only --url-only is supported');
   out({ url: `https://${alias}.sandbox.my.salesforce.com/secur/frontdoor.jsp?otp=ONE-TIME&startURL=${encodeURIComponent(flag('--path') || '/')}`, orgId: '00D000000000001AAA', username: `${alias}@example.test` });
+}
+if (topic.startsWith('org display')) {
+  if (state.unreachable?.includes(alias)) out(null, 1, 'Unable to refresh session due to: Error authenticating with the refresh token due to: inactive organization');
+  out({ id: state.org_ids?.[alias] || '00D000000000001AAA', username: state.usernames?.[alias] || `${alias}@example.test`, accessToken: 'FAKE-ACCESS-TOKEN-MUST-NEVER-BE-STORED', instanceUrl: `https://${alias}.sandbox.my.salesforce.com`, clientId: 'PlatformCLI', connectedStatus: 'Connected', apiVersion: state.api_version || '67.0', alias });
 }
 if (topic.startsWith('org list sobject')) out(state.record_counts || [{ name: 'Account', count: 7 }, { name: 'Case', count: 42 }]);
 if (topic.startsWith('config set')) {
