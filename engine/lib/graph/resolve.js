@@ -103,7 +103,7 @@ export const forComponent = (ctx, c) => ({ ...ctx, self: parseRef(c.ref).name.sp
  * emitted as "not sure" unless the field is in the source.
  * @param {(kind:string, dst:string, line:number, detail?:string, sure?:boolean)=>void} emit
  */
-export function walkPath(ctx, emit, startObject, parts, line, kind, { onName, onObject } = {}) {
+export function walkPath(ctx, emit, startObject, parts, line, kind, { onName, onObject, onLost } = {}) {
   let cur = startObject;
   let guessed = false;
   const via = [];
@@ -120,14 +120,15 @@ export function walkPath(ctx, emit, startObject, parts, line, kind, { onName, on
         onName?.(m);
         via.push(m);
         const next = ctx.target(cur, f.name);
-        if (!next) return;
+        // where the lookup points is not in the source: what follows cannot be put on an object. The caller is told.
+        if (!next) { onLost?.(m, parts.slice(k + 1)); return; }
         cur = next;
       } else {
         const low = m.toLowerCase();
         const next = low === 'parent' ? cur : STANDARD_PARENTS[low] || ctx.object(m);
         emit('reads', fieldRef(cur, `${m}Id`), line, `through ${m}`, false, far('reads'));
         via.push(m);
-        if (!next) return;
+        if (!next) { onLost?.(m, parts.slice(k + 1)); return; }
         cur = next;
         guessed = true;
       }

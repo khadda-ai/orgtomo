@@ -44,3 +44,15 @@ export function findAll(node, name, out = []) {
   }
   return out;
 }
+
+/**
+ * Does the text end with the closing tag of its root element? A metadata file that was cut off (a failed download,
+ * a full disk) still parses up to the cut; a reader must not take what it got for the whole file.
+ */
+export function xmlComplete(text) {
+  const root = /<([A-Za-z_][\w:.-]*)[\s/>]/.exec(String(text || '').replace(/<\?[\s\S]*?\?>|<!--[\s\S]*?-->/g, ''))?.[1];
+  if (!root) return false;
+  const name = root.replace(/[.]/g, '\\.');
+  // closed by its end tag, or a root that is empty and closes itself
+  return new RegExp(`</${name}\\s*>\\s*$`).test(text) || new RegExp(`^\\s*<${name}\\b[^<>]*/>\\s*$`).test(String(text).replace(/<\?[\s\S]*?\?>|<!--[\s\S]*?-->/g, ''));
+}

@@ -8,7 +8,7 @@
 //   none     this type holds no links to other components
 // A type that is not listed here is reported as "not read" in the coverage table.
 import path from 'node:path';
-import { parseXml, kids, val, findAll } from '../xml.js';
+import { parseXml, kids, val, findAll, xmlComplete } from '../xml.js';
 import { readText } from '../util.js';
 import { walkPath, formulaLinks, fieldRef, objectRef } from './resolve.js';
 import { S } from './semantics.js';
@@ -61,6 +61,15 @@ export const SUPPORT = {
   InstalledPackage: ['none', 'What a managed package does inside is not visible to any tool.'],
 };
 
+/**
+ * Types whose reader either reads every link the file can hold, or writes down each place it could not follow as an
+ * unknown. Only for these can "no link was found" be said of a file. For every other type a missing link is not known:
+ * the note of the type in SUPPORT says what its reader leaves out.
+ */
+export const READ_IN_FULL = new Set(['ApexClass', 'ApexTrigger', 'Flow', 'FlowVersion', 'CustomField', 'ValidationRule', 'RecordType', 'BusinessProcess', 'CompactLayout', 'FieldSet', 'ListView',
+  'QuickAction', 'PermissionSet', 'PermissionSetGroup', 'MutingPermissionSet', 'AssignmentRules', 'AutoResponseRules', 'EscalationRules', 'PathAssistant', 'Queue', 'CustomTab', 'CustomLabels',
+  'Workflow']);
+
 const objectOfName = (name) => (name.includes('.') ? name.split('.')[0] : null);
 const kebabToCamel = (s) => s.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase());
 
@@ -71,7 +80,13 @@ const kebabToCamel = (s) => s.replace(/-([a-z0-9])/g, (_, c) => c.toUpperCase())
 export function extractComponent(sourceDir, c, ctx, api) {
   const { emit, unknown, fact } = api;
   const file = (test) => { const f = c.files.find(test); return f ? readText(path.join(sourceDir, f)) : ''; };
-  const xmlOf = (test = (f) => f.endsWith('-meta.xml')) => { const t = file(test); return t ? parseXml(t) : null; };
+  const xmlOf = (test = (f) => f.endsWith('-meta.xml')) => {
+    const t = file(test);
+    if (!t) return null;
+    // a file that ends before its root element is closed was cut off: what is missing cannot be read, so the file is not read at all
+    if (!xmlComplete(t)) throw new Error('the file ends before its root element is closed');
+    return parseXml(t);
+  };
   const own = objectOfName(c.name);
   const object = own ? ctx.object(own) || own : null;
   /** "Object.Field" or "Field" (on the given object) -> a field link. */
@@ -118,6 +133,18 @@ export function extractComponent(sourceDir, c, ctx, api) {
       const summarized = kids(x, 'summarizedField')[0];
       if (summarized) field(summarized.text, object, 'reads', summarized.line, 'summarized field');
       for (const cf of findAll(x, 'controllingField')) field(cf.text, object, 'reads', cf.line, 'controlling field');
+      // the filter of a roll-up summary names fields of the child object as Child.Field
+      for (const item of kids(x, 'summaryFilterItems')) { const f = kids(item, 'field')[0]; if (f) field(f.text, object, 'reads', f.line, 'roll-up filter'); }
+      // a lookup filter names fields of the object the lookup points at, and of this object as $Source.Field
+      const lf = kids(x, 'lookupFilter')[0];
+      if (lf) for (const item of kids(lf, 'filterItems')) for (const tag of ['field', 'valueField']) {
+        const f = kids(item, tag)[0];
+        if (!f) continue;
+        if (/^\$Source\./i.test(f.text)) field(f.text.replace(/^\$Source\./i, ''), object, 'reads', f.line, 'lookup filter');
+        else if (!f.text.startsWith('$')) field(f.text, object, 'reads', f.line, 'lookup filter');
+      }
+      const dv = kids(x, 'defaultValue')[0];
+      if (dv && /[A-Za-z_$]/.test(dv.text)) formulaLinks(ctx, emit, object, dv.text, dv.line);
       const gvs = findAll(x, 'valueSetName')[0];
       if (gvs) emit('refers', `GlobalValueSet:${gvs.text}`, gvs.line);
       return;
@@ -133,7 +160,19 @@ export function extractComponent(sourceDir, c, ctx, api) {
       if (shown) field(shown.text, object, 'refers', shown.line, 'error shown on this field');
       return;
     }
-    case 'RecordType': case 'BusinessProcess': partOf(object); return;
+    case 'RecordType': {
+      const x = xmlOf(() => true);
+      partOf(object);
+      if (!x) return;
+      // the picklist values a record type allows, the business process and the compact layout it uses
+      for (const pv of kids(x, 'picklistValues')) { const f = kids(pv, 'picklist')[0]; if (f) field(f.text, object, 'refers', f.line, 'picklist values for this record type'); }
+      const bp = kids(x, 'businessProcess')[0];
+      if (bp) emit('uses', `BusinessProcess:${object}.${bp.text}`, bp.line, 'business process', ctx.has(`BusinessProcess:${object}.${bp.text}`));
+      const cl = kids(x, 'compactLayoutAssignment')[0];
+      if (cl) emit('uses', `CompactLayout:${object}.${cl.text}`, cl.line, 'compact layout', ctx.has(`CompactLayout:${object}.${cl.text}`));
+      return;
+    }
+    case 'BusinessProcess': partOf(object); return;
     case 'CompactLayout': case 'FieldSet': {
       const x = xmlOf(() => true);
       partOf(object);
@@ -198,7 +237,7 @@ export function extractComponent(sourceDir, c, ctx, api) {
       const page = kids(x, 'page')[0];
       if (page) emit('uses', `ApexPage:${page.text}`, page.line, undefined, ctx.has(`ApexPage:${page.text}`));
       for (const item of findAll(x, 'quickActionLayoutItems')) { const f = kids(item, 'field')[0]; if (f) field(f.text, target, 'shows', f.line); }
-      for (const ov of kids(x, 'fieldOverrides')) { const f = kids(ov, 'field')[0]; if (f) field(f.text, target, 'writes', f.line, 'predefined value', { semantic: S.MAY_WRITE }); }
+      for (const ov of kids(x, 'fieldOverrides')) { const f = kids(ov, 'field')[0]; if (f) field(f.text, target, 'writes', f.line, 'predefined value', { semantic: S.MAY_WRITE }); const fm = kids(ov, 'formula')[0]; if (fm) formulaLinks(ctx, emit, object, fm.text, fm.line); }
       return;
     }
     case 'PermissionSet': case 'Profile': case 'MutingPermissionSet': {
@@ -210,7 +249,7 @@ export function extractComponent(sourceDir, c, ctx, api) {
       if (c.type === 'Profile') fact('holds_only_what_was_retrieved', true);
       for (const p of kids(x, 'objectPermissions')) {
         const o = val(p, 'object');
-        const rights = [['allowRead', 'read'], ['allowCreate', 'create'], ['allowEdit', 'edit'], ['allowDelete', 'delete'], ['viewAllRecords', 'view all'], ['modifyAllRecords', 'modify all']].filter(([k]) => val(p, k) === 'true').map(([, v]) => v);
+        const rights = [['allowRead', 'read'], ['allowCreate', 'create'], ['allowEdit', 'edit'], ['allowDelete', 'delete'], ['viewAllRecords', 'view all'], ['modifyAllRecords', 'modify all'], ['viewAllFields', 'view all fields']].filter(([k]) => val(p, k) === 'true').map(([, v]) => v);
         if (o && rights.length) emit(access, objectRef(ctx.object(o) || o), p.line, rights.join(', '), true);
         // a profile that was retrieved with the object says "no" in so many words: that is known, not missing
         const no = [['allowRead', 'read'], ['allowEdit', 'edit']].filter(([k]) => val(p, k) === 'false').map(([, v]) => v);
@@ -218,7 +257,9 @@ export function extractComponent(sourceDir, c, ctx, api) {
       }
       for (const p of kids(x, 'fieldPermissions')) {
         const [o, f] = String(val(p, 'field') || '').split('.');
-        const rights = val(p, 'editable') === 'true' ? 'read, edit' : val(p, 'readable') === 'true' ? 'read' : '';
+        // a grant: edit comes with read. A muting set: each right that says "true" is taken away, and no other.
+        const rights = muting ? [val(p, 'readable') === 'true' ? 'read' : null, val(p, 'editable') === 'true' ? 'edit' : null].filter(Boolean).join(', ')
+          : val(p, 'editable') === 'true' ? 'read, edit' : val(p, 'readable') === 'true' ? 'read' : '';
         const obj = ctx.object(o) || o;
         const fld = obj && f ? ctx.field(obj, f) : null;
         if (fld && rights) emit(access, fieldRef(obj, fld.name), p.line, rights, !fld.missing);
@@ -256,7 +297,14 @@ export function extractComponent(sourceDir, c, ctx, api) {
       }
       for (const u of kids(x, 'fieldUpdates')) { const f = kids(u, 'field')[0]; if (f) field(f.text, o, 'writes', f.line, `field update "${val(u, 'fullName')}"`, { semantic: S.MAY_WRITE }); const fm = kids(u, 'formula')[0]; if (fm) formulaLinks(ctx, emit, o, fm.text, fm.line); }
       const alerts = kids(x, 'alerts');
-      for (const a of alerts) { const t = kids(a, 'template')[0]; if (t) emit('refers', `EmailTemplate:${t.text}`, t.line, `email alert "${val(a, 'fullName')}"`, false); }
+      for (const a of alerts) {
+        const t = kids(a, 'template')[0];
+        if (t) emit('refers', `EmailTemplate:${t.text}`, t.line, `email alert "${val(a, 'fullName')}"`, false);
+        // an alert can be sent to the address or the user a field of the record holds
+        for (const r of kids(a, 'recipients')) { const f = kids(r, 'field')[0]; if (f) field(f.text, o, 'reads', f.line, `recipient of the alert "${val(a, 'fullName')}"`); }
+      }
+      // a flow that a workflow rule starts
+      for (const fa of kids(x, 'flowActions')) { const f = kids(fa, 'flow')[0]; if (f) emit('calls', `Flow:${ctx.flow(f.text) || f.text}`, f.line, `flow action "${val(fa, 'fullName')}"`, Boolean(ctx.flow(f.text)), { semantic: S.CALLS }); }
       if (alerts.length) fact('flags', ['sends_email']);
       for (const om of kids(x, 'outboundMessages')) for (const f of kids(om, 'fields')) field(f.text, o, 'reads', f.line, `outbound message "${val(om, 'fullName')}"`);
       if (kids(x, 'outboundMessages').length) fact('calls_out', true);
