@@ -65,6 +65,14 @@ Actions that only a person may take and that have no slash command of their own.
 | `orgtomo human intent-adopt <IP-id> [final] [note]` | Adopt a proposed change of acceptance criteria or of who receives something. The checks of the changed criteria are withdrawn and the affected work is planned again. `final`: a tentative note has become a decision |
 | `orgtomo human intent-dismiss <IP-id> <reason>` | Dismiss a proposed change, with the reason |
 | `orgtomo human person-prefs <Name> [role=...] [language=...] [detail=...] [glossary="word=>their word;..."]` | Set how results are shown to one person: the role they read as (`ba`, `developer`, `qa`, `lead`, `manager`), language (`en`, `hi`, `hinglish`), detail and their own words for things |
+| `orgtomo human rule-approve <RL-id> [shadow\|enforce] [anyway] [note]` | Approve a rule the engine checks. It is tried on its samples and on the project first. `shadow`: it watches and holds nothing. `anyway`: approve although it would have stopped a stage that passed |
+| `orgtomo human rule-reject <RL-id> <reason>` | Reject the proposed version of a rule |
+| `orgtomo human rule-rollback <RL-id> <reason>` | Take back the version of a rule that is in force. The version before it applies again; other rules are not touched |
+| `orgtomo human rule-false-positive <hold number> <reason>` | Say that a hold of a rule was wrong. At the limit (`self_learning.false_positive_limit`) the version is taken back |
+| `orgtomo human policy-approve <RL-id> [shadow\|enforce] [anyway] [note]` | The separate decision for a policy: a rule meant for more than this project |
+| `orgtomo human policy-export <RL-id>` | Write an approved policy to a file with nothing identifying in it. A person carries the file; nothing is sent |
+| `orgtomo human policy-adopt <file> owner=<name>` | Take a policy file into this project as a proposal |
+| `orgtomo human preference <agent> owner=<name> <sentence>` | State a private preference for how an agent works for you. Advice only: never a policy, never about safety |
 
 ## Engine commands (agents)
 
@@ -196,6 +204,13 @@ Only a person adopts or dismisses a proposal: see the human actions above.
 `orgtomo views draft <KEY> (--for "<Name>" | --role <role>) [--draft <file>] [--channel tracker|chat|email]` stores the view, or a checked text, as a local draft file. Nothing is sent.  
 `orgtomo views langs` lists the languages and how many words each one still lacks.  
 `orgtomo people prefer --person "<Name>" --field <view_role|language|detail_level|glossary> --value <value> --basis "<where>"` proposes a reader preference; it counts only after a person confirmed it (`/orgtomo:people confirm <P-id>`).
+
+### Rules and controlled learning (0.4)
+
+`orgtomo learn observe --agent <agent> --signature <kind of thing> --fact "<what happened>" [--ticket <KEY>] [--kind mistake|good|feedback]` keeps a report of an agent as an untrusted observation. `orgtomo learn clusters` shows mistakes grouped by rule, intent and root cause.  
+`orgtomo learn rule propose --file <rule.json>` (contract `rule`) proposes a rule the engine can check: when it applies, what it asks for, its exceptions, its owner and samples. The answer carries the backtest: how the rule did on its samples and on the project's own stage results. `orgtomo learn rule list`, `orgtomo learn rule show <RL-id>`, `orgtomo learn rule backtest <RL-id>`, `orgtomo learn rule hits <RL-id>`.  
+`orgtomo learn check <KEY> <stage>` checks a stage result against the approved rules before it is submitted. A hold names the rule and what is missing. A pass is not proof of anything in the org.  
+Approving, rejecting, taking back, marking a wrong hold and everything about policies are human actions (above).
 
 ### Workspace and project
 

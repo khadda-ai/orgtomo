@@ -13,6 +13,10 @@ import intent from './intent.js';
 import meetingsPropose from './meetings-propose.js';
 import views from './views.js';
 import peoplePrefer from './people-prefer.js';
+import learnRule from './learn-rule.js';
+import learnCheck from './learn-check.js';
+import learnObserve from './learn-observe.js';
+import learnClusters from './learn-clusters.js';
 
 export const COMMANDS = {
   migrate,
@@ -26,4 +30,8 @@ export const COMMANDS = {
   'meetings propose': meetingsPropose,
   views,
   'people prefer': peoplePrefer,
+  'learn rule': learnRule,
+  'learn check': learnCheck,
+  'learn observe': learnObserve,
+  'learn clusters': learnClusters,
 };

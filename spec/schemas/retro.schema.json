@@ -9,6 +9,7 @@
       "properties": { "text": { "type": "string" }, "observations": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^O-[0-9]+$" } } } } },
     "lessons": { "type": "array", "items": { "type": "object", "required": ["agent", "type", "rule", "why", "observations"], "additionalProperties": false,
       "properties": { "agent": { "type": "string" }, "type": { "enum": ["avoid", "keep"] }, "rule": { "type": "string", "minLength": 15 }, "why": { "type": "string", "minLength": 10 },
-        "observations": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^O-[0-9]+$" } } } } }
+        "observations": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^O-[0-9]+$" } },
+        "intent": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,60}$" }, "root_cause": { "type": "string", "pattern": "^[a-z][a-z0-9-]{2,60}$" } } } }
   }
 }

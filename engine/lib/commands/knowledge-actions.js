@@ -7,6 +7,9 @@ import path from 'node:path';
 import * as C from '../connectors/index.js';
 import * as I from '../intent.js';
 import { setPerson } from '../people.js';
+import * as L from '../learning.js';
+import { sync } from '../sync.js';
+import { loadConfig } from '../config.js';
 import { assertInside } from '../scope.js';
 import { sha256, fail } from '../util.js';
 import { parseWords } from './words.js';
@@ -94,6 +97,78 @@ export function personPrefs(root, cfg, words, { source } = {}) {
 personPrefs.summary = 'Set how results are shown to one person: the role they read as, language, detail and their own words for things.';
 personPrefs.usage = '<Name> [role=ba|developer|qa|lead|manager] [language=en|hi|hinglish] [detail=short|medium|detailed] [glossary="word=>their word;..."]';
 
+// ------------------------------------------------------------------ rules and policy
+
+/** The lessons skill of each agent shows the rules in force, so it is written again after a decision. A problem here is reported by doctor, not by the decision. */
+const refresh = (root) => { try { sync(root, loadConfig(root)); } catch { /* reported by doctor */ } };
+const FLAGS = ['shadow', 'enforce', 'anyway'];
+function decide(root, cfg, words, source, admin) {
+  const { pos } = parseWords(words, { source });
+  const id = need(pos[0], 'the rule id (RL-...)');
+  const flags = new Set();
+  let i = 1;
+  while (i < pos.length && FLAGS.includes(pos[i].toLowerCase())) { flags.add(pos[i].toLowerCase()); i += 1; }
+  const out = L.approveRule(root, cfg, id, { ...who(source), admin, mode: flags.has('shadow') ? 'shadow' : flags.has('enforce') ? 'enforce' : undefined, anyway: flags.has('anyway'), note: pos.slice(i).join(' ') });
+  refresh(root);
+  return out;
+}
+
+export function ruleApprove(root, cfg, words, { source } = {}) { return decide(root, cfg, words, source, false); }
+ruleApprove.summary = 'Approve a rule the engine checks. It is tried on its samples and on the project first.';
+ruleApprove.usage = '<RL-id> [shadow|enforce] [anyway] [note]   (shadow: watch only; anyway: approve although it would have stopped a stage that passed)';
+
+export function ruleReject(root, cfg, words, { source } = {}) {
+  const { pos, rest } = parseWords(words, { source });
+  return L.rejectRule(root, cfg, need(pos[0], 'the rule id (RL-...)'), { ...who(source), note: rest(1) });
+}
+ruleReject.summary = 'Reject the proposed version of a rule, with the reason.';
+ruleReject.usage = '<RL-id> <reason>';
+
+export function ruleRollback(root, cfg, words, { source } = {}) {
+  const { pos, rest } = parseWords(words, { source });
+  const out = L.rollbackRule(root, cfg, need(pos[0], 'the rule id (RL-...)'), { ...who(source), note: rest(1) });
+  refresh(root);
+  return out;
+}
+ruleRollback.summary = 'Take back the version of a rule that is in force. The version before it applies again; other rules are not touched.';
+ruleRollback.usage = '<RL-id> <reason>';
+
+export function ruleFalsePositive(root, cfg, words, { source } = {}) {
+  const { pos, rest } = parseWords(words, { source });
+  const out = L.markFalsePositive(root, cfg, need(pos[0], 'the number of the hold (orgtomo learn rule hits <RL-id>)'), { ...who(source), note: rest(1) });
+  if (out.rolled_back) refresh(root);
+  return out;
+}
+ruleFalsePositive.summary = 'Say that a hold of a rule was wrong. At the limit the version is taken back.';
+ruleFalsePositive.usage = '<hold number> <reason>';
+
+export function policyApprove(root, cfg, words, { source } = {}) { return decide(root, cfg, words, source, true); }
+policyApprove.summary = 'The separate decision for a policy (a rule meant for more than this project).';
+policyApprove.usage = '<RL-id> [shadow|enforce] [anyway] [note]';
+
+export function policyExport(root, cfg, words, { source } = {}) {
+  const { pos } = parseWords(words, { source });
+  return L.exportPolicy(root, cfg, need(pos[0], 'the rule id (RL-...)'));
+}
+policyExport.summary = 'Write an approved policy to a file with nothing identifying in it. A person carries the file; nothing is sent.';
+policyExport.usage = '<RL-id>';
+
+export function policyAdopt(root, cfg, words, { source } = {}) {
+  const { pos, kv } = parseWords(words, { source });
+  return L.adoptPolicy(root, cfg, need(pos[0], 'the policy file (a path inside this workspace)'), { owner: kv.owner, by: 'human' });
+}
+policyAdopt.summary = 'Take a policy file into this project as a proposal. It is in force only after the policy decision here.';
+policyAdopt.usage = '<file inside this workspace> owner=<who owns it here>';
+
+export function preference(root, cfg, words, { source } = {}) {
+  const { pos, kv } = parseWords(words, { source });
+  const out = L.statePreference(root, cfg, { agent: need(pos[0], 'the agent'), text: pos.slice(1).join(' '), owner: kv.owner });
+  refresh(root);
+  return out;
+}
+preference.summary = 'State a private preference for how an agent works for you. Advice only: never a policy, never about safety.';
+preference.usage = '<agent> owner=<your name> <the preference, one sentence>';
+
 export const KNOWLEDGE_ACTIONS = {
   'source-bind': sourceBind,
   'source-revoke': sourceRevoke,
@@ -103,4 +178,12 @@ export const KNOWLEDGE_ACTIONS = {
   'intent-adopt': intentAdopt,
   'intent-dismiss': intentDismiss,
   'person-prefs': personPrefs,
+  'rule-approve': ruleApprove,
+  'rule-reject': ruleReject,
+  'rule-rollback': ruleRollback,
+  'rule-false-positive': ruleFalsePositive,
+  'policy-approve': policyApprove,
+  'policy-export': policyExport,
+  'policy-adopt': policyAdopt,
+  preference,
 };

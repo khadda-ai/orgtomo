@@ -138,6 +138,11 @@ export function validateConfig(cfg) {
   }
   const m = cfg.features.meetings || {};
   if (m.enabled && !['granola', 'zoom', 'google-meet', 'file'].includes(m.provider)) errors.push('features.yaml: meetings.provider must be granola, zoom, google-meet or file.');
+  // Learning: what applies without a person. A count below 2 never approves anything; 0 switches self-applying off.
+  const sl = cfg.features.self_learning || {};
+  if (sl.auto_apply_min_observations !== undefined && !(Number.isInteger(sl.auto_apply_min_observations) && sl.auto_apply_min_observations >= 0)) errors.push('features.yaml: self_learning.auto_apply_min_observations must be a whole number: 0 (never) or 2 and more.');
+  else if (sl.auto_apply_min_observations === 1) warnings.push('features.yaml: self_learning.auto_apply_min_observations is 1. One record is never enough for a lesson to apply itself; it is read as 2.');
+  if (sl.false_positive_limit !== undefined && !(Number.isInteger(sl.false_positive_limit) && sl.false_positive_limit >= 1)) errors.push('features.yaml: self_learning.false_positive_limit must be a whole number of 1 or more.');
   // Source adapters: both periods are whole numbers above zero. A period of zero or "forever" is not a setting.
   const cn = cfg.features.connectors || {};
   for (const k of ['ephemeral_minutes', 'max_retention_days']) if (cn[k] !== undefined && !(Number.isInteger(cn[k]) && cn[k] >= 1)) errors.push(`features.yaml: connectors.${k} must be a whole number of 1 or more.`);
