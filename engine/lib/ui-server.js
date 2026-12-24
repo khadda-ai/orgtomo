@@ -1,6 +1,17 @@
 // Local control panel. Binds to 127.0.0.1 only and requires a token that is
 // printed in the terminal where the human started it. It is the human's
 // surface: agents are refused "orgtomo ui" and never see the token.
+//
+// Since 0.4 the panel is a workbench for several projects of this machine:
+//   /api/projects                 one summary per project (counts only)
+//   /api/p/<project id>/...       everything else, for one project at a time
+//   /api/p/<project id>/human     what only a person may do. It needs the token,
+//                                 the panel's own origin, a JSON body, and what
+//                                 the tab saw of the ticket (its revision and the
+//                                 digest of the output that waits). The engine
+//                                 gets the source "ui"; a request cannot name another.
+//   /api/ask                      the mount point of the question service (ui/ask.js)
+// The view models are made in engine/lib/ui/*.js. This file only routes.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,7 +35,19 @@ import { listEvidence } from './evidence.js';
 import { readCanary, recordCanary } from './canary.js';
 import { doctor } from './doctor.js';
 import { sync } from './sync.js';
-import { exists, readText, readJson, listFiles, OrgtomoError } from './util.js';
+import { exists, readText, readJson, listFiles, OrgtomoError, fail } from './util.js';
+import { projectList, projectRoot, projectIdOf, langOf } from './ui/projects.js';
+import { todayView, notRecorded } from './ui/today.js';
+import { deliveryView, writeProjection } from './ui/delivery.js';
+import { explorerView, explorerFind, explorerDiff, explorerOrgs } from './ui/explorer.js';
+import { askHandler } from './ui/ask.js';
+import { panelWords } from './ui/words.js';
+import { STEPS, checkAnswers, previewOnboarding, applyOnboarding, firstSync, syncReport } from './onboarding.js';
+import { createDemo, withTool, isDemo, demoProblems, demoInfo } from './demo.js';
+import { LANGS } from './i18n/index.js';
+import { observedActor } from './decisions.js';
+import { HOST_IDS } from './hosts/index.js';
+import { ROLES, DEPLOY_TOOLS } from './config.js';
 
 const UI_DIR = path.join(PLUGIN_ROOT, 'engine', 'ui');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
@@ -127,9 +150,105 @@ function graphAnswer(root, url, graph) {
   }
 }
 
+// ------------------------------------------------------------------ the workbench (0.4)
+
+/** Verbs of /api/p/<project>/human that decide about one ticket. Each needs what the tab saw of that ticket. */
+const TICKET_VERBS = ['approve', 'reject', 'hold', 'resume', 'answer', 'deployed', 'confirm-delivery', 'projection'];
+export const HUMAN_VERBS = [...TICKET_VERBS, 'feedback', 'language', 'onboarding-apply', 'first-sync', 'demo'];
+const stale = (message) => { throw new OrgtomoError(message, 'STALE_TAB'); };
+
+/**
+ * What only a person may do, sent from the panel. The caller has checked the token and the origin.
+ * @param {string} root workspace folder of the selected project
+ * @param {object} body { verb, key?, seen?: { rev, digest?, pack? }, note?, ... }
+ */
+export function humanAction(root, body) {
+  const verb = String(body?.verb || '');
+  if (!HUMAN_VERBS.includes(verb)) throw new OrgtomoError(`Unknown action "${verb}".`, 'UNKNOWN_ACTION');
+  // The source is fixed here. Nothing in the request can name another one.
+  const src = { source: 'ui' };
+  if (verb === 'demo') return createDemo(String(body.folder || ''));
+  const broken = isDemo(root) ? demoProblems(root) : [];
+  if (broken.length) throw new OrgtomoError(`Nothing was done. ${broken[0]}`, 'DEMO_BROKEN');
+  const cfg = loadConfig(root);
+  const note = String(body.note || '');
+  if (verb === 'language') {
+    if (!LANGS.includes(body.lang)) throw new OrgtomoError(`"${body.lang}" is not a language of the panel. Use one of: ${LANGS.join(', ')}.`, 'BAD_LANGUAGE');
+    setConfigValue(root, 'features', 'language.default', body.lang);
+    return { saved: true, lang: body.lang };
+  }
+  if (verb === 'onboarding-apply') return applyOnboarding(root, body.answers);
+  if (verb === 'first-sync') return firstSync(root, body.orgs);
+  if (verb === 'feedback') return T.human.feedback(root, cfg, body.key || null, { kind: body.kind, agent: body.agent, note });
+
+  // ---- one ticket: the tab must have seen the ticket as it is now
+  const key = String(body.key || '');
+  const t = T.loadTicket(root, key);
+  const seen = body.seen && typeof body.seen === 'object' ? body.seen : null;
+  if (!seen || !Number.isInteger(seen.rev)) stale(`This request does not say which state of ${key} it was made for. Nothing was done. Load the ticket again and decide about what is there now.`);
+  if (seen.rev !== t.rev) stale(`This tab shows an older state of ${key} (revision ${seen.rev}; it is revision ${t.rev} now). Nothing was done. Load the ticket again and decide about what is there now.`);
+  switch (verb) {
+    case 'approve': {
+      // The digest the tab saw goes to the engine, which compares it with the output that waits (STALE_APPROVAL).
+      if (!seen.digest || typeof seen.digest !== 'string') stale(`This request does not say which output of ${key} it approves. Nothing was approved. Load the ticket again.`);
+      return T.human.approve(root, cfg, key, { note, digest: seen.digest, ...src });
+    }
+    case 'reject': return T.human.reject(root, cfg, key, { note, ...src });
+    case 'hold': return T.human.hold(root, cfg, key, { note });
+    case 'resume': return T.human.resume(root, cfg, key, { note, ...src });
+    case 'answer': return T.human.answer(root, cfg, key, { id: String(body.id || ''), note, ...src });
+    case 'deployed': {
+      const pack = t.handoff?.targets?.[t.handoff.index]?.pack?.digest || null;
+      if ((seen.pack || null) !== pack) stale(`This tab shows another deploy pack of ${key} than the one that is there now. Nothing was recorded. Load the ticket again.`);
+      return T.human.deployed(root, cfg, key, { org: body.org, reference: String(body.reference || ''), ...src });
+    }
+    case 'confirm-delivery': return T.human.confirmDelivery(root, cfg, key, { org: body.org, note, ...src });
+    case 'projection': return writeProjection(root, key);
+    default: return fail(`Unknown action "${verb}".`, 'UNKNOWN_ACTION');
+  }
+}
+
+/** What the wizard shows first: its steps, what is allowed in each, and where the project stands. */
+function onboardingState(root) {
+  const cfg = loadConfig(root);
+  const { errors, warnings } = validateConfig(cfg);
+  const orgs = Object.entries(cfg.orgs.orgs || {}).map(([name, o]) => ({ name, alias: o.alias || '', role: o.role || '', host: o.host || '' }));
+  return {
+    project: { id: projectIdOf(root), label: String(cfg.orgs.company || ''), demo: isDemo(root), lang: langOf(cfg), actor: observedActor() },
+    steps: STEPS, options: { roles: ROLES, tools: DEPLOY_TOOLS, hosts: HOST_IDS, languages: LANGS, autonomy: ['low', 'medium', 'high'] },
+    answers: {
+      project: { name: cfg.orgs.company || '' }, orgs,
+      pipeline: { build_org: cfg.pipeline.build_org, targets: cfg.pipeline.targets || [], autonomy: cfg.pipeline.autonomy },
+      api_version: String(cfg.pipeline.api_version || ''), hosts: cfg.features.hosts || [], language: langOf(cfg),
+      conventions: { author: cfg.conventions?.comments?.author || '', change_line_required: cfg.conventions?.comments?.change_line_required !== false, class_header_required: cfg.conventions?.comments?.class_header_required !== false },
+      budget: { sf_calls: cfg.pipeline.budget?.per_ticket?.sf_calls ?? '', browser_seconds: cfg.pipeline.budget?.per_ticket?.browser_seconds ?? '', tokens: cfg.pipeline.budget?.per_ticket?.tokens ?? '' },
+      first_sync: { orgs: [] },
+    },
+    config: { errors, warnings },
+    report: errors.length ? { orgs: [] } : syncReport(root),
+  };
+}
+
+/** Routes under /api/p/<project id>/ that read. Returns [status, body], or null when the path is not one of them. */
+function projectGet(root, rest, url, opts) {
+  const q = (k) => url.searchParams.get(k) || '';
+  if (rest === 'today') return [200, todayView(root, { usage: opts.usage || notRecorded })];
+  if (rest === 'tickets') return [200, T.listTickets(root).map((t) => ({ ...T.summary(t), rev: t.rev })).sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))];
+  if (rest.startsWith('delivery/')) return [200, deliveryView(root, decodeURIComponent(rest.slice('delivery/'.length)))];
+  if (rest === 'explorer/orgs') return [200, { orgs: explorerOrgs(root), demo: isDemo(root) }];
+  if (rest === 'explorer/find') return [200, explorerFind(root, { org: q('org'), q: q('q'), snapshot: q('snapshot'), limit: Number(q('limit')) || 25 })];
+  if (rest === 'explorer/diff') return [200, explorerDiff(root, { ref: q('ref'), a: q('a'), b: q('b') })];
+  if (rest === 'explorer') return [200, explorerView(root, { org: q('org'), ref: q('ref'), snapshot: q('snapshot'), relation: q('relation') || 'all', running: q('running') || 'all', limit: Number(q('limit')) || 40, offset: Number(q('offset')) || 0 })];
+  if (rest === 'words') return [200, panelWords(q('lang') || langOf(loadConfig(root)))];
+  if (rest === 'onboarding') return [200, onboardingState(root)];
+  if (rest === 'demo') return [200, { demo: isDemo(root), info: demoInfo(root), problems: isDemo(root) ? demoProblems(root) : [] }];
+  return null;
+}
+
 /**
  * Create the HTTP handler (exported for tests).
- * @param {{graph?: object}} [opts] `graph` replaces the org map functions (tests use it)
+ * @param {{graph?: object, usage?: (root: string) => object}} [opts] `graph` replaces the org map functions (tests use it);
+ *   `usage` reads the recorded cost of a project for the Today view (see ui/today.js). Without it the cost is "not recorded".
  */
 export function createHandler(root, token, port, opts = {}) {
   const graph = opts.graph || GRAPH;
@@ -148,8 +267,30 @@ export function createHandler(root, token, port, opts = {}) {
     if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) return send(401, { error: 'Open the link printed in your terminal; it carries the access token.' });
     if (req.method === 'POST' && req.headers.origin && !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(req.headers.origin)) return send(403, { error: 'Bad origin.' });
     try {
+      // ---- the workbench: every answer is about one project, named by its id
+      if (req.method === 'GET' && url.pathname === '/api/projects') return send(200, projectList(root));
+      if (req.method === 'GET' && url.pathname === '/api/ask') { const pid = url.searchParams.get('project'); return send(...askHandler(pid ? projectRoot(root, pid) : root, url)); }
+      if (url.pathname.startsWith('/api/p/')) {
+        const [pid, ...parts] = url.pathname.slice('/api/p/'.length).split('/');
+        const rest = parts.join('/');
+        const proot = projectRoot(root, decodeURIComponent(pid));
+        if (req.method === 'GET') { const out = withTool(proot, () => projectGet(proot, rest, url, opts)); return out ? send(...out) : send(404, { error: 'Not found.' }); }
+        if (req.method !== 'POST') return send(405, { error: 'Not allowed.' });
+        // What only a person may do comes from the panel's own page and from nowhere else.
+        const own = [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
+        if (rest === 'human' && !own.includes(String(req.headers.origin || ''))) return send(403, { error: 'This action is taken in the panel itself. The request did not come from it, so nothing was done.', code: 'BAD_ORIGIN' });
+        if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) return send(415, { error: 'Send the request as JSON.', code: 'BAD_TYPE' });
+        let raw = '';
+        for await (const c of req) { raw += c; if (raw.length > 200_000) return send(413, { error: 'Too large.' }); }
+        let body;
+        try { body = JSON.parse(raw || '{}'); } catch { return send(400, { error: 'The request is not valid JSON.', code: 'BAD_JSON' }); }
+        if (rest === 'human') return send(200, { ok: true, result: withTool(proot, () => humanAction(proot, body)) });
+        if (rest === 'onboarding/check') return send(200, checkAnswers(body.answers));
+        if (rest === 'onboarding/preview') return send(200, previewOnboarding(proot, body.answers));
+        return send(404, { error: 'Not found.' });
+      }
       if (req.method === 'GET' && url.pathname === '/api/state') return send(200, uiState(root, graph));
-      if (req.method === 'GET' && url.pathname === '/api/doctor') return send(200, doctor(root, { orgs: url.searchParams.get('orgs') === '1' }));
+      if (req.method === 'GET' && url.pathname === '/api/doctor') return send(200, withTool(root, () => doctor(root, { orgs: url.searchParams.get('orgs') === '1' })));
       if (req.method === 'GET' && url.pathname.startsWith('/api/ticket/')) return send(200, ticketDetail(root, decodeURIComponent(url.pathname.slice('/api/ticket/'.length))));
       if (req.method === 'GET' && url.pathname.startsWith('/api/graph/')) return send(...graphAnswer(root, url, graph));
       if (req.method === 'GET' && url.pathname.startsWith('/api/page/')) {
@@ -173,11 +314,13 @@ export function createHandler(root, token, port, opts = {}) {
         const body = JSON.parse(raw || '{}');
         // The one action that goes to the network: asking the account which models it can use.
         if (body.verb === 'models-refresh') return send(200, { ok: true, result: await refreshModels(root) });
-        return send(200, { ok: true, result: act(root, body) });
+        return send(200, { ok: true, result: withTool(root, () => act(root, body)) });
       }
       return send(404, { error: 'Not found.' });
     } catch (e) {
-      return send(e instanceof OrgtomoError ? 400 : 500, e instanceof OrgtomoError ? { error: e.message, code: e.code } : { error: e.message });
+      // A decision about a state that is no longer there is a conflict, not a bad request.
+      const conflict = url.pathname.startsWith('/api/p/') && e instanceof OrgtomoError && ['STALE_TAB', 'STALE_APPROVAL', 'CONFLICT', 'PACK_CHANGED'].includes(e.code);
+      return send(conflict ? 409 : e instanceof OrgtomoError ? 400 : 500, e instanceof OrgtomoError ? { error: e.message, code: e.code } : { error: e.message });
     }
   };
 }

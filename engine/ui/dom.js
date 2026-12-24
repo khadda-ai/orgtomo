@@ -2,11 +2,11 @@
 // helper and a few shared parts. Text is always set as text, never as HTML.
 
 const m = /[#&]t=([0-9a-f]+)/.exec(location.hash);
-if (m) { try { sessionStorage.setItem('orgtomo-token', m[1]); } catch { /* private mode */ } window.__t = m[1]; location.hash = '#/overview'; }
+if (m) { try { sessionStorage.setItem('orgtomo-token', m[1]); } catch { /* private mode */ } window.__t = m[1]; location.hash = '#/today'; }
 const token = window.__t || (() => { try { return sessionStorage.getItem('orgtomo-token'); } catch { return null; } })() || '';
 
-/** What every view shares: the state from the engine (S) and how to load it again. */
-export const app = { S: null, reload: async () => {} };
+/** What every view shares: the state from the engine (S), how to load it again and how to draw the page again. */
+export const app = { S: undefined, reload: async () => {}, render: async () => {} };
 
 /** Make an element. `on…` attributes are listeners; children are elements or text. */
 export const h = (tag, attrs = {}, ...kids) => {

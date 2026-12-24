@@ -38,7 +38,8 @@ Some actions are **human only**: approve, reject, hold, resume, answer, deployed
 |---|---|
 | `orgtomo setup [folder]` | Create a workspace (asks questions; `--yes` takes defaults) |
 | `orgtomo start` | Open Claude Code with the Lead (`claude --agent tomo-lead`) |
-| `orgtomo ui [--port 4310]` | Local control panel |
+| `orgtomo ui [--port 4310]` | Local control panel. It opens on Today and shows one project at a time; see [UI.md](UI.md) |
+| `orgtomo demo <folder>` | Make the demo project in a new folder: two simulated orgs and four tickets, run by the real engine. No org, no login and no network is used. `orgtomo demo status [folder]` says whether a folder is a demo and whether it is usable. See [UI.md](UI.md#the-demo) |
 | `orgtomo doctor [--orgs]` | Health check; `--orgs` also contacts every org and runs one real retrieve from the build org |
 | `orgtomo human approve\|reject\|hold\|resume\|answer\|deployed\|feedback\|restore\|canary\|lesson\|model ...` | Human actions without Claude Code |
 | `orgtomo human org-changed <org>` | Confirm that an alias now points to a different org (refreshed sandbox, new login) |
