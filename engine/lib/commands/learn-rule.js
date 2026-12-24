@@ -8,7 +8,7 @@ const HUMAN = { approve: 'rule-approve', reject: 'rule-reject', rollback: 'rule-
 export default function learnRule({ root, cfg, sub, pos, actor, need, readInput }) {
   if (sub === 'propose') {
     if (actor && !['coach', 'human'].includes(actor)) fail('Rules are proposed by the Coach.', 'WRONG_ACTOR');
-    return L.proposeRule(root, cfg, readInput(), { by: actor || 'human' });
+    return L.proposeRule(root, cfg, readInput(), { by: actor || 'terminal' });
   }
   if (!sub || sub === 'list') return L.listRules(root).map((r) => ({ id: r.id, kind: r.scope === 'policy' ? 'policy' : 'project rule', agent: r.agent, stage: r.stage, status: r.status, in_force: r.in_force, intent: r.intent, root_cause: r.root_cause, owner: r.owner, statement: (r.versions.find((v) => v.version === r.in_force) || r.versions.at(-1)).statement, waiting: r.versions.some((v) => v.status === 'proposed') }));
   if (sub === 'show') return L.getRule(root, need(pos[0], 'rule id (RL-...)')) || fail(`No rule ${pos[0]}.`, 'NO_RULE');

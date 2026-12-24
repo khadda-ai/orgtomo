@@ -121,6 +121,10 @@ test('connectors: an import keeps revision, origin, access list, times, retentio
     assert.deepEqual([r3.added, r3.revised, r3.stale, r3.out_of_sequence], [0, 0, 1, true]);
     assert.equal(C.getSource(root, src.id).cursor, 'cur-0005');
     assert.equal(C.listItems(root, { source: src.id }).find((i) => i.id === '1767340800.000100').revision, '1767341400.000900');
+    // a ticket key with an underscore is matched exactly, not as a pattern
+    C.importBatch(root, cfg, batch(src.id, 'slack', { before: 'cur-0005', after: 'cur-0006', scope: { containers: [SLACK.channels[0]] }, items: [item('1767342000.000400', { container: SLACK.channels[0], revision: 'r1', title: 'About AB_C-7', text: 'AB_C-7 is waiting.' })] }), { actor: 'notetaker' });
+    assert.deepEqual(C.contextFor(root, cfg, { ticket: 'AB_C-7' }).items.map((i) => i.title), ['About AB_C-7']);
+    assert.deepEqual(C.contextFor(root, cfg, { ticket: 'ABXC-7' }).items, []);
   } finally { done(ws); }
 });
 
@@ -422,6 +426,7 @@ test('connectors: binding and revoking are human actions, importing and reading 
     assert.equal(ctx.items[0].trust, 'untrusted');
     assert.deepEqual(ctx.items[0].flags, ['reads-like-an-instruction']);
     assert.match(ctx.notice, /gives no approval, no tool and no permission/);
+    assert.equal(JSON.parse(cli(['connectors', 'context', 'CS-12', '--viewer', 'U0FIXLEAD01'], { ORGTOMO_ACTOR: 'analyst' }).stderr).code, 'HUMAN_ONLY', 'an agent cannot name itself as someone who may see restricted items');
     assert.deepEqual(Object.keys(JSON.parse(cli(['connectors', 'kinds']).stdout)).sort(), ['gmail', 'jira', 'json-file', 'notes', 'slack', 'tracker']);
     assert.equal(JSON.parse(cli(['connectors', 'policy']).stdout).send, 'never');
     assert.equal(JSON.parse(cli(['connectors', 'bind', 'slack']).stderr).code, 'HUMAN_ONLY', 'there is no agent route to a binding');

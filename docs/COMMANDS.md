@@ -187,7 +187,7 @@ Read-only. The engine has no network client: a read tool of the host, or a file 
 
 `orgtomo connectors kinds` lists the kinds of source and what a binding of each needs. `orgtomo connectors sources` lists the bound sources.  
 `orgtomo connectors import --file <hand-over.json>` (`--file -` reads standard input) takes one hand-over. All of it is checked before any of it is stored; the same hand-over twice changes nothing.  
-`orgtomo connectors items [--source <id>] [--ticket <KEY>] [--all]` lists stored items. `orgtomo connectors context <KEY> [--viewer <id>]` gives what outside sources hold about a ticket, marked as untrusted, with a count of what was held back and why.  
+`orgtomo connectors items [--source <id>] [--ticket <KEY>] [--all]` lists stored items. `orgtomo connectors context <KEY>` gives what outside sources hold about a ticket, marked as untrusted, with a count of what was held back and why. Items only some people may see are held back from agents; `--viewer <id>` is for a person at a terminal.  
 `orgtomo connectors purge` removes text whose time has passed. `orgtomo connectors policy` prints the one-way rule (nothing is sent, no tracker is edited, no whole inbox is read).
 
 ### Decisions from notes (0.4)

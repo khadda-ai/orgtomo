@@ -403,7 +403,7 @@ export function contextFor(root, cfg, { ticket, viewer = null } = {}) {
   const withheld = {};
   const hold = (why) => { withheld[why] = (withheld[why] || 0) + 1; };
   const items = [];
-  for (const r of db(root).all("SELECT * FROM connector_items WHERE status != 'superseded' AND tickets LIKE ? ORDER BY event_time, item_id", `%"${String(ticket).replace(/[%_"]/g, '')}"%`)) {
+  for (const r of db(root).all("SELECT * FROM connector_items WHERE status != 'superseded' AND tickets LIKE ? ORDER BY event_time, item_id", `%"${String(ticket).replace(/[%"]/g, '')}"%`)) {
     const it = itemRow(r);
     if (!it.tickets.includes(ticket)) continue;
     const src = sources.get(r.source_id);

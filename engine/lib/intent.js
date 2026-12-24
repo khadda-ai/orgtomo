@@ -324,7 +324,8 @@ export function adopt(root, cfg, id, { by = 'human', source = 'terminal', final 
   let res;
   try {
     if (uBefore !== null) {
-      const u = JSON.parse(uBefore);
+      let u;
+      try { u = JSON.parse(uBefore); } catch (e) { fail(`01-understanding.json of ${key} is not valid JSON (${e.message}). Repair it first; nothing was changed.`, 'BAD_JSON'); }
       if (Array.isArray(u.acceptance_criteria)) {
         const kept = u.acceptance_criteria.filter((c) => after.has(c.id)).map((c) => (changed.includes(c.id) ? { ...c, text: after.get(c.id), source: 'meeting' } : c));
         const added = diff.filter((d) => d.op === 'add').map((d) => ({ id: d.ac, text: d.after, source: 'meeting' }));
