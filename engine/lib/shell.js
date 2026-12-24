@@ -38,22 +38,66 @@ function commentAt(line) {
   return -1;
 }
 
+/** Index of the parenthesis that closes the one at `open`, or -1. Quotes, escapes and substitutions inside are skipped. */
+function matchParen(s, open) {
+  let depth = 0;
+  for (let i = open; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\') { i++; continue; }
+    if (c === '$' && s[i + 1] === "'") { i += 2; while (i < s.length && s[i] !== "'") { if (s[i] === '\\') i++; i++; } if (i >= s.length) return -1; continue; }
+    if (c === "'") { const j = s.indexOf("'", i + 1); if (j < 0) return -1; i = j; continue; }
+    if (c === '"') { const j = closeQuote(s, i); if (j < 0) return -1; i = j; continue; }
+    if (c === '`') { const j = closeTick(s, i); if (j < 0) return -1; i = j; continue; }
+    if (c === '(') depth++;
+    else if (c === ')') { depth--; if (depth === 0) return i; }
+  }
+  return -1;
+}
+/** Index of the double quote that closes the one at `open`, or -1. A substitution inside it may hold quotes of its own. */
+function closeQuote(s, open) {
+  for (let i = open + 1; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\') { i++; continue; }
+    if (c === '"') return i;
+    if (c === '$' && s[i + 1] === '(') { const j = matchParen(s, i + 1); if (j < 0) return -1; i = j; continue; }
+    if (c === '`') { const j = closeTick(s, i); if (j < 0) return -1; i = j; }
+  }
+  return -1;
+}
+/** Index of the backtick that closes the one at `open`, or -1. */
+function closeTick(s, open) {
+  for (let i = open + 1; i < s.length; i++) { if (s[i] === '\\') { i++; continue; } if (s[i] === '`') return i; }
+  return -1;
+}
+/** The command lines of every substitution in text the shell expands (a double-quoted string, an unquoted here-document). */
+function substitutions(text) {
+  const out = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '\\') { i++; continue; }
+    if (c === '$' && text[i + 1] === '(') { const j = matchParen(text, i + 1); if (j < 0) return { out, bad: true }; out.push(text.slice(i + 2, j)); i = j; continue; }
+    if (c === '`') { const j = closeTick(text, i); if (j < 0) return { out, bad: true }; out.push(text.slice(i + 1, j).replace(/\\([`\\$])/g, '$1')); i = j; }
+  }
+  return { out, bad: false };
+}
+
 /**
  * Split a command line into simple commands.
  * @param {string} command
- * @returns {{ segments: {argv: string[], env: Record<string,string>, redirects: string[], inputs: string[], piped: boolean, wrapped: boolean, raw: string}[], dynamic: boolean, opaque: boolean, problems: string[], scripts: string[], sourced: string[], heredocs: object[], text: string }}
- *   inputs: files a command reads on standard input (`< file`). piped: its standard input is the output of the command before it.
- *   wrapped: the command stood behind a keyword or another command (env, nice, find -exec ...), so its first word is not the first word of the text.
+ * @returns {{ segments: {argv: string[], env: Record<string,string>, redirects: string[], inputs: string[], piped: boolean, wrapped: boolean, background: boolean, scope: number[], feeder: object|null, raw: string}[], dynamic: boolean, opaque: boolean, problems: string[], scripts: string[], sourced: string[], heredocs: object[], text: string }}
+ *   inputs: files a command reads on standard input (`< file`). piped: its standard input is the output of `feeder`, the command before it.
+ *   wrapped: the command stood behind another command (env, nice, find -exec ...), so its first word is not the first word of the text.
+ *   scope: the subshells the command runs in, outermost first. A "cd" or a variable set in a subshell or a substitution ends with it.
+ *   A substitution ($(..), backticks, <(..)) stays in its word as it was written, and its own commands are listed before the command that uses it.
  */
 export function analyze(command, depth = 0) {
   const result = { segments: [], dynamic: false, opaque: false, problems: [], scripts: [], sourced: [], heredocs: [], text: String(command ?? '') };
-  if (depth > 4) { result.problems.push('nested shells too deep'); return result; }
+  if (depth > 5) { result.problems.push('nested shells too deep'); return result; }
   if (result.text.length > MAX_LENGTH) { result.problems.push('the command is too long to be checked'); return result; }
-  const pre = stripHeredocs(result.text.replace(/\\\r?\n/g, '')); // a backslash at the end of a line joins it with the next
+  const pre = stripHeredocs(result.text.replace(/\\\r?\n/g, ''), { lenient: depth > 0 }); // a backslash at the end of a line joins it with the next
   result.heredocs = pre.heredocs;
   result.problems.push(...pre.problems);
-  command = pre.text.split('\n').map((l) => { const at = commentAt(l); return at < 0 ? l : l.slice(0, at); }).join('\n');
-  result.text = command;
+  command = pre.text;
   if (/`|\$\(|<\(|>\(/.test(command.replace(/'[^']*'/g, "''"))) result.dynamic = true;
   // An unquoted here-document is expanded by the shell, so substitutions inside it run.
   if (pre.heredocs.some((h) => !h.quoted && /`|\$\(/.test(h.body))) result.dynamic = true;
@@ -62,30 +106,74 @@ export function analyze(command, depth = 0) {
   let argv = [];
   let redirects = [];
   let inputs = [];
+  let subs = [];
   let cur = '';
   let has = false;
   let rawStart = 0;
   let piped = false;
+  let lastTop = null;
   let pending = null; // the next word is the target of a redirect: 'out', 'in' or 'drop'
+  let gid = 0;
+  const scope = [];
+  const cuts = [];
+  /** A substitution: its commands run first, in a shell of their own. */
+  const sub = (inner, into = subs) => {
+    result.dynamic = true;
+    // $(( 1 + 2 )) is arithmetic, not a command. Only what clearly is arithmetic is read that way.
+    if (/^\([^;'"`]*\)$/s.test(inner) && !/[A-Za-z_]\w*\s+[-\w./~]/.test(inner)) { for (const t of substitutions(inner).out) sub(t, into); return; }
+    const id = ++gid;
+    for (const s of nested(inner, result, depth, { wrapped: false, isText: false })) into.push({ ...s, scope: [...scope, id, ...(s.scope || [])] });
+  };
+  for (const h of pre.heredocs) {
+    if (h.quoted) continue;
+    const found = substitutions(h.body);
+    if (found.bad) result.problems.push('unterminated substitution in a here-document');
+    for (const t of found.out) sub(t, result.segments);
+  }
+  const inTest = () => argv.includes('[[') && !argv.includes(']]');
   const pushTok = () => {
     if (!has) return;
     if (pending === 'out') redirects.push(cur); else if (pending === 'in') inputs.push(cur); else if (!pending) argv.push(cur);
     pending = null; cur = ''; has = false;
   };
-  const endSeg = (i, pipe = false) => {
+  const endSeg = (i, pipe = false, background = false) => {
     pushTok();
     pending = null;
-    if (argv.length || redirects.length) for (const seg of finish(argv, redirects, command.slice(rawStart, i).trim(), result, depth)) result.segments.push({ inputs, piped, ...seg });
+    result.segments.push(...subs);
+    subs = [];
+    if (argv.length || redirects.length) {
+      const out = finish(argv, redirects, command.slice(rawStart, i).trim(), result, depth);
+      const child = out.length > 1 ? ++gid : 0;
+      const top = { inputs, piped, background, feeder: piped ? lastTop : null, ...out[0], scope: [...scope] };
+      result.segments.push(top, ...out.slice(1).map((s) => ({ inputs: [], piped: false, background: false, feeder: null, ...s, scope: [...scope, child, ...(s.scope || [])] })));
+      lastTop = top;
+    }
     argv = []; redirects = []; inputs = []; rawStart = i + 1; piped = pipe;
   };
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
     if (c === '\\' && i + 1 < command.length) { cur += command[++i]; has = true; continue; }
+    // A comment runs to the end of its line. It is found here, where quotes are known, so a "#" line inside a quoted text stays text.
+    if (c === '#' && !has && (i === 0 || /[\s;&|(){}]/.test(command[i - 1]))) { let j = command.indexOf('\n', i); if (j < 0) j = command.length; cuts.push([i, j]); i = j - 1; continue; }
     if (c === '$' && command[i + 1] === "'") {
       let j = i + 2; let body = '';
       while (j < command.length && command[j] !== "'") { if (command[j] === '\\' && j + 1 < command.length) body += command[j++]; body += command[j++]; }
       if (j >= command.length) { result.problems.push('unterminated quote'); break; }
       cur += ansiC(body); has = true; i = j; continue;
+    }
+    if ((c === '$' || c === '<' || c === '>') && command[i + 1] === '(' && !inTest()) {
+      const end = matchParen(command, i + 1);
+      if (end < 0) { result.problems.push('unterminated substitution'); break; }
+      // A shell, "source" or "eval" that is fed by a substitution runs text nobody can read here.
+      if (c !== '$' && argv.some((t) => SHELLS.has(base(t)) || t === 'source' || t === '.' || t === 'eval')) result.opaque = true;
+      sub(command.slice(i + 2, end));
+      cur += command.slice(i, end + 1); has = true; i = end; continue;
+    }
+    if (c === '`') {
+      const end = closeTick(command, i);
+      if (end < 0) { result.problems.push('unterminated backtick'); break; }
+      sub(command.slice(i + 1, end).replace(/\\([`\\$])/g, '$1'));
+      cur += command.slice(i, end + 1); has = true; i = end; continue;
     }
     if (c === "'") {
       const j = command.indexOf("'", i + 1);
@@ -93,18 +181,27 @@ export function analyze(command, depth = 0) {
       cur += command.slice(i + 1, j); has = true; i = j; continue;
     }
     if (c === '"') {
-      let j = i + 1; let s = '';
-      while (j < command.length && command[j] !== '"') { if (command[j] === '\\' && j + 1 < command.length) j++; s += command[j++]; }
-      if (j >= command.length) { result.problems.push('unterminated quote'); break; }
-      cur += s; has = true; i = j; continue;
+      const j = closeQuote(command, i);
+      if (j < 0) { result.problems.push('unterminated quote'); break; }
+      const text = command.slice(i + 1, j);
+      for (const t of substitutions(text).out) sub(t);
+      cur += text.replace(/\\([\s\S])/g, '$1'); has = true; i = j; continue;
     }
     if (c === '\n' || c === ';') { endSeg(i); continue; }
-    // A subshell or a command substitution: what is inside is a command of its own.
-    if (c === '(' || c === ')') {
-      if (c === '(' && cur.endsWith('$')) cur = cur.slice(0, -1);
-      if (c === '(' && (command[i - 1] === '<' || command[i - 1] === '>') && argv.some((t) => SHELLS.has(base(t)))) result.opaque = true; // a shell fed by a process substitution
-      endSeg(i); continue;
+    if (inTest() && '()<>&|'.includes(c)) { cur += c; has = true; continue; } // inside [[ .. ]] these are part of the test
+    if (c === '(') {
+      if (has && cur.endsWith('=')) { // an array: X=(a b c)
+        const end = matchParen(command, i);
+        if (end < 0) { result.problems.push('unterminated parenthesis'); break; }
+        for (const t of substitutions(command.slice(i + 1, end)).out) sub(t);
+        cur += command.slice(i, end + 1); i = end; continue;
+      }
+      if (has && command[i + 1] === ')') { endSeg(i); i++; rawStart = i + 1; continue; } // name() { ..; }: a function. Its body is judged as commands.
+      // @(a|b), +(a), zsh (a|b): a pattern the guard cannot expand, so it cannot say which files the word names.
+      if (has) { result.problems.push('a parenthesis inside a word, which is a pattern the guard cannot read'); break; }
+      endSeg(i); scope.push(++gid); continue; // a subshell
     }
+    if (c === ')') { endSeg(i); scope.pop(); continue; }
     if (c === '>' || c === '<' || (c === '&' && command[i + 1] === '>')) {
       if (has && /^\d+$/.test(cur) && !pending) { cur = ''; has = false; } // a file descriptor number in front of the operator
       pushTok();
@@ -115,12 +212,20 @@ export function analyze(command, depth = 0) {
         // A here-string: the text after it is the standard input of the command, like the body of a here-document.
         while (command[j] === ' ' || command[j] === '\t') j++;
         const q = command[j] === "'" || command[j] === '"' ? command[j] : null;
-        let k = j + (q ? 1 : 0); let body = '';
-        while (k < command.length && (q ? command[k] !== q : !/[\s;&|]/.test(command[k]))) { if (q === '"' && command[k] === '\\' && k + 1 < command.length) k++; body += command[k++]; }
-        if (q && k >= command.length) { result.problems.push('unterminated quote'); break; }
-        result.heredocs.push({ tag: '<<<', quoted: q === "'", body });
-        if (q !== "'" && /`|\$\(/.test(body)) result.dynamic = true;
-        if (q !== "'" && /^\s*(\$\(|`|\$\{?[A-Za-z_])/.test(body)) result.opaque = true;
+        let k; let body;
+        if (q === "'") { k = command.indexOf("'", j + 1); body = k < 0 ? '' : command.slice(j + 1, k); } else if (q === '"') { k = closeQuote(command, j); body = k < 0 ? '' : command.slice(j + 1, k); } else {
+          k = j;
+          while (k < command.length && !/[\s;&|]/.test(command[k])) { if (command[k] === '$' && command[k + 1] === '(') { const e = matchParen(command, k + 1); if (e < 0) { k = -1; break; } k = e; } else if (command[k] === '`') { const e = closeTick(command, k); if (e < 0) { k = -1; break; } k = e; } k++; }
+          body = k < 0 ? '' : command.slice(j, k);
+        }
+        if (k < 0) { result.problems.push('unterminated quote'); break; }
+        result.heredocs.push({ tag: '<<<', quoted: q === "'", body: q === '"' ? body.replace(/\\([\s\S])/g, '$1') : body });
+        if (q !== "'") {
+          const found = substitutions(body);
+          for (const t of found.out) sub(t);
+          // A shell that is given text which only exists at run time.
+          if (argv.some((t) => SHELLS.has(base(t))) && /^\s*(\$|`)/.test(body)) result.opaque = true;
+        }
         i = q ? k : k - 1; continue;
       }
       if (/[<>]&$/.test(op) && /[\d-]/.test(command[j] || '')) { while (/[\d-]/.test(command[j] || '')) j++; i = j - 1; continue; } // 2>&1: one descriptor to another, no file
@@ -129,21 +234,24 @@ export function analyze(command, depth = 0) {
     }
     if (c === '&' || c === '|') {
       if (command[i + 1] === c) { endSeg(i); i++; rawStart = i + 1; continue; }
-      endSeg(i, c === '|'); continue;
+      if (c === '|' && command[i + 1] === '&') { endSeg(i, true); i++; rawStart = i + 1; continue; } // |& : a pipe that carries errors too
+      endSeg(i, c === '|', c === '&'); continue;
     }
     if (/\s/.test(c)) { pushTok(); continue; }
     cur += c; has = true;
   }
   endSeg(command.length);
+  // The text without its comments, for the rules that read the command as text.
+  result.text = cuts.length ? cuts.reduceRight((t, [from, to]) => t.slice(0, from) + t.slice(to), command) : command;
   return result;
 }
 
 /** A command line given as text to another command: its commands are judged as commands. */
-function nested(text, result, depth, { wrapped = true } = {}) {
+function nested(text, result, depth, { wrapped = true, isText = true } = {}) {
   const t = String(text || '');
   if (!t.trim()) return [];
   // Text that is itself a substitution or a variable exists only at run time.
-  if (/^\s*(\$\(|`|\$\{?[A-Za-z_@*0-9])/.test(t)) result.opaque = true;
+  if (isText && /^\s*(\$\(|`|\$\{?[A-Za-z_@*0-9])/.test(t)) result.opaque = true;
   const inner = analyze(t, depth + 1);
   result.problems.push(...inner.problems);
   result.dynamic ||= inner.dynamic;
@@ -164,7 +272,7 @@ function finish(argv, redirects, raw, result, depth, { wrapped = false } = {}) {
   const a = [...argv];
   let behind = wrapped;
   for (;;) {
-    const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(a[0] || '');
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=(.*)$/s.exec(a[0] || ''); // X=1, X+=1, X[0]=1
     if (m) { env[m[1]] = m[2]; a.shift(); continue; }
     if (KEYWORDS.has(a[0])) { a.shift(); continue; } // a keyword does not hide the command: it still comes first
     if (WRAPPERS.has(base(a[0])) && a.length > 1) {
@@ -201,7 +309,7 @@ function finish(argv, redirects, raw, result, depth, { wrapped = false } = {}) {
     else result.dynamic = true; // a shell without a script reads its commands from standard input
   }
   if (name === 'eval') { result.dynamic = true; more.push(...nested(a.slice(1).join(' '), result, depth)); }
-  if (name === 'source' || name === '.') { result.dynamic = true; if (a[1]) result.sourced.push(a[1]); }
+  if (name === 'source' || name === '.') { result.dynamic = true; if (a[1] && /^[<>]\(|\$\(|`|^\$/.test(a[1])) result.opaque = true; else if (a[1]) result.sourced.push(a[1]); }
   // Commands that take a command line as words: what they start is a command of its own.
   if (name === 'xargs' || name === 'timeout') {
     const rest = a.slice(1);
@@ -225,6 +333,11 @@ function finish(argv, redirects, raw, result, depth, { wrapped = false } = {}) {
       const m = /^([A-Za-z0-9.*_-]+)=(.*)$/s.exec(a[k + 1]);
       if (m && /^(alias\.|core\.(pager|editor|sshcommand|fsmonitor)$|pager\.|sequence\.editor$|diff\.external$|credential\.helper$)/i.test(m[1])) more.push(...nested(m[2].replace(/^!/, ''), result, depth));
     }
+    // git commands that run a command they are given: bisect run, submodule foreach, rebase --exec, filter-branch.
+    const words = a.slice(1).filter((t) => !t.startsWith('-'));
+    if (words[0] === 'bisect' && words[1] === 'run') { const cmd = a.slice(a.indexOf('run') + 1); if (cmd.length) more.push(...finish(cmd, [], cmd.join(' '), result, depth, { wrapped: true })); }
+    if (words[0] === 'submodule' && a.includes('foreach')) more.push(...nested(a.slice(a.indexOf('foreach') + 1).filter((t) => !t.startsWith('-')).join(' '), result, depth));
+    if (words[0] === 'rebase' || words[0] === 'filter-branch') a.forEach((t, k) => { if (/^(-x|--exec|--[a-z-]+-filter)$/.test(t) && a[k + 1]) more.push(...nested(a[k + 1], result, depth)); else if (/^(--exec|--[a-z-]+-filter)=/.test(t)) more.push(...nested(t.slice(t.indexOf('=') + 1), result, depth)); });
   }
   if (name === 'man') { const k = a.findIndex((t) => t === '-P' || t === '--pager'); if (k > 0 && a[k + 1]) more.push(...nested(a[k + 1], result, depth)); }
   return [{ argv: a, env, redirects, raw, wrapped: behind }, ...more.map((s) => ({ inputs: [], piped: false, ...s }))];
@@ -236,9 +349,11 @@ export const base = (p) => (p || '').split('/').pop();
  * Take here-document bodies out of a command. A body is input for the command
  * on the line above it; it is never a command itself. A quoted delimiter
  * (<<'EOF') means the shell passes the body through untouched.
+ * @param {string} command
+ * @param {{lenient?: boolean}} [options] lenient: a delimiter without a body is not a problem
  * @returns {{text: string, heredocs: {tag: string, quoted: boolean, body: string}[], problems: string[]}}
  */
-export function stripHeredocs(command) {
+export function stripHeredocs(command, { lenient = false } = {}) {
   const lines = String(command).split('\n');
   const out = [];
   const heredocs = [];
@@ -259,7 +374,7 @@ export function stripHeredocs(command) {
         if ((m[1] ? lines[i].replace(/^\t+/, '') : lines[i]) === tag) { closed = true; break; }
         body.push(lines[i]);
       }
-      if (!closed) problems.push('unterminated here-document');
+      if (!closed && !lenient) problems.push('unterminated here-document'); // lenient: the body was already taken out by the caller
       heredocs.push({ tag, quoted: Boolean(m[2] || m[3]), body: body.join('\n') });
     }
   }
