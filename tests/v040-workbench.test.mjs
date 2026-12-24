@@ -818,6 +818,14 @@ test('language: the workbench speaks English, Hindi and Hinglish; ids, API names
       assert.deepEqual(W.shownInEnglish(), []);
       for (const fixed of ['DEMO-2', 'demo-uat', FLOW, 'parity_hold', DEMO_PEOPLE.release, views.console.seen.pack, 'E017']) assert.ok(textOf(other.console).includes(fixed), `${lang}: ${fixed}`);
       assert.ok(textOf(other.explorer).includes('CustomField:Case.Follow_Up_Reason__c') && textOf(other.explorer).includes('MAY_WRITE'));
+      // every reference to a component (Type:Name) and every number on a screen is the same as in English
+      const refs = (tree) => (textOf(tree).match(/\b[A-Z][A-Za-z]+:[A-Za-z][A-Za-z0-9_.@]*/g) || []).sort();
+      const numbers = (tree) => (textOf(tree).match(/[0-9]+/g) || []).sort();
+      for (const name of Object.keys(en)) { assert.deepEqual(refs(other[name]), refs(en[name]), `${lang} ${name}: the component names`); assert.deepEqual(numbers(other[name]), numbers(en[name]), `${lang} ${name}: the numbers`); }
+      // the picture: a box shows the API name as it is, and the name of the box holds the whole reference
+      const names = (tree) => find(tree, (n) => n.attrs.class === 'node-name').map((n) => textOf(n));
+      assert.deepEqual(names(other.explorer), names(en.explorer), `${lang}: the names in the picture`);
+      for (const r of views.explorer.rows) assert.ok(find(other.explorer, (n) => n.attrs['data-row'] === r.id && n.tag === 'g')[0].attrs['aria-label'].includes(r.other), `${lang}: ${r.other} is in the name of its box as it is`);
     }
     assert.match(textOf(render(wordsIn('hi')).console), /यह क्यों रुका है/);
     assert.match(textOf(render(wordsIn('hinglish')).console), /Yeh kyun ruka hai/);
@@ -1078,9 +1086,13 @@ test('console: a support lead sees why a release is held and who owns it, reads 
     assert.match(raw, /jane\.roe@client\.example/, 'the store holds the note as it was typed');
     const view = deliveryView(ws.root, 'RD-1');
     assert.match(view.decisions.at(-1).note, /j\*\*\*\.r\*\*\*@c\*\*\*\.example says it is a defect, call \*\*\*58/);
+    // a receipt whose summary holds an address: the panel shows it to the person as it was recorded, the copy for the vault does not
+    addEvidence(ws.root, 'RD-1', { kind: 'file', actor: 'analyst', summary: 'A note from kim.lee@client.example, phone +44 20 7946 0123.', payload: {} });
+    assert.match(deliveryView(ws.root, 'RD-1').receipts.at(-1).summary, /kim\.lee@client\.example/);
     const out = writeProjection(ws.root, 'RD-1');
-    assert.equal(out.demo, false);
-    for (const f of out.files) { const text = readText(path.join(ws.root, f)); assert.ok(!/jane\.roe@client\.example|7946 0958/.test(text), `${f} holds no address and no number`); assert.ok(!/DEMO/.test(text), 'a real project is never marked as a demo'); }
+    assert.deepEqual([out.demo, out.redacted], [false, true]);
+    for (const f of out.files) { const text = readText(path.join(ws.root, f)); assert.ok(!/jane\.roe@client\.example|7946 0958|kim\.lee@client\.example|7946 0123/.test(text), `${f} holds no address and no number`); assert.ok(!/DEMO/.test(text), 'a real project is never marked as a demo'); }
+    assert.match(readText(path.join(ws.root, out.files[0])), /A note from k\*\*\*\.l\*\*\*@c\*\*\*\.example, phone \*\*\*23\./);
     assert.match(readText(path.join(ws.root, out.files[0])), /j\*\*\*\.r\*\*\*@c\*\*\*\.example/);
     assert.equal(JSON.parse(readText(path.join(ws.root, out.files[1]))).ticket.key, 'RD-1');
   } finally { cleanup(ws); theDemo(); }
