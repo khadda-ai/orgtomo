@@ -35,7 +35,6 @@ The old files are not rewritten by the upgrade. If the process stops before step
 | The approval log | Kept as history. It approves nothing new |
 | An evidence number that was given twice | The first entry keeps it. The later one is not imported and proves nothing |
 | An evidence entry whose saved result is missing | Imported as `void`. It cannot stand behind a claim |
-
 | Production: masked reads and a parity check after your deploy | Not connected unless `safety.yaml` says `production.access: read-parity` or `masked-read`. The plan warns when your pipeline has a production target |
 | A deploy pack for any ticket in handoff | Made only when the approvals still fit the plan and the review as they are now, and (for work built in 0.4) the test run on record belongs to the build that is packed |
 | A flow whose newest version is not active in the target: a warning | The ticket waits (`PARITY_HOLD`) until the person who deployed corrects the target and confirms again |
@@ -61,7 +60,7 @@ orgtomo migrate rollback
 
 This puts the backed-up state back, exactly as it was. The 0.4 store and the state files as they are now move to `.orgtomo/v4/history/<time>/`; nothing is deleted. After a rollback the workspace opens with Orgtomo 0.3 again (install it with `npm install -g github:khadda-ai/orgtomo#release/v0.3.0`).
 
-Two limits:
+Three limits:
 
 - **A rollback cannot undo what happened in an org.** If something was deployed or run in a sandbox after the upgrade, the rollback lists it and leaves the decision to you.
 - A rollback is refused while an action on an org is still open (started, result not known). Settle it first.
