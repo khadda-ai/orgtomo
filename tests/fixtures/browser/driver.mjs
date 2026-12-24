@@ -201,6 +201,9 @@ function openHandle(net, profileDir) {
       if (world.update((s) => { const f = s.rules.lose_request; if (!f || f.name !== label || !(f.times > 0)) return false; f.times -= 1; return true; })) { entry.outcome = 'fault:request_lost'; throw Object.assign(err('TRANSPORT_LOST', 'the connection was lost before the request was sent'), { fault: 'request_lost' }); }
       const lost = loseAnswer(world, label);
       const out = world.update(work);
+      // Scripted deaths of the whole process: right after the server did the work, or at the next look at the windows after it.
+      const crash = world.update((s) => { const c = s.rules.crash; if (!c || c.name !== label || c.done) return null; if (c.when === 'after-send') c.done = true; else c.armed = true; return c.when; });
+      if (crash === 'after-send') process.exit(86);
       if (lost === 'outage') setReachable(world.read(), false); // the whole connection is down: the CLI cannot ask the org either
       if (lost) { entry.outcome = 'fault:lost'; throw Object.assign(err('TRANSPORT_LOST', 'the connection was lost while waiting for the answer'), { fault: 'lost' }); }
       return out;
@@ -268,7 +271,12 @@ function openHandle(net, profileDir) {
       });
     },
     async drain() { return h.raw.splice(0); },
-    async pages() { for (const p of h.pages) syncAuth(p); return h.pages.map((p) => ({ url: p.url })); },
+    async pages() {
+      const w = main().world;
+      if (w && w.update((s) => { const c = s.rules.crash; if (!c?.armed || c.done) return false; c.done = true; return true; })) process.exit(86);
+      for (const p of h.pages) syncAuth(p);
+      return h.pages.map((p) => ({ url: p.url }));
+    },
     async signedIn() { const p = main(); syncAuth(p); return p.kind === 'login' ? 'login' : p.kind === 'challenge' ? 'challenge' : p.world && sessionOf(p.world) ? 'yes' : 'unknown'; },
     async whoami(i = 0) { const p = h.pages[i]; const user = p && actorOf(p); return { user_id: user, org_id: user ? p.world.read().orgId : null }; },
     async sessionHosts() { return Object.entries(readProfile(profileDir).cookies).filter(([, c]) => c?.sid).map(([host]) => host); },

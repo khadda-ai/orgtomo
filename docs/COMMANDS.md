@@ -113,7 +113,7 @@ A journey is a pinned list of steps that the engine replays in its own checked b
 |---|---|
 | `orgtomo journey validate <file>` | Check a journey file. Prints every problem in plain words; changes nothing |
 | `orgtomo journey run <file or id> --ticket <KEY> --org <org> [--as <persona>] [--param name=value ...] [--version n]` | Run a journey. Answers `PASS`, `FAIL` (the org holds another value), `HOLD` (nothing was observed, with the reason) or `PAUSED` (the login ran out). Run by the Tester, the Reproducer, the Lead or a person; never by the Builder; never on production |
-| `orgtomo journey resume <run id>` | Continue a paused run. The engine first checks that the browser is signed in to the right org as the right user |
+| `orgtomo journey resume <run id>` | Continue a paused run, or a run whose process died. The engine first checks that the browser is signed in to the right org as the right user, and it never repeats a click before it looked up how that click ended |
 | `orgtomo journey list` / `orgtomo journey show <id> [--version n]` | The pinned journeys; one journey with its steps, what it reads back and what it asserts |
 | `orgtomo journey runs [--ticket <KEY>] [--state <state>]` | Runs and how they ended |
 | `orgtomo journey sessions` | The browser profile of each org and test user, whether a session uses it now, and the jobs that wait for a login |

@@ -31,7 +31,7 @@ import { layout } from '../paths.js';
 import { addEvidence, verifyReceipt } from '../evidence.js';
 import { emailGate } from '../canary.js';
 import { intend, settle, reconcile, getEffect, listEffects } from '../effects.js';
-import { acquire, release, renew, assertCurrent, startJob, setJob, getJob, listJobs, acquireOrgWriter, releaseOrgWriter } from '../leases.js';
+import { acquire, release, renew, assertCurrent, startJob, setJob, getJob, listJobs, listLeases, acquireOrgWriter, releaseOrgWriter } from '../leases.js';
 import { checkBrowserUrl } from '../guards/mcp.js';
 import { scanText, describeFindings } from '../guards/data.js';
 import { readTicket } from '../ticketstore.js';
@@ -241,9 +241,17 @@ async function doEffect(env, step, loc, perform) {
     const look = await lookAfter(env, fx.observe, pre);
     if (look.state === 'unknown') uncertain(earlier.id, look);
     reconcile(root, earlier.id, { observed: look.state, evidence: look.evidence[0] });
-    if (look.state === 'committed') { done(look, getEffect(root, earlier.id)); log(env, { type: 'effect', step: step.id, outcome: 'found in the org after an interruption; not repeated', state: 'committed', evidence: look.evidence[0] }); return; }
+    if (look.state === 'committed') { done(look, getEffect(root, earlier.id)); ctx.page_unknown = true; log(env, { type: 'effect', step: step.id, outcome: 'found in the org after an interruption; not repeated', state: 'committed', evidence: look.evidence[0] }); return; }
     if (!fx.idempotent) { done(look, getEffect(root, earlier.id)); throw new Hold('NOT_REPEATED', `Step ${step.id} was cut off earlier and the org does not hold its change. The step is not marked as safe to repeat, so it was not tried again.`, { step: step.id, effect: earlier.id }); }
-  } else if (earlier?.state === 'committed') { entry.attempts = earlier.attempts; done({ state: 'committed', evidence: [earlier.evidence].filter(Boolean), children: {} }, earlier); return; }
+  } else if (earlier?.state === 'committed') {
+    // The run was cut off after this step was settled: it happened, and it is on record. It is not done again.
+    entry.attempts = earlier.attempts;
+    done({ state: 'committed', evidence: [earlier.evidence].filter(Boolean), children: {} }, earlier);
+    Object.assign(env.values, ctx.captured || {});
+    ctx.page_unknown = true;
+    log(env, { type: 'effect', step: step.id, outcome: 'already on record as done; not repeated', state: 'committed' });
+    return;
+  }
 
   // 1. the look before
   pre = lookAt(env, fx.observe, null);
@@ -481,7 +489,7 @@ async function pause(env, hold, { linkFailed = false } = {}) {
   return result(run, j, {
     why: hold.message,
     next: needsHuman
-      ? `A person finishes the sign-in (orgtomo journey login ${run.org}${run.persona ? ` --persona ${run.persona}` : ''}) and confirms it (orgtomo human browser-signed-in ${run.job}). Then: orgtomo journey resume ${run.id}`
+      ? `A person finishes the sign-in (orgtomo journey login ${run.org}${run.persona ? ` --as ${run.persona}` : ''}) and confirms it (orgtomo human browser-signed-in ${run.job}). Then: orgtomo journey resume ${run.id}`
       : `orgtomo journey resume ${run.id}`,
   });
 }
@@ -595,26 +603,41 @@ function stayPaused(env, hold, { linkFailed = false } = {}) {
   setJob(root, run.job, 'awaiting_login', { detail: { last_refusal: { code: hold.code, at: nowIso() }, needs_human: needsHuman, human_cleared: null } });
   try { release(root, env.lease); } catch { /* ran out by itself */ }
   saveRun(root, run, { state: 'paused', outcome: 'PAUSED' });
-  return result(run, j, { resumed: false, code: hold.code, why: hold.message, next: needsHuman ? `A person finishes the sign-in (orgtomo journey login ${run.org}${run.persona ? ` --persona ${run.persona}` : ''}) and confirms it (orgtomo human browser-signed-in ${run.job}). Then: orgtomo journey resume ${run.id}` : `Fix what the reason names, then: orgtomo journey resume ${run.id}` });
+  return result(run, j, { resumed: false, code: hold.code, why: hold.message, next: needsHuman ? `A person finishes the sign-in (orgtomo journey login ${run.org}${run.persona ? ` --as ${run.persona}` : ''}) and confirms it (orgtomo human browser-signed-in ${run.job}). Then: orgtomo journey resume ${run.id}` : `Fix what the reason names, then: orgtomo journey resume ${run.id}` });
 }
 
 /**
- * Continue a paused run after its login was renewed. The identity of the
- * browser is checked before anything else; a session that came back as another
- * org or another user does not resume. A run that waits for a second sign-in
- * step resumes only after a person confirmed the sign-in.
+ * Continue a run that stopped before its end.
+ *
+ * A paused run (its login ran out): the identity of the browser is checked
+ * before anything else; a browser that is signed in to another org or as
+ * another user does not resume. A run that waits for a second sign-in step
+ * resumes only after a person confirmed the sign-in.
+ *
+ * An interrupted run (its process died): it can be continued once its lease
+ * ran out, so that two processes never drive one run. It starts again after
+ * the last step that changed the org. A step that was cut off between the
+ * click and its result is not clicked again: the engine looks at the org
+ * first, exactly as after a lost answer.
  */
 export async function resumeJourney(root, cfg, { run: runId, driver, actor = null, sleep = null } = {}) {
   const run = getRun(root, runId) || fail(`No journey run ${runId}.`, 'NO_RUN');
-  if (run.state !== 'paused') fail(`Run ${run.id} is ${run.state}; only a paused run can be resumed.`, 'NOT_PAUSED');
+  if (!['paused', 'running'].includes(run.state)) fail(`Run ${run.id} is ${run.state}; only a paused or an interrupted run can be continued.`, 'NOT_PAUSED');
   if (actor === 'builder') fail('Whoever built the change does not run the journey that checks it.', 'WRONG_ACTOR');
+  const interrupted = run.state === 'running';
   const job = getJob(root, run.job);
-  if (job.state !== 'awaiting_login') fail(`Job ${job.id} is ${job.state}; it does not wait for a login.`, 'NOT_PAUSED');
-  if (job.detail.needs_human && !job.detail.human_cleared) fail(`Run ${run.id} waits for a person to finish the sign-in to "${run.org}". An agent cannot do that. The person runs: orgtomo journey login ${run.org}${run.persona ? ` --persona ${run.persona}` : ''}  and then: orgtomo human browser-signed-in ${job.id}`, 'HUMAN_ONLY');
+  if (interrupted) {
+    const live = listLeases(root).find((l) => l.name === `journey-run:${run.id}` && l.live);
+    if (live) fail(`Run ${run.id} is still running, or its process ended a short while ago: its lease runs until ${live.expires_at}. It can be continued after that.`, 'RUN_ACTIVE');
+  } else {
+    if (job.state !== 'awaiting_login') fail(`Job ${job.id} is ${job.state}; it does not wait for a login.`, 'NOT_PAUSED');
+    if (job.detail.needs_human && !job.detail.human_cleared) fail(`Run ${run.id} waits for a person to finish the sign-in to "${run.org}". An agent cannot do that. The person runs: orgtomo journey login ${run.org}${run.persona ? ` --as ${run.persona}` : ''}  and then: orgtomo human browser-signed-in ${job.id}`, 'HUMAN_ONLY');
+  }
   const pinned = getJourney(root, run.journey, run.version);
   const lease = acquire(root, `journey-run:${run.id}`, { holder: run.id, ttlMs: journeySettings(cfg).leaseMs });
   const env = { root, cfg, run, journey: pinned.body, pinned, actor, driver, lease, values: { ...run.context.params, ...(run.context.captured || {}) }, sleep };
   run.step = run.context.checkpoint || 0;
+  if (interrupted) { run.context.interrupted = (run.context.interrupted || 0) + 1; return start(env, { link: 'fresh' }); }
   // A sign-in a person finished by hand is used as it is; otherwise a fresh one-time link is tried.
   return start(env, { link: job.detail.human_cleared ? 'none' : 'fresh', resuming: true });
 }

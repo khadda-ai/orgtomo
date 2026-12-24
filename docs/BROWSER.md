@@ -122,6 +122,8 @@ The connection can drop after the click. Then nobody saw how it ended. The look 
 | it cannot be told (the org cannot be read, the signs disagree) | The effect stays `uncertain`, the job becomes `uncertain`, hold `RECONCILE_NEEDED` |
 | the change is there, queued work did not finish in time | Hold `ASYNC_PENDING`. Nothing is claimed about the end state |
 
+**When the process dies.** The action was written down before the click, so a run whose process died is not lost and not repeated. No new run of the same journey with the same values starts while that action is open (`RECONCILE_FIRST`). `orgtomo journey resume <run id>` continues the run once its lease ran out (until then: `RUN_ACTIVE`, so that two processes never drive one run). The step that was cut off is not clicked again: the engine looks at the org first, as in the table above.
+
 After `RECONCILE_NEEDED` no further run of the same journey with the same values starts (`RECONCILE_FIRST`) until somebody looked at the org and recorded it: `orgtomo effects reconcile <id> --observed committed|absent --evidence <E###>`. There is no blind second save.
 
 ## How a run ends

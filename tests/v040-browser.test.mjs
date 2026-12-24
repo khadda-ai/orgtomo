@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { use, fakeState, HERE } from './helpers.mjs';
 import { readSfJournal, normalize } from './fixtures/sim.mjs';
 import { JOURNEY_IDS, JOURNEYS, runJourney, makeClient } from './fixtures/browser/journeys.mjs';
@@ -26,6 +27,7 @@ import { readEvidencePayload, verifyReceipt } from '../engine/lib/evidence.js';
 import { listEffects, reconcile } from '../engine/lib/effects.js';
 import { getJob, listJobs, listLeases } from '../engine/lib/leases.js';
 import { projectOf } from '../engine/lib/scope.js';
+import { closeStore } from '../engine/lib/store.js';
 import { loadDefault, validateConfig, CONFIG_FILES } from '../engine/lib/config.js';
 import { sha256File } from '../engine/lib/util.js';
 
@@ -391,6 +393,48 @@ test('recovery: the intent is on record before the click, and the receipt of the
     // Whoever built the change does not run the journey that checks it.
     await assert.rejects(c.run(JOURNEYS['scoped-save'], { caseId, subject: 'By the builder' }, { actor: 'builder' }), code('WRONG_ACTOR'));
   } finally { c.close(); }
+});
+
+test('recovery: a run whose process died is continued by a look at the org, never by a second click', async () => {
+  // The run happens in another process, which dies at a scripted moment. This process then continues it.
+  const dies = (c, caseId, subject) => {
+    const script = `import { runJourney } from ${JSON.stringify(pathToFileURL(path.join(HERE, '..', 'engine', 'lib', 'browser', 'index.js')).href)};
+      import { loadConfig } from ${JSON.stringify(pathToFileURL(path.join(HERE, '..', 'engine', 'lib', 'config.js')).href)};
+      import { createDriver } from ${JSON.stringify(pathToFileURL(path.join(FIXTURES, 'driver.mjs')).href)};
+      import { JOURNEYS } from ${JSON.stringify(pathToFileURL(path.join(FIXTURES, 'journeys.mjs')).href)};
+      const root = process.env.ORGTOMO_WORKSPACE;
+      await runJourney(root, loadConfig(root), { journey: JOURNEYS['scoped-save'], org: 'dev', key: ${JSON.stringify(c.key)}, actor: 'tester', params: { caseId: ${JSON.stringify(caseId)}, subject: ${JSON.stringify(subject)} }, driver: createDriver() });
+      console.log('finished');`;
+    use(c.ws);
+    return spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', env: { ...process.env, FAKE_BROWSER_WORLDS: JSON.stringify([c.world.file]) } });
+  };
+  const later = async (minutes, fn) => { process.env.ORGTOMO_NOW = new Date(Date.now() + minutes * 60_000).toISOString(); try { return await fn(); } finally { delete process.env.ORGTOMO_NOW; } };
+  for (const when of ['after-send', 'after-settle']) {
+    const c = makeClient({ seed: 26, rules: { crash: { name: 'Save', when } } });
+    try {
+      const caseId = seedCase(c.world);
+      const child = dies(c, caseId, 'Saved, then the process died');
+      assert.deepEqual([child.status, child.stdout.includes('finished')], [86, false], `${when}: ${child.stderr.slice(0, 400)}`);
+      // What the dead process left: the org holds the change, the run is still "running".
+      assert.equal(c.world.record('Case', caseId).Subject, 'Saved, then the process died');
+      closeStore(c.root);
+      const [run] = J.listRuns(c.root);
+      const [fx] = listEffects(c.root, { ticket: c.key });
+      assert.deepEqual([run.state, fx.state], ['running', when === 'after-send' ? 'intended' : 'committed'], when);
+      // The action was written down before the click, so nothing of the same kind starts while its end is open.
+      if (when === 'after-send') await assert.rejects(c.run(JOURNEYS['scoped-save'], { caseId, subject: 'Saved, then the process died' }), code('RECONCILE_FIRST'));
+      // While the lease of the dead process still runs, nobody else drives its run.
+      await assert.rejects(c.resume(run.id), code('RUN_ACTIVE'));
+      const clicksBefore = c.activations('Save');
+      const r = await later(11, () => c.resume(run.id));
+      assert.deepEqual([r.outcome, r.run, c.activations('Save') - clicksBefore], ['PASS', run.id, 0], `${when}: ${show(r)}`);
+      assert.deepEqual(listEffects(c.root, { ticket: c.key }).map((e) => [e.state, e.attempts]), [['committed', 1]], when);
+      assert.equal(c.world.rows('CaseHistory', (h) => h.CaseId === caseId && h.Field === 'Subject').length, 1, 'one save in the org');
+      assert.equal(r.effects[0].lost_response, when === 'after-send');
+      assert.match(JSON.stringify(payloadOf(c, r.evidence).events), when === 'after-send' ? /found in the org after an interruption; not repeated/ : /already on record as done; not repeated/);
+      assert.equal(getJob(c.root, r.job).state, 'done');
+    } finally { c.close(); }
+  }
 });
 
 test('recovery: after a lost request only a step marked as safe to repeat is tried again, once', async () => {
