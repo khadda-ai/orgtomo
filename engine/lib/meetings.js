@@ -20,7 +20,7 @@ import { redactInside } from './mask.js';
 import { proposeProfileNote, dropProposalsByBasis, enabled as peopleOn } from './people.js';
 import { currentItem } from './connectors/schema.js';
 import { registerDerived } from './connectors/derived.js';
-import { propose } from './intent.js';
+import { propose, getProposal, statusLabel } from './intent.js';
 import { exists, readJson, readText, writeJson, writeText, appendLine, nowIso, slug, fail, formatFrontmatter, pad, now, sha256, uniq, today, OrgtomoError } from './util.js';
 
 const file = (root) => path.join(layout(root).state, 'meetings.json');
@@ -46,6 +46,8 @@ export function plan(root, cfg) {
 export function ingest(root, cfg, m, { actor } = {}) {
   if (!enabled(cfg)) fail('The meetings feature is switched off (features.yaml: meetings.enabled).', 'FEATURE_OFF');
   const clean = JSON.parse(redactInside(JSON.stringify(m), cfg.safety));
+  // The id of the source item is not text. It stays as it is, or it would no longer point at the item.
+  if (m?.source && typeof m.source === 'object') clean.source = { id: m.source.id, item: m.source.item };
   const errors = validateContract(clean, 'meeting');
   if (errors.length) fail(`Meeting not stored:\n- ${errors.join('\n- ')}`, 'BAD_CONTRACT');
   if (clean.source && !currentItem(root, clean.source.id, clean.source.item)) fail(`The meeting names item ${clean.source.item} of source ${clean.source.id}, which is not held here (never received, expired, deleted or revoked). Import the note first: orgtomo connectors import --file <hand-over.json>`, 'UNKNOWN_ITEM');
@@ -76,17 +78,21 @@ export function ingest(root, cfg, m, { actor } = {}) {
         ...(link.acceptance_changes?.length ? { changes: link.acceptance_changes } : {}), ...(link.recipients ? { recipients: link.recipients } : {}),
         ...(link.exception ? { exception: true } : {}), ...(link.asks?.length ? { asks: link.asks } : {}),
       }, { actor });
-      proposals.push({ id: r.id, ticket: r.ticket, outcome: r.outcome });
+      // The same note again gives the same proposal: the answer says what state it is in now, not what it was when it was made.
+      proposals.push({ id: r.id, ticket: r.ticket, outcome: r.outcome, status: getProposal(root, r.id).status });
     } catch (e) {
       if (!(e instanceof OrgtomoError)) throw e;
       notProposed.push({ ticket: link.key, code: e.code, why: e.message });
     }
   }
   if (peopleOn(cfg)) for (const n of clean.profile_notes || []) proposeProfileNote(root, cfg, { person: n.person, note: n.note, basis: `meeting ${clean.meeting_id}`, actor });
+  // A meeting that is stored again under another title gets a new note; the note under the old title goes.
+  const was = db.meetings[clean.meeting_id];
+  if (was && was.note !== noteName) fs.rmSync(path.join(layout(root).vault, 'meetings', `${was.note}.md`), { force: true });
   db.meetings[clean.meeting_id] = { meeting_id: clean.meeting_id, title: clean.title, date: clean.date, provider: clean.provider, note: noteName, tickets: attached, attendees: clean.attendees };
   db.last_sync = nowIso();
   writeJson(file(root), db);
-  writeText(path.join(layout(root).vault, 'meetings', `${noteName}.md`), `${formatFrontmatter({ type: 'meeting', meeting_id: clean.meeting_id, date: clean.date, provider: clean.provider, attendees: clean.attendees, tickets: attached, url: clean.url })}# ${clean.title}\n\n${clean.summary}\n\n## Decisions\n\n${clean.decisions.map((d) => `- ${d.text}${d.said_by ? ` (${d.said_by})` : ''}${(d.tickets || []).map((k) => ` [[tickets/${k}/status|${k}]]`).join('')}`).join('\n') || '_None recorded._'}\n\n## Action items\n\n${clean.action_items.map((a) => `- [ ] ${a.text}${a.owner ? ` (${a.owner})` : ''}${(a.tickets || []).map((k) => ` [[tickets/${k}/status|${k}]]`).join('')}`).join('\n') || '_None recorded._'}\n\n## Tickets\n\n${attached.map((k) => `- [[tickets/${k}/status|${k}]] (named in the meeting)`).join('\n')}${waiting.length ? `\n- ${waiting.length} possible link(s) wait for confirmation` : ''}\n${proposals.length ? `\n## Proposed changes\n\n${proposals.map((p) => `- ${p.id} for [[tickets/${p.ticket}/requirement|${p.ticket}]]: ${p.outcome === 'REVIEW' ? 'waits for the owner' : p.outcome === 'PRESERVE_NEW' ? 'older than the approval in force; kept for the record' : 'kept as information; a note cannot ask for an action'}`).join('\n')}\n` : ''}`);
+  writeText(path.join(layout(root).vault, 'meetings', `${noteName}.md`), `${formatFrontmatter({ type: 'meeting', meeting_id: clean.meeting_id, date: clean.date, provider: clean.provider, attendees: clean.attendees, tickets: attached, url: clean.url })}# ${clean.title}\n\n${clean.summary}\n\n## Decisions\n\n${clean.decisions.map((d) => `- ${d.text}${d.said_by ? ` (${d.said_by})` : ''}${(d.tickets || []).map((k) => ` [[tickets/${k}/status|${k}]]`).join('')}`).join('\n') || '_None recorded._'}\n\n## Action items\n\n${clean.action_items.map((a) => `- [ ] ${a.text}${a.owner ? ` (${a.owner})` : ''}${(a.tickets || []).map((k) => ` [[tickets/${k}/status|${k}]]`).join('')}`).join('\n') || '_None recorded._'}\n\n## Tickets\n\n${attached.map((k) => `- [[tickets/${k}/status|${k}]] (named in the meeting)`).join('\n')}${waiting.length ? `\n- ${waiting.length} possible link(s) wait for confirmation` : ''}\n${proposals.length ? `\n## Proposed changes\n\n${proposals.map((p) => `- ${p.id} for [[tickets/${p.ticket}/requirement|${p.ticket}]]: ${statusLabel(p.status)}`).join('\n')}\n` : ''}`);
   if (clean.source) registerDerived(root, { source: clean.source.id, item: clean.source.item, kind: 'meeting', ref: clean.meeting_id });
   return { stored: noteName, attached, waiting_for_confirmation: waiting, ...(proposals.length ? { proposals } : {}), ...(notProposed.length ? { proposals_not_made: notProposed } : {}) };
 }

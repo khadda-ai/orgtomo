@@ -28,14 +28,14 @@ sourceBind.summary = 'Bind one outside source to this project by ids (never by a
 sourceBind.usage = '<kind> <what the kind needs> [label="words for people"]   (see: orgtomo connectors kinds)';
 
 export function sourceRevoke(root, cfg, words, { source } = {}) {
-  const { pos, rest } = parseWords(words, { source });
+  const { pos, rest } = parseWords(words, { source, keys: [] });
   return C.revokeSource(root, cfg, need(pos[0], 'the source id (src_...)'), { reason: rest(1), ...who(source) });
 }
 sourceRevoke.summary = 'Stop a source: nothing more is taken from it, and what came from it is removed.';
 sourceRevoke.usage = '<source id> <reason>';
 
 export function sourceRetention(root, cfg, words, { source } = {}) {
-  const { pos, kv } = parseWords(words, { source });
+  const { pos, kv } = parseWords(words, { source, keys: ['days'] });
   const id = need(pos[0], 'the source id (src_...)');
   if (pos[1] === 'ephemeral') return C.setRetention(root, cfg, id, { mode: 'ephemeral' }, who(source));
   return C.setRetention(root, cfg, id, kv.days === undefined ? { mode: pos[1] } : { mode: 'days', days: Number(kv.days) }, who(source));
@@ -44,14 +44,14 @@ sourceRetention.summary = 'Approve how long the text of a source may be kept: a 
 sourceRetention.usage = '<source id> days=<n> | ephemeral';
 
 export function sourceRemoveItem(root, cfg, words, { source } = {}) {
-  const { pos, rest } = parseWords(words, { source });
+  const { pos, rest } = parseWords(words, { source, keys: [] });
   return C.removeItem(root, cfg, need(pos[0], 'the source id (src_...)'), need(pos[1], 'the item id'), { reason: rest(2), ...who(source) });
 }
 sourceRemoveItem.summary = 'Remove one imported item, its text and everything that was made from it.';
 sourceRemoveItem.usage = '<source id> <item id> <reason>';
 
 export function importFile(root, cfg, words, { source } = {}) {
-  const { pos } = parseWords(words, { source });
+  const { pos } = parseWords(words, { source, keys: [] });
   const id = need(pos[0], 'the source id (src_...)');
   const file = assertInside(root, need(pos[1], 'the file (a path inside this workspace)'), 'file');
   if (!fs.existsSync(file)) fail(`File not found: ${path.relative(root, file)}`, 'NOT_FOUND');
@@ -67,16 +67,17 @@ importFile.usage = '<source id> <file inside this workspace>';
 // ------------------------------------------------------------------ decisions from notes
 
 export function intentAdopt(root, cfg, words, { source } = {}) {
-  const { pos } = parseWords(words, { source });
+  const { pos } = parseWords(words, { source, keys: [] });
   const id = need(pos[0], 'the proposal id (IP-...)');
-  const final = pos[1] === 'final';
+  // One word that no remark starts with by accident: "final wording is still open" is a remark, not a decision.
+  const final = pos[1] === I.FINAL_WORD;
   return I.adopt(root, cfg, id, { ...who(source), final, note: pos.slice(final ? 2 : 1).join(' ') });
 }
 intentAdopt.summary = 'Adopt a proposed change of acceptance criteria or recipients. The affected work is planned again.';
-intentAdopt.usage = '<IP-id> [final] [note]   ("final" when a tentative note has become a decision)';
+intentAdopt.usage = '<IP-id> [final-decision] [note]   ("final-decision" when a tentative note has become a decision)';
 
 export function intentDismiss(root, cfg, words, { source } = {}) {
-  const { pos, rest } = parseWords(words, { source });
+  const { pos, rest } = parseWords(words, { source, keys: [] });
   return I.dismiss(root, cfg, need(pos[0], 'the proposal id (IP-...)'), { ...who(source), note: rest(1) });
 }
 intentDismiss.summary = 'Dismiss a proposed change, with the reason.';
@@ -103,7 +104,7 @@ personPrefs.usage = '<Name> [role=ba|developer|qa|lead|manager] [language=en|hi|
 const refresh = (root) => { try { sync(root, loadConfig(root)); } catch { /* reported by doctor */ } };
 const FLAGS = ['shadow', 'enforce', 'anyway'];
 function decide(root, cfg, words, source, admin) {
-  const { pos } = parseWords(words, { source });
+  const { pos } = parseWords(words, { source, keys: [] });
   const id = need(pos[0], 'the rule id (RL-...)');
   const flags = new Set();
   let i = 1;
@@ -118,14 +119,14 @@ ruleApprove.summary = 'Approve a rule the engine checks. It is tried on its samp
 ruleApprove.usage = '<RL-id> [shadow|enforce] [anyway] [note]   (shadow: watch only; anyway: approve although it would have stopped a stage that passed)';
 
 export function ruleReject(root, cfg, words, { source } = {}) {
-  const { pos, rest } = parseWords(words, { source });
+  const { pos, rest } = parseWords(words, { source, keys: [] });
   return L.rejectRule(root, cfg, need(pos[0], 'the rule id (RL-...)'), { ...who(source), note: rest(1) });
 }
 ruleReject.summary = 'Reject the proposed version of a rule, with the reason.';
 ruleReject.usage = '<RL-id> <reason>';
 
 export function ruleRollback(root, cfg, words, { source } = {}) {
-  const { pos, rest } = parseWords(words, { source });
+  const { pos, rest } = parseWords(words, { source, keys: [] });
   const out = L.rollbackRule(root, cfg, need(pos[0], 'the rule id (RL-...)'), { ...who(source), note: rest(1) });
   refresh(root);
   return out;
@@ -134,7 +135,7 @@ ruleRollback.summary = 'Take back the version of a rule that is in force. The ve
 ruleRollback.usage = '<RL-id> <reason>';
 
 export function ruleFalsePositive(root, cfg, words, { source } = {}) {
-  const { pos, rest } = parseWords(words, { source });
+  const { pos, rest } = parseWords(words, { source, keys: [] });
   const out = L.markFalsePositive(root, cfg, need(pos[0], 'the number of the hold (orgtomo learn rule hits <RL-id>)'), { ...who(source), note: rest(1) });
   if (out.rolled_back) refresh(root);
   return out;
@@ -147,21 +148,21 @@ policyApprove.summary = 'The separate decision for a policy (a rule meant for mo
 policyApprove.usage = '<RL-id> [shadow|enforce] [anyway] [note]';
 
 export function policyExport(root, cfg, words, { source } = {}) {
-  const { pos } = parseWords(words, { source });
+  const { pos } = parseWords(words, { source, keys: [] });
   return L.exportPolicy(root, cfg, need(pos[0], 'the rule id (RL-...)'));
 }
 policyExport.summary = 'Write an approved policy to a file with nothing identifying in it. A person carries the file; nothing is sent.';
 policyExport.usage = '<RL-id>';
 
 export function policyAdopt(root, cfg, words, { source } = {}) {
-  const { pos, kv } = parseWords(words, { source });
+  const { pos, kv } = parseWords(words, { source, keys: ['owner'] });
   return L.adoptPolicy(root, cfg, need(pos[0], 'the policy file (a path inside this workspace)'), { owner: kv.owner, by: 'human' });
 }
 policyAdopt.summary = 'Take a policy file into this project as a proposal. It is in force only after the policy decision here.';
 policyAdopt.usage = '<file inside this workspace> owner=<who owns it here>';
 
 export function preference(root, cfg, words, { source } = {}) {
-  const { pos, kv } = parseWords(words, { source });
+  const { pos, kv } = parseWords(words, { source, keys: ['owner'] });
   const out = L.statePreference(root, cfg, { agent: need(pos[0], 'the agent'), text: pos.slice(1).join(' '), owner: kv.owner });
   refresh(root);
   return out;

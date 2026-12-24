@@ -35,7 +35,7 @@ import { db, canonical, digestOf, accountKey, sourceRow, itemRow, rawSource } fr
 import { putText, getText, dropText, dropSourceText, sweepText } from './text.js';
 import { registerDerived, derivedOf, markDerivedRemoved, removableFile } from './derived.js';
 import { assertReadTool, POLICY } from './outbound.js';
-import { scanInstructions, UNTRUSTED_NOTICE } from './untrusted.js';
+import { scanInstructions, assertPlainKeys, UNTRUSTED_NOTICE } from './untrusted.js';
 import { removeMeeting } from '../meetings.js';
 import { withdrawBySource } from '../intent.js';
 
@@ -189,14 +189,6 @@ function verifySignature(batch, binding, { ownerImported, needed }) {
 
 const isoTime = (v, what, id) => { const t = Date.parse(String(v)); if (Number.isNaN(t)) fail(`Item ${id}: ${what} is not a time (use ISO 8601, for example 2026-03-02T09:00:00Z).`, 'BAD_CONTRACT'); return new Date(t).toISOString(); };
 
-/** The small validator does not report a field named like a built-in ("constructor"). A hand-over has no use for such a name. */
-const BUILT_IN = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty', 'toLocaleString', 'isPrototypeOf', 'propertyIsEnumerable']);
-function plainKeys(v, at = 'the hand-over') {
-  if (Array.isArray(v)) { v.forEach((x) => plainKeys(x, at)); return; }
-  if (!v || typeof v !== 'object') return;
-  for (const [k, x] of Object.entries(v)) { if (BUILT_IN.has(k)) fail(`${at} has a field named "${k}". That is not a field of a hand-over.`, 'BAD_CONTRACT'); plainKeys(x, at); }
-}
-
 /** Reduce one handed-over item to what is stored: free text masked, times normalised, links to tickets found. */
 function prepareItem(a, binding, raw, cfg) {
   const refusal = a.checkItem(raw, binding);
@@ -244,7 +236,7 @@ export function importBatch(root, cfg, batch, { actor = null, ownerImported = fa
   requireOn(cfg);
   if (!batch || typeof batch !== 'object' || Array.isArray(batch)) fail('Give the hand-over as one JSON object.', 'BAD_CONTRACT');
   if (batch.schema !== VERSION) fail(`This hand-over says it is "${String(batch.schema).slice(0, 40)}". This engine reads "${VERSION}" only. Nothing was stored.`, 'UNKNOWN_VERSION');
-  plainKeys(batch);
+  assertPlainKeys(batch, 'The hand-over');
   const errors = validateContract(batch, 'import-batch');
   if (errors.length) fail(`The hand-over was not accepted:\n- ${errors.slice(0, 12).join('\n- ')}`, 'BAD_CONTRACT');
   const before = batch.cursor.before ?? null;

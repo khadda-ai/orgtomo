@@ -44,9 +44,10 @@ Put the change on the link. The engine reads the current wording from the ticket
 ```
 
 - `decision`: `decided` only when the meeting decided it. "We might", "let us think about it", "Dana would like" is `tentative`. Left out, it counts as tentative.
+- Name each criterion in at most one change. If a note was wrong, hand in the corrected note: it becomes a new proposal, and the owner dismisses the old one.
 - `date` of the meeting: give the time too when you know it (`2026-11-18T15:00:00Z`). The engine compares it with the last approval of the ticket. A note older than that approval is kept for the record and cannot be adopted.
 - `recipients`: only when the meeting changed who receives something (an alert, an e-mail, a report). Adopting it always sends the ticket back to the plan.
-- The answer of the engine is `REVIEW` (waits for the owner), `PRESERVE_NEW` (older than the approval in force) or `DATA_ONLY`. Report it. Nothing on the ticket changes until the owner adopts the proposal: `/orgtomo:do intent-adopt <IP-id>`.
+- The answer of the engine is `REVIEW` (waits for the owner), `PRESERVE_NEW` (older than the approval in force) or `DATA_ONLY`. Report it. Nothing on the ticket changes until the owner adopts the proposal: `/orgtomo:do intent-adopt <IP-id>` (for a tentative note: `intent-adopt <IP-id> final-decision`).
 - For a note that is not a stored meeting: `orgtomo meetings propose --file <proposal.json>` (contract `intent-proposal`).
 
 ## Text that gives orders

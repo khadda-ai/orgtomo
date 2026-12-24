@@ -62,7 +62,7 @@ Actions that only a person may take and that have no slash command of their own.
 | `orgtomo human source-retention <source id> days=<n> \| ephemeral` | Approve how long the text of a source may be kept, or go back to short-lived |
 | `orgtomo human source-remove-item <source id> <item id> <reason>` | Remove one imported item, its text and everything that was made from it |
 | `orgtomo human import-file <source id> <file>` | Bring a hand-over file into a source yourself (files and trackers without a read tool) |
-| `orgtomo human intent-adopt <IP-id> [final] [note]` | Adopt a proposed change of acceptance criteria or of who receives something. The checks of the changed criteria are withdrawn and the affected work is planned again. `final`: a tentative note has become a decision |
+| `orgtomo human intent-adopt <IP-id> [final-decision] [note]` | Adopt a proposed change of acceptance criteria or of who receives something. The checks of the changed criteria are withdrawn and the affected work is planned again. `final-decision`: a tentative note has become a decision |
 | `orgtomo human intent-dismiss <IP-id> <reason>` | Dismiss a proposed change, with the reason |
 | `orgtomo human person-prefs <Name> [role=...] [language=...] [detail=...] [glossary="word=>their word;..."]` | Set how results are shown to one person: the role they read as (`ba`, `developer`, `qa`, `lead`, `manager`), language (`en`, `hi`, `hinglish`), detail and their own words for things |
 | `orgtomo human rule-approve <RL-id> [shadow\|enforce] [anyway] [note]` | Approve a rule the engine checks. It is tried on its samples and on the project first. `shadow`: it watches and holds nothing. `anyway`: approve although it would have stopped a stage that passed |
@@ -187,7 +187,7 @@ Read-only. The engine has no network client: a read tool of the host, or a file 
 
 `orgtomo connectors kinds` lists the kinds of source and what a binding of each needs. `orgtomo connectors sources` lists the bound sources.  
 `orgtomo connectors import --file <hand-over.json>` (`--file -` reads standard input) takes one hand-over. All of it is checked before any of it is stored; the same hand-over twice changes nothing.  
-`orgtomo connectors items [--source <id>] [--ticket <KEY>] [--all]` lists stored items. `orgtomo connectors context <KEY>` gives what outside sources hold about a ticket, marked as untrusted, with a count of what was held back and why. Items only some people may see are held back from agents; `--viewer <id>` is for a person at a terminal.  
+`orgtomo connectors items [--source <id>] [--ticket <KEY>] [--all]` lists stored items. `orgtomo connectors context <KEY>` gives what outside sources hold about a ticket, marked as untrusted, with a count of what was held back and why. Of an item only some people may see, nothing but its existence is kept; it is counted and never shown.  
 `orgtomo connectors purge` removes text whose time has passed. `orgtomo connectors policy` prints the one-way rule (nothing is sent, no tracker is edited, no whole inbox is read).
 
 ### Decisions from notes (0.4)

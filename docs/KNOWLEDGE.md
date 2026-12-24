@@ -179,18 +179,22 @@ The engine reads the "before" from the ticket itself and gives one of three answ
 
 | Answer | When | What happens |
 |---|---|---|
-| `REVIEW` | The note is newer than the approval the current wording rests on, or the order is not known | It waits for you. A tentative note that goes against an approved criterion is one of these: nothing changes until you adopt it, and for a tentative note you have to say `final` |
-| `PRESERVE_NEW` | The note is older than the approval of the wording it would change | The newer approval stands. The note is kept for the record and cannot be adopted. If it should win after all, that is a new decision: propose it again with today's date |
+| `REVIEW` | The note is newer than the approval the current wording rests on, or the order is not known | It waits for you. A tentative note that goes against an approved criterion is one of these: nothing changes until you adopt it, and for a tentative note you have to add the word `final-decision` |
+| `PRESERVE_NEW` | The note is older than the approval of the wording it would change. A note that only adds a criterion is compared with the last approval of anything the ticket asks for | The newer approval stands. The note is kept for the record and cannot be adopted. If it should win after all, that is a new decision: propose it again with today's date |
 | `DATA_ONLY` | The note asks for an action (approve, skip, grant, run) and changes no wording | It is kept as information. Adopting it is refused: a note cannot do that, and neither can its adoption |
 
-"Approval" means the last time a person approved a stage of the ticket, or the decision behind an adopted change. A note that only has a day, the same day as the approval, has an unknown order: it goes to `REVIEW` with the mark `order-unknown`. Two open proposals that want different wording for one criterion name each other; adopting one closes the other.
+"Approval" means the last time a person approved a stage of the ticket, or the decision behind an adopted change. A note that only has a day, and no time, carries no time zone: within one day of the approval its order is unknown, and it goes to `REVIEW` with the mark `order-unknown`. So does a note dated in the future. Two open proposals that want different wording for one criterion name each other; adopting one closes the other.
 
-Only a person adopts: `/orgtomo:do intent-adopt <IP-id> [final] [note]`, or dismisses: `/orgtomo:do intent-dismiss <IP-id> <reason>`. A name written in a note ("said by the product owner") is not that person. On adoption the engine:
+The same note handed in again is the same proposal, and the answer says what state it is in now. A corrected note (another time, another status, other words) is a new proposal. One proposal changes a criterion once.
 
-1. writes the new wording into the acceptance criteria of `01-understanding.json`, where the plan and test gates read them. From then on the plan must cover a new criterion, and the test result needs a passing check for each one;
+Only a person adopts: `/orgtomo:do intent-adopt <IP-id> [final-decision] [note]`, or dismisses: `/orgtomo:do intent-dismiss <IP-id> <reason>`. A name written in a note ("said by the product owner") is not that person. On adoption the engine:
+
+1. writes the new wording into the acceptance criteria of `01-understanding.json`, where the plan and test gates read them. From then on the plan must cover a new criterion, and the test result needs a passing check for each one. Before the understanding exists, the wording goes into `00-ticket.json`, so that the Analyst starts from it; `00-ticket.md` keeps the tracker's own text and says what was changed;
 2. withdraws the engine's checks of the changed criteria. Checks of criteria that did not change stay;
 3. sends the ticket back to the plan when the plan had started (`effect: REPLAN`), and writes into `updates.md` which planned tests cover what changed and which are not affected;
 4. when the decision changes **who receives something**, always forces a new plan, and when it names no criterion withdraws every check of the ticket, because nobody knows the reach.
+
+An adoption that is cut off (the process stops in the middle) is finished or undone by the next try. A criterion id that was removed is never given to another criterion.
 
 `tickets/<KEY>/requirement.md` shows the criteria in force, every proposal and what was decided. `orgtomo intent list | show | criteria` gives the same as JSON.
 
@@ -261,8 +265,8 @@ Trackers, meeting notes, mail and chat hold what a ticket does not say. A source
 | Kind | A binding holds | A hand-over comes from |
 |---|---|---|
 | `jira` | the site (cloud id) and project keys | a read tool of the host |
-| `tracker` | another tracker: a short system name, the site id and project ids | a file that is signed, or that you bring in yourself |
-| `json-file` | a collection id you choose | a file that is signed, or that you bring in yourself |
+| `tracker` | another tracker: a short system name, the site id and project ids; if its files are signed, its public key | a file the exporting system signed, or a file you bring in yourself |
+| `json-file` | a collection id you choose; if its files are signed, the public key of the system that writes them | a file the exporting system signed, or a file you bring in yourself |
 | `notes` | Granola: the workspace id and, if you want, folder ids. Files: a folder in this workspace | a read tool of the host, or the files |
 | `gmail` | the mailbox address and label ids | a read tool of the host |
 | `slack` | the team id and channel ids | a read tool of the host |
@@ -292,13 +296,17 @@ orgtomo human source-revoke <source id> <reason>
 }
 ```
 
-**What is stored.** Per item: the revision, where it came from (the tool, who relayed it, the hand-over, the cursor, whether it was signed), who may see it, the times, and until when it may be kept. The same hand-over twice changes nothing. A newer revision replaces the older one; an older revision that arrives late does not. One revision that arrives with two different contents is held back until a newer one comes.
+**Signed files.** A signature is Ed25519, made by the exporting system with its private key over the hand-over with sorted keys. You give the binding the public key (`public_key=<base64 of its DER form>`). The engine checks with that key only, so an agent that relays a file cannot make a signature that passes. A source without a public key takes a file only from you (`import-file`).
+
+**What is stored.** Per item: the revision, where it came from (the tool, who relayed it, the hand-over, the cursor, whether it was signed), who may see it, the times, and until when it may be kept. Fields are short facts (a status, a label), at most 200 characters each; content belongs in the text. The same hand-over twice changes nothing. A newer revision replaces the older one; an older revision that arrives late does not. One revision that arrives with two different contents, and two revisions that say they changed at the same moment, are held back until a newer one comes.
+
+**Who may see an item.** Every item says so (`acl.visibility`): `bound` (everybody who can see the bound place), `restricted` (named people) or `private`. The engine does not know who is asking. So of a restricted or private item it keeps that it exists and for which ticket, and nothing of what it says: no title, no text, no fields. Read such an item at its source.
 
 **Text is short-lived.** The body of an item is never written into the store or the vault. It is kept in a file with an end date, 60 minutes by default (`connectors.ephemeral_minutes`). You can approve a period per source (`source-retention`, at most `connectors.max_retention_days`). When the time has passed, the text and the title are gone, and the item says "expired" instead of looking empty.
 
-**Removal.** An item deleted at its source, an item you remove (`source-remove-item`) and a revoked account lose their text, their title and what was made from them: a meeting note that names the item as its source, the updates that note gave to tickets, proposals that still wait, and files registered as made from it. A replay of an old hand-over does not bring a removed item back. A decision you already adopted stays; it is yours.
+**Removal.** An item deleted at its source, an item you remove (`source-remove-item`) and a revoked account lose their text, their title and what was made from them: a meeting note that names the item as its source, the updates that note gave to tickets, the text of every proposal that was not adopted, and files registered as made from it (only a plain file in a ticket folder or in `work/` can be registered). A removed revision never comes back. Another revision of that item comes back only when the source changed the item after the removal; a replay of an old read brings nothing back. A decision you already adopted stays; it is yours. A copied workspace shows nothing of the sources it brought along from the original, and can revoke them.
 
-**Context.** `orgtomo connectors context <KEY>` gives the items that name the ticket. Every item is marked `untrusted`, text that reads like an instruction is marked as such, and the answer counts what was held back and why (revoked, expired, restricted, private, deleted, held). An empty answer is never mistaken for "there is nothing". An item that only some people may see is never shown to an agent; a person at a terminal can ask for it with `--viewer <their id at the source>`. An item marked private is shown to nobody.
+**Context.** `orgtomo connectors context <KEY>` gives the items that name the ticket. Every item is marked `untrusted`, text that reads like an instruction is marked as such, and the answer counts what was held back and why (revoked, expired, restricted, private, deleted, held). An empty answer is never mistaken for "there is nothing". A restricted or private item is counted and never shown.
 
 **The one-way rule.** Nothing is sent. No tracker item is commented on, edited or moved. No whole inbox is read. What you want to send is written as a local draft file (`orgtomo views draft`), and you send it.
 
