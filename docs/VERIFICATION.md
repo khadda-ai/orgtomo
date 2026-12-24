@@ -179,6 +179,53 @@ Not verified, and treated conservatively:
 | Which hosts hold the session cookie of one sandbox (files, Visualforce, packages) | The check that a browser profile holds no login of another org | Taken from the documented host formats; not observed on an org. A wrong guess gives a hold, not a shared login |
 | Raw browser output switched on (`browser.artifacts`) with a real browser | Whether the files land only in `.orgtomo/browser-raw` | The options passed to Playwright are tested against the API stand-in only |
 
+## Org snapshots and semantic readers (0.4)
+
+### Verified by the automated tests (offline, against the stand-in CLI)
+
+`tests/v040-snapshot.test.mjs` and `tests/v040-readers.test.mjs`. The stand-in keeps an org as a folder of invented metadata. For 0.4 it also answers a metadata listing, a retrieve of every type into a snapshot mirror, flow version queries and a deployment job report.
+
+| Area | What the tests prove |
+|---|---|
+| Inventory | Per metadata type: planned, visible, retrieved, parsed, denied, failed, not supported, unknown, namespaces, API version, the reason of a gap and the number of calls. A report folder the org refuses leaves Apex usable and is named. A count that is not known is `null`, never zero. |
+| Lost access | A type the org no longer lists for the connected user: its components become "restricted", not deleted. Nothing is read from an older snapshot in their place. "Who uses this field" says that it could not look everywhere. |
+| Mirror | A refresh writes under `.orgtomo/snapshots/` only. Not one file under `source/` is touched, with a local edit in place. |
+| Publication | A stop just before publication keeps the earlier head; the next run leaves exactly one published head. A build that started earlier, a build published twice, a second writer and a writer whose lease ran out cannot move the head. An org that changes while it is read is read again at most three times, then the answer is UNSTABLE. |
+| Change inbox | An event marks what it touches as possibly out of date in the same commit, one step of dependents included. A failed look marks nothing. A look that fails, silence and a found difference never move the verified time. A local save marks the local track only. The same event id written twice is one event. |
+| Flow versions | Active and latest version with id, number, status, time and digest each. A draft is a component of its own and is never listed as something that runs. An active body the org does not hand out is unknown, and the retrieved draft is not used in its place. |
+| Dependency witness | A refresh, a look, `brain sync` and `brain witness` send no dependency query in the default configuration. `--dependencies` and `brain.dependency_witness: true` do. `brain.witness: true` from 0.3 does not. |
+| Org identity | An org name that answers as another org holds the refresh; a build that started before the change cannot be published after it. |
+| Deployment job | `Finalizing` is pending. An end state goes to the inbox once. `FinalizingFailed` is a hold. |
+| Differences | Rename by org id, a complete listing that no longer holds a component (tombstone), a reference that now resolves, a replaced namespace (everything is read again). |
+| Readers | Apex: block and method scope, conditions, saves, call candidates, child queries, switches, future methods; a name in a comment gives nothing, a name in a text in quotes is an unknown with its line. Flow: decisions, loops, fault paths, scheduled and asynchronous paths, an element no connector leads to. Reports, dashboards, e-mail templates, muting permission sets, profile denials. |
+| Exact answers | `explain`, `consumers`, `trace`, `access`, `behaviour`: the label of each answer for each of the situations in the two test files, including the reason when there is no link. |
+| Scope | A folder named under `brain.exclude_folders`: not in the map, not in any answer, not found by a search; asking for it by name gives the same answer as a name that does not exist. |
+
+### Checked in the files of the installed Salesforce CLI (2.159.7), not against an org
+
+| Fact the engine builds on | Where it was read |
+|---|---|
+| `sf org list metadata` returns a list of file properties (`fullName`, `id`, `lastModifiedDate`, `namespacePrefix`, `manageableState`, `type`) and takes `--folder` | `@salesforce/plugin-org` 7.0.15, `lib/commands/org/list/metadata.d.ts`; `@jsforce/jsforce-node` 3.13.1, `lib/api/metadata/schema.d.ts` |
+| `sf org list metadata-types` returns `metadataObjects` (`xmlName`, `inFolder`, `childXmlNames`) and `organizationNamespace` | the same two packages |
+| A deployment job status is one of Pending, InProgress, Succeeded, SucceededPartial, Failed, Canceling, Canceled, Finalizing, FinalizingFailed | `@salesforce/source-deploy-retrieve` 13.11.0, `lib/src/client/types.d.ts` |
+| Reports, dashboards and e-mail templates live in folders (`reports`, `dashboards`, `email`); folder types are ReportFolder, DashboardFolder, EmailFolder; a muting permission set has the suffix `mutingpermissionset` | `@salesforce/source-deploy-retrieve` 13.11.0, `lib/src/registry/metadataRegistry.json` |
+| Fields of Report (`columns`, `filter.criteriaItems.column`, `groupingsDown`, `reportType`), Dashboard component (`report`), PermissionSetGroup (`permissionSets`, `mutingPermissionSets`), flow elements and connectors | `@jsforce/jsforce-node` 3.13.1, `lib/api/metadata/schema.d.ts` (an older API version; the newer flow elements `scheduledPaths` and `triggerOrder` are not in it) |
+
+### Not run against a real org
+
+Everything in this section ran against the stand-in only. The Salesforce documentation site refused automated reading on 2026-12-24, so the items below rest on what the engineers know of the platform and on the CLI files above. Each one needs one confirming run on a sandbox.
+
+| Item | What could differ on a real org | What the engine does if it differs |
+|---|---|---|
+| `FlowDefinitionView` fields `ApiName`, `ActiveVersionId`, `LatestVersionId`, `NamespacePrefix` | A field name | The query fails: flow versions are "not known", the Flow row of the inventory gets a gap, and no body is attributed to a version |
+| Tooling API `Flow`: `VersionNumber`, `Status`, `LastModifiedDate` by Id; `Metadata` of one version by Id | Field names; whether `Metadata` is handed out for a version that is not the latest | No row or no `Metadata`: the body is "unknown". It is never replaced by another version |
+| Which version a plain retrieve of a flow hands out | Measured for 0.3 on one sandbox: the latest. Not measured again | The engine does not rely on it: a file whose status is Active is the active version; otherwise it must agree with the status of the latest version; otherwise it is used for neither |
+| `sf org list metadata` for a real org: the folder `unfiled$public`, standard objects in the CustomObject listing, `lastModifiedDate` of types that report 1970 | What is listed | A component that is listed and not handed out is "unknown", not deleted; a date of 1970 or none makes the component count as changed |
+| A full refresh on a large org (thousands of components, the 10,000 file limit of one retrieve) | Time, and a type that exceeds the limit | A retrieve that fails makes its type "failed"; the other types are published. Splitting one type over several calls is done for named members (60 per call), not for a whole type |
+| Column names inside a real report file | Only `Object.Field` and `Object$Field` are read as fields | Other names are counted as "column tokens" and listed as an unknown of that report |
+| Error names the org uses for refused access and for a used-up request limit | `INSUFFICIENT_ACCESS`, `REQUEST_LIMIT_EXCEEDED` are matched in the message | Another message counts as "failed" instead of "denied" or "quota": still a gap, still not a deletion, with no waiting time for quota |
+| `sf project deploy report --job-id` outside a ticket | Whether the CLI needs the project folder | It is run in the project folder of the build org |
+
 ## Known limits by design
 
 See [SAFETY.md](SAFETY.md#limits). In short: guards inspect what an agent asks to run; they are not an operating-system sandbox. The strongest protections are the ones that do not depend on inspection: a production login that is itself read-only (recommended in setup), the engine asking the org whether it is a sandbox before any write, and target orgs being deployed by you.

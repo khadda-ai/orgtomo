@@ -2,6 +2,7 @@
 // name means, whether a field exists in the retrieved source, where a lookup
 // points, and how a dotted path (Account.Owner.Name) walks from record to record.
 import { parseRef } from '../metadata.js';
+import { S } from './semantics.js';
 
 const STANDARD_PARENTS = { owner: 'User', createdby: 'User', lastmodifiedby: 'User' };
 /**
@@ -32,10 +33,17 @@ export function makeContext(comps, { standardObjects = [] } = {}) {
   const flows = new Map();
   const bundles = new Map();
   const owners = new Map(); // lower field -> Set(object)
+  const children = new Map(); // "parent.relationship" (lower) -> { object, field }
+  const switches = new Set(); // custom settings (custom metadata types are known by their ending)
+  const namespaces = new Set(); // prefixes of packages seen in the source
+  const noteNamespace = (leaf) => { const m = /^([A-Za-z][A-Za-z0-9]{0,14})__[A-Za-z]/.exec(String(leaf).replace(/__(c|mdt|e|b|x|r|pc|pr|share|history|feed)$/i, '')); if (m) namespaces.add(m[1].toLowerCase()); };
   const addObject = (o) => { if (o && !objects.has(o.toLowerCase())) objects.set(o.toLowerCase(), o); };
   for (const o of standardObjects) addObject(o);
   for (const o of WELL_KNOWN_OBJECTS) addObject(o);
   for (const c of comps.values()) {
+    if (c.type === 'InstalledPackage') namespaces.add(c.name.toLowerCase());
+    if (['ApexClass', 'CustomObject', 'Flow'].includes(c.type)) noteNamespace(c.name);
+    if (c.type === 'CustomObject' && c.facts?.custom_settings_type) switches.add(c.name.toLowerCase());
     if (c.type === 'CustomObject') addObject(c.name);
     else if (c.type === 'ApexClass') classes.set(c.name.toLowerCase(), c.name);
     else if (c.type === 'Flow') flows.set(c.name.toLowerCase(), c.name);
@@ -48,6 +56,8 @@ export function makeContext(comps, { standardObjects = [] } = {}) {
       if (!owners.has(f.toLowerCase())) owners.set(f.toLowerCase(), new Set());
       owners.get(f.toLowerCase()).add(o);
       if (c.facts?.reference_to) targets.set(`${o}.${f}`, c.facts.reference_to);
+      // the child relationship a lookup gives its parent: Account.Invoices__r for Invoice__c.Account__c
+      if (c.facts?.reference_to && c.facts.relationship_name) children.set(`${String(c.facts.reference_to).toLowerCase()}.${String(c.facts.relationship_name).toLowerCase()}`, { object: o, field: f });
     }
   }
   const ctx = {
@@ -71,6 +81,11 @@ export function makeContext(comps, { standardObjects = [] } = {}) {
     flow: (name) => flows.get(String(name || '').toLowerCase()) || null,
     bundle: (name) => bundles.get(String(name || '').toLowerCase()) || null,
     fieldOwners: (name) => [...(owners.get(String(name || '').toLowerCase()) || [])],
+    /** The child object and lookup field behind a child relationship name, when the lookup field is in the source. */
+    child: (object, rel) => children.get(`${String(object || '').toLowerCase()}.${String(rel || '').replace(/__r$/i, '').toLowerCase()}`) || null,
+    /** A custom metadata type or a custom setting: a record of it is a switch, not business data. */
+    isSwitch: (object) => /__mdt$/i.test(String(object || '')) || switches.has(String(object || '').toLowerCase()),
+    isNamespace: (name) => namespaces.has(String(name || '').toLowerCase()),
     has: (ref) => comps.has(ref),
     objects: () => [...objects.values()],
   };
@@ -91,6 +106,9 @@ export const forComponent = (ctx, c) => ({ ...ctx, self: parseRef(c.ref).name.sp
 export function walkPath(ctx, emit, startObject, parts, line, kind, { onName, onObject } = {}) {
   let cur = startObject;
   let guessed = false;
+  const via = [];
+  // a field reached through a relationship belongs to another record: say so, and say through what
+  const far = (k) => (via.length ? { semantic: k === 'reads' ? S.READS_PARENT : undefined, via: via.join('.') } : undefined);
   for (let k = 0; k < parts.length; k++) {
     const m = parts[k];
     const last = k === parts.length - 1;
@@ -98,15 +116,17 @@ export function walkPath(ctx, emit, startObject, parts, line, kind, { onName, on
       if (/__r$/i.test(m)) {
         const f = ctx.field(cur, m.replace(/__r$/i, '__c'));
         if (!f) return;
-        emit('reads', fieldRef(cur, f.name), line, `through ${m}`, f.known);
+        emit('reads', fieldRef(cur, f.name), line, `through ${m}`, f.known, far('reads'));
         onName?.(m);
+        via.push(m);
         const next = ctx.target(cur, f.name);
         if (!next) return;
         cur = next;
       } else {
         const low = m.toLowerCase();
         const next = low === 'parent' ? cur : STANDARD_PARENTS[low] || ctx.object(m);
-        emit('reads', fieldRef(cur, `${m}Id`), line, `through ${m}`, false);
+        emit('reads', fieldRef(cur, `${m}Id`), line, `through ${m}`, false, far('reads'));
+        via.push(m);
         if (!next) return;
         cur = next;
         guessed = true;
@@ -117,7 +137,7 @@ export function walkPath(ctx, emit, startObject, parts, line, kind, { onName, on
     const f = ctx.field(cur, m);
     if (!f) return;
     const note = f.missing ? 'this custom field is not in the retrieved source' : guessed && !f.known ? 'on the record a standard relationship points at' : undefined;
-    emit(kind, fieldRef(cur, f.name), line, note, f.known || (!guessed && !f.missing));
+    emit(kind, fieldRef(cur, f.name), line, note, f.known || (!guessed && !f.missing), far(kind));
     onName?.(m);
   }
 }
@@ -147,15 +167,19 @@ export function formulaPaths(text) {
  * Emit the links of a formula written on `object` (a formula field, a
  * validation rule, an entry condition).
  */
-export function formulaLinks(ctx, emit, object, text, line, { recordGlobal = null } = {}) {
+export function formulaLinks(ctx, emit, object, text, line, { recordGlobal = null, guard = false } = {}) {
+  // guard: the formula is a condition (a validation rule, an entry condition). A switch it reads decides whether the thing runs.
+  const guarded = (dst, sure) => { if (guard) emit('guarded_by', dst, line, 'read in the condition', sure, { semantic: S.GUARDED_BY }); };
   for (const p of formulaPaths(text)) {
     if (p.global) {
       const g = p.global.toLowerCase();
-      if (g === '$setup' && p.parts.length >= 2) { const o = ctx.object(p.parts[0]) || p.parts[0]; const f = ctx.field(o, p.parts[1]); if (f) emit('reads', fieldRef(o, f.name), line, 'custom setting', f.known); }
+      if (g === '$setup' && p.parts.length >= 2) { const o = ctx.object(p.parts[0]) || p.parts[0]; const f = ctx.field(o, p.parts[1]); if (f) { emit('reads', fieldRef(o, f.name), line, 'custom setting', f.known); guarded(fieldRef(o, f.name), f.known); } }
       else if (g === '$label' && p.parts[0]) emit('refers', `CustomLabel:${p.parts[0]}`, line);
-      else if (g === '$permission' && p.parts[0]) emit('refers', `CustomPermission:${p.parts[0]}`, line);
-      else if (g === '$custommetadata' && p.parts.length >= 3) { const o = ctx.object(p.parts[0]) || p.parts[0]; emit('refers', `CustomMetadata:${p.parts[0].replace(/__mdt$/i, '')}.${p.parts[1]}`, line); const f = ctx.field(o, p.parts[2]); if (f) emit('reads', fieldRef(o, f.name), line, 'custom metadata', f.known); }
-      else if (recordGlobal && (g === '$record' || g === '$record__prior') && p.parts.length) walkPath(ctx, emit, recordGlobal, p.parts, line, 'reads');
+      else if (g === '$permission' && p.parts[0]) { emit('refers', `CustomPermission:${p.parts[0]}`, line); guarded(`CustomPermission:${p.parts[0]}`, ctx.has(`CustomPermission:${p.parts[0]}`)); }
+      else if (g === '$custommetadata' && p.parts.length >= 3) { const o = ctx.object(p.parts[0]) || p.parts[0]; emit('refers', `CustomMetadata:${p.parts[0].replace(/__mdt$/i, '')}.${p.parts[1]}`, line); const f = ctx.field(o, p.parts[2]); if (f) { emit('reads', fieldRef(o, f.name), line, 'custom metadata', f.known); guarded(fieldRef(o, f.name), f.known); } }
+      else if (recordGlobal && g === '$record' && p.parts.length) walkPath(ctx, emit, recordGlobal, p.parts, line, 'reads');
+      // $Record__Prior is the record as it was before this save
+      else if (recordGlobal && g === '$record__prior' && p.parts.length) walkPath(ctx, (k, dst, ln, d, sure, x) => emit(k, dst, ln, [d, 'the value before this save'].filter(Boolean).join('; '), sure, x), recordGlobal, p.parts, line, 'reads');
       continue;
     }
     if (!object) continue;

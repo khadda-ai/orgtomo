@@ -80,6 +80,7 @@ Actions that only a person may take and that have no slash command of their own.
 | `orgtomo human policy-export <RL-id>` | Write an approved policy to a file with nothing identifying in it. A person carries the file; nothing is sent |
 | `orgtomo human policy-adopt <file> owner=<name>` | Take a policy file into this project as a proposal |
 | `orgtomo human preference <agent> owner=<name> <sentence>` | State a private preference for how an agent works for you. Advice only: never a policy, never about safety |
+| `orgtomo human changed <org> [<Type:Name> ...] [what was done]` | Say that something was changed in an org by hand (a deploy, an activated flow version). The named components are marked as possibly out of date at once; with no component named, the whole org is. The next `snapshot refresh` reads them again |
 
 ## Engine commands (agents)
 
@@ -176,7 +177,7 @@ A journey is a pinned list of steps that the engine replays in its own checked b
 
 ### Org Brain
 
-`orgtomo brain sync <org>` (retrieve type by type, ask the org for the second witness, then build; `--all` does every org except production), `retrieve <org>`, `build <org>`, `status [org]`, `search <org> <words>`, `fact <org> <Type:Name>`, `object <org> <Object>`, `tests <org> <Type:Name> ...`, `drift <base> <other>`, `pack <KEY> [words]`.
+`orgtomo brain sync <org>` (retrieve type by type into `source/<org>`, ask the org which flow versions are active, then build; `--all` does every org except production; the experimental dependency witness runs only with `--dependencies` or `brain.dependency_witness: true`), `retrieve <org>`, `build <org>`, `status [org]`, `search <org> <words>`, `fact <org> <Type:Name>`, `object <org> <Object>`, `tests <org> <Type:Name> ...`, `drift <base> <other>`, `pack <KEY> [words]`.
 
 ### Org map (the typed graph)
 
@@ -193,10 +194,39 @@ Built by `brain build` and `brain sync`. The org can be left out (the build org'
 | `orgtomo brain unknowns [org] [Type:Name]` | Where the map is blind |
 | `orgtomo brain map [org]` | Size, confidence, coverage and health of the map |
 | `orgtomo brain health [org]` | Run the map's self-checks again |
-| `orgtomo brain witness [org]` | Ask the org (read-only) for active flow versions and its own dependency data |
+| `orgtomo brain witness [org] [--dependencies]` | Ask the org (read-only) which flow versions are active. With `--dependencies` (or `brain.dependency_witness: true`) also for its own dependency data, which is experimental |
 | `orgtomo brain xray [org]` | Write the Org X-ray page again |
 
 Add `--ticket <KEY>` to `card`, `links`, `impact` or `runs-on` to store the answer as evidence.
+
+Exact answers (0.4). Every link has a label from one vocabulary; where there is no link the answer says why. Add `--snapshot head` (or `previous`, or a snapshot id) to ask a snapshot of the org instead of the local source tree.
+
+| Command | Purpose |
+|---|---|
+| `orgtomo brain explain [org] <Type:Name> <Type:Name> [--ticket <KEY>]` | What the first component does with the second, by label (`READS`, `MAY_WRITE`, `ASSIGNS`, ...), with file, line, method and condition. With no link: `NO_STATIC_EDGE`, `UNKNOWN`, `RESTRICTED`, `INDIRECT` or `DRAFT_ONLY`, and the reason |
+| `orgtomo brain consumers [org] <Type:Name>` | Who uses a component, grouped by label. Versions that do not run are listed apart. The answer always says where the map could not look |
+| `orgtomo brain trace [org] <Type:Name> [--kind calls,enqueues] [--depth n]` | Follow calls from a component. A walk that comes back to where it was stops with `CYCLE_TRUNCATED` |
+| `orgtomo brain access [org] <Object.Field> [--action read\|edit] --persona <name>` | May a persona of `orgs.yaml` read or edit a field: `ALLOW`, `DENY`, `CHECK_OTHER_GRANTS`, `UNKNOWN` or `HOLD`. Or describe the persona: `--profile <name> --permission-set <name> --group <name> [--complete]` |
+| `orgtomo brain behaviour [org] <Object> [insert\|update\|delete] [--run <id>] [--steps <KEY>]` | A save in three separate answers: what may run, what was observed running in the run, which assertion failed. `--steps` joins the acceptance criteria of a ticket |
+| `orgtomo brain versions [org] [Flow]` | The active and the latest version of each flow as the current snapshot saw them |
+| `orgtomo brain freshness [org] <Type:Name> ... [--ticket <KEY>]` | Local match, parity with the org, when the org was last checked, the active flow version, and why a component may be out of date |
+| `orgtomo brain timeline [org] <Type:Name \| run id>` | What happened to a component or in a run: structural events and observed events on two separate tracks |
+| `orgtomo brain semantics` | The vocabulary of labels, each with its meaning |
+
+### Snapshots of the org (0.4)
+
+A snapshot is what the org itself said, read into a mirror folder under `.orgtomo/` (never into `source/<org>`), and kept as a generation. See [ORG-MAP.md](ORG-MAP.md).
+
+| Command | Purpose |
+|---|---|
+| `orgtomo snapshot status [org]` | The current snapshot: when it was read, what it covers, the gaps, and how many components are marked as possibly out of date |
+| `orgtomo snapshot refresh <org> [--full]` | Read the org again and publish a new generation. The answer is `published`, `hold`, `busy`, `unstable` or `discarded`, with the reason |
+| `orgtomo snapshot list [org]` | Every generation, newest first |
+| `orgtomo snapshot inventory [org] [--snapshot <id>]` | Per metadata type: planned, visible, retrieved, parsed, denied, failed, not supported, unknown, namespaces, API version, gaps |
+| `orgtomo snapshot inbox [org]` | The change events that were recorded, and what is marked dirty now |
+| `orgtomo snapshot poll <org>` | A cheap look at the org: did a flow version or a listing change? A look that fails moves no "checked" time |
+| `orgtomo snapshot change <org> --kind <kind> [--ref <Type:Name>] [--note <text>] [--job <id>]` | Write a change event into the inbox (a local save, an admin hint, a deployment). `--kind human_confirmed` is a human action |
+| `orgtomo snapshot deploy-job <org> <0Af...> [--ref <Type:Name>]` | Ask the org where a deployment job stands. Not ended (also `Finalizing`): `PENDING` |
 
 ### Business discovery
 

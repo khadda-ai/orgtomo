@@ -1,0 +1,167 @@
+// Exact answers about two components, and honest answers when there is no
+// link. "No link" is never one thing: the file may have been read completely
+// and hold none (NO_STATIC_EDGE), the reader may have met a place it could not
+// follow (UNKNOWN), the org may not have handed the body out (RESTRICTED), or
+// only a version that does not run may hold the link (DRAFT_ONLY).
+//
+//   explain    what does A do with B, by label, with every place it was seen
+//   consumers  who uses B, grouped by label, and where the map could not look
+//   trace      follow calls from A; a walk that comes back to a visited component stops and says so
+import { parseRef } from '../metadata.js';
+import { withGraph } from './store.js';
+import { resolve, parseEdge, proofsOf, scopeOf, limitsOf } from './query.js';
+import { S, strongest, defaultSemantic } from './semantics.js';
+
+/** Links that hand a question on: what A reaches through B. */
+const THROUGH = ['uses', 'includes', 'calls', 'enqueues'];
+/** Places a reader could not follow, by what they can hide. */
+const HIDES = {
+  field: ['dynamic_soql', 'dynamic_field', 'dynamic_describe', 'dml_target', 'record_variable', 'child_query', 'column_tokens', 'report_formula', 'ambiguous_field', 'not_read', 'sosl', 'outside_scope', 'flow_version', 'string_mention'],
+  object: ['dynamic_soql', 'dynamic_describe', 'dml_target', 'child_query', 'not_read', 'sosl', 'outside_scope', 'flow_version', 'string_mention'],
+  code: ['dynamic_type', 'unresolved_receiver', 'async_target', 'not_read', 'outside_scope', 'flow_version'],
+  component: ['dynamic_component', 'not_read', 'outside_scope'],
+};
+const areaOf = (type) => (type === 'CustomField' ? 'field' : type === 'CustomObject' ? 'object' : ['ApexClass', 'ApexTrigger', 'Flow'].includes(type) ? 'code' : ['LightningComponentBundle', 'AuraDefinitionBundle', 'ApexPage', 'ApexComponent'].includes(type) ? 'component' : 'field');
+
+const edgesBetween = (g, src, dst) => g.all('SELECT * FROM edges WHERE src = ? AND dst = ? ORDER BY kind', src, dst).map((r) => ({ ...parseEdge(r), proofs: proofsOf(g, r.id) }));
+/** A link that was only seen in a version that does not run: a draft, an obsolete version, the file of a flow that is not active. */
+/** A link that rests on a name only: the name stands in a text in quotes, or was matched as plain text. It says "look here", not "this uses it". */
+export const onlyAMention = (link) => link.confidence === 'inferred' && link.proofs.length > 0 && link.proofs.every((p) => p.witness === 'name-match' || /^named inside a text in quotes/.test(p.detail || ''));
+export const onlyNotActive = (link) => link.src.startsWith('FlowVersion:') || (link.proofs.length > 0 && link.proofs.every((p) => p.scope === 'not_active'));
+const labelsOf = (links) => [...new Set(links.flatMap((l) => [l.semantic, ...l.proofs.map((p) => p.semantic)]).filter(Boolean))];
+
+/**
+ * What does `src` do with `dst`?
+ * @param {string} root
+ * @param {string} orgName
+ * @param {string} src  Type:Name of the component that acts
+ * @param {string} dst  Type:Name of the component it acts on. It does not have to be in the map.
+ * @param {{snapshot?: string}} opts
+ * @returns {{src: string, dst: string, semantic: string, semantics: string[], links: object[], indirect: object[], not_active: object[], limits: object[]}}
+ *   semantic: the strongest label of the links found, or the label that says why there is none
+ */
+export function explain(root, orgName, src, dst, { snapshot } = {}) {
+  return withGraph(root, orgName, (g) => {
+    const a = resolve(g, src);
+    const wanted = String(dst || '').trim();
+    const bRow = g.get('SELECT ref, type FROM nodes WHERE ref = ?', wanted) || g.get('SELECT ref, type FROM nodes WHERE lower(ref) = lower(?)', wanted);
+    const b = bRow?.ref || wanted;
+    const bType = bRow?.type || parseRef(wanted).type;
+    const found = edgesBetween(g, a.ref, b);
+    const mentions = found.filter(onlyAMention);
+    const links = found.filter((l) => !onlyNotActive(l) && !onlyAMention(l));
+    // versions of a flow that are not active are separate components: what only they do is never said of the flow
+    const otherVersions = a.type === 'Flow' ? g.all("SELECT src FROM edges WHERE dst = ? AND kind = 'version_of'", a.ref).map((r) => r.src) : [];
+    const notActive = [...found.filter((l) => onlyNotActive(l) && !onlyAMention(l)).map((l) => ({ version: a.ref, ...l })), ...otherVersions.flatMap((v) => edgesBetween(g, v, b).map((l) => ({ version: v, ...l })))];
+    // one step further: what src reaches through something it uses or calls
+    const indirect = [];
+    if (!links.length) {
+      for (const hop of g.all(`SELECT * FROM edges WHERE src = ? AND kind IN (${THROUGH.map(() => '?').join(',')})${scopeOf(g).not('dst')} LIMIT 200`, a.ref, ...THROUGH)) {
+        const second = edgesBetween(g, hop.dst, b);
+        if (second.length) indirect.push({ via: hop.dst, first: parseEdge(hop), then: second.map(({ kind, semantic, confidence, proofs }) => ({ kind, semantic, confidence, proofs: proofs.slice(0, 2) })) });
+        if (indirect.length >= 10) break;
+      }
+    }
+    const limits = [];
+    const places = g.all('SELECT kind, detail, file, line FROM unknowns WHERE ref = ? LIMIT 200', a.ref);
+    // a text in quotes can only hide the names it holds; the other kinds can hide any name
+    const leaf = parseRef(b).name.split('.').pop().toLowerCase();
+    const blind = places.filter((u) => HIDES[areaOf(bType)].includes(u.kind) && (u.kind !== 'string_mention' || String(u.detail || '').toLowerCase().includes(leaf)));
+    let semantic;
+    if (links.length) semantic = strongest(labelsOf(links)) || defaultSemantic(links[0].kind);
+    // the body of the version that runs is not known: what another version does says nothing about it, either way
+    else if (a.flags.includes('active_body_unknown')) { semantic = S.UNKNOWN; limits.push({ semantic: S.UNKNOWN, reason: places.find((u) => u.kind === 'active_version_body')?.detail || 'The body of the active version is not known.' }); if (notActive.length) limits.push({ semantic: S.DRAFT_ONLY, reason: `A version that is not active does this (${[...new Set(notActive.map((n) => parseRef(n.version).name))].join(', ')}). Whether the version that runs does it too is not known.` }); }
+    else if (notActive.length) { semantic = S.DRAFT_ONLY; limits.push({ semantic: S.DRAFT_ONLY, reason: `Only a version of ${a.name} that is not active does this (${notActive.map((n) => parseRef(n.version).name).join(', ')}). The version that runs does not.` }); }
+    else if (indirect.length) semantic = S.INDIRECT;
+    else if (a.flags.includes('restricted') || places.some((u) => u.kind === 'restricted_body' || u.kind === 'restricted')) { semantic = S.RESTRICTED; limits.push({ semantic: S.RESTRICTED, reason: places.find((u) => /^restricted/.test(u.kind))?.detail || 'The org does not show the body of this component.' }); }
+    else if (!a.in_source) { semantic = a.flags.includes('managed') ? S.RESTRICTED : S.UNKNOWN; limits.push({ semantic, reason: 'The file of this component was not retrieved, so what it does is not known.' }); }
+    else if (mentions.length) { semantic = S.UNKNOWN; limits.push({ semantic: S.UNKNOWN, reason: 'Only the name was found: in a text in quotes, or as plain text. Whether this file uses it is not known.', places: mentions.flatMap((l) => l.proofs).slice(0, 8).map((p) => ({ kind: 'name only', file: p.file, line: p.line, detail: p.detail })) }); }
+    else if (blind.length) { semantic = S.UNKNOWN; limits.push({ semantic: S.UNKNOWN, reason: `${blind.length} place(s) in this file use a name that is only known when the code runs, or could not be read. A link can hide there.`, places: blind.slice(0, 8).map((u) => ({ kind: u.kind, file: u.file || undefined, line: u.line || undefined, detail: u.detail })) }); }
+    else { semantic = S.NO_STATIC_EDGE; limits.push({ semantic: S.NO_STATIC_EDGE, reason: 'This file was read completely and holds no link to it. That is not proof that nothing uses it: other components and callers outside the org are separate questions.' }); }
+    // a link that exists can still sit next to places the reader could not follow
+    if (links.length && blind.length) limits.push({ semantic: S.UNKNOWN, reason: `${blind.length} more place(s) in this file could not be followed.`, places: blind.slice(0, 4).map((u) => ({ kind: u.kind, file: u.file || undefined, line: u.line || undefined })) });
+    return {
+      src: a.ref, dst: b, in_map: Boolean(bRow), semantic, semantics: labelsOf(links),
+      links, mentions: mentions.map(({ kind, semantic: sem, confidence, proofs }) => ({ kind, semantic: sem, confidence, proofs })), indirect, not_active: notActive.map(({ version, kind, semantic: sem, confidence, proofs }) => ({ version, kind, semantic: sem, confidence, proofs })),
+      limits, built_at: g.meta('built_at'), from: g.snapshot ? 'snapshot' : 'local source tree',
+    };
+  }, { snapshot });
+}
+
+/**
+ * Who uses a component, grouped by label. Versions of a flow that do not run are listed apart, and the answer
+ * always says where the map could not look: it never ends in "nothing else uses this".
+ * @returns {{ref: string, total: number, by_semantic: object, items: object[], not_running: object[], limits: object[]}}
+ */
+export function consumers(root, orgName, ref, { snapshot, limit = 200 } = {}) {
+  return withGraph(root, orgName, (g) => {
+    const n = resolve(g, ref);
+    const sc = scopeOf(g);
+    const rows = g.all(`SELECT * FROM edges WHERE dst = ? AND kind NOT IN ('part_of', 'version_of')${sc.not('src')} ORDER BY kind, src LIMIT ?`, n.ref, Math.min(Number(limit) || 200, 1000)).map((r) => { const e = { ...parseEdge(r), proofs: proofsOf(g, r.id) }; return { ...e, idle: onlyNotActive(e), proofs: e.proofs.slice(0, 3) }; });
+    const running = rows.filter((r) => !r.idle);
+    const notRunning = rows.filter((r) => r.idle);
+    const bySemantic = {};
+    for (const r of running) bySemantic[r.semantic] = (bySemantic[r.semantic] || 0) + 1;
+    const mine = g.all('SELECT kind, detail, file, line FROM unknowns WHERE ref = ? LIMIT 20', n.ref);
+    return {
+      ref: n.ref, total: running.length, by_semantic: bySemantic,
+      items: running.map(({ src, kind, semantic, confidence, detail, proofs }) => ({ ref: src, kind, semantic, confidence, detail, proofs })),
+      not_running: notRunning.map(({ src, kind, semantic, proofs }) => ({ ref: src, kind, semantic: S.DRAFT_ONLY, would_be: semantic, proofs })),
+      limits: [...limitsOf(g, n), ...(mine.length ? [{ area: 'this component', semantic: S.UNKNOWN, reason: `${mine.length} place(s) of its own file could not be followed.` }] : [])],
+      scope: sc.note, built_at: g.meta('built_at'),
+    };
+  }, { snapshot });
+}
+
+/**
+ * Follow the links that run something (calls, enqueues, uses, includes) from a component, level by level.
+ * A component that is already on the way is not walked again: the walk stops there with CYCLE_TRUNCATED.
+ * @param {{kinds?: string[], depth?: number, max?: number, snapshot?: string}} opts
+ * @returns {{ref: string, visited: number, cycles: {at: string, path: string[], semantic: string}[], steps: object[], truncated: boolean}}
+ */
+export function trace(root, orgName, ref, { kinds = ['calls', 'enqueues'], depth = 12, max = 400, snapshot } = {}) {
+  return withGraph(root, orgName, (g) => {
+    const n = resolve(g, ref);
+    const sc = scopeOf(g);
+    const want = kinds.filter((k) => /^[a-z_]+$/.test(k));
+    const steps = [];
+    const cycles = [];
+    const done = new Set();
+    let truncated = false;
+    const walk = (at, path) => {
+      if (steps.length >= max) { truncated = true; return; }
+      if (path.length > depth) { truncated = true; return; }
+      for (const e of g.all(`SELECT * FROM edges WHERE src = ? AND kind IN (${want.map(() => '?').join(',')})${sc.not('dst')} ORDER BY kind, dst`, at, ...want)) {
+        const edge = parseEdge(e);
+        if (path.includes(e.dst)) {
+          // the walk came back to a component it is already inside: say so and stop on this branch
+          cycles.push({ at: e.dst, path: [...path.slice(path.indexOf(e.dst)), e.dst], semantic: S.CYCLE_TRUNCATED });
+          steps.push({ from: at, to: e.dst, kind: e.kind, semantic: S.CYCLE_TRUNCATED, depth: path.length });
+          continue;
+        }
+        steps.push({ from: at, to: e.dst, kind: e.kind, semantic: edge.semantic, depth: path.length });
+        if (done.has(e.dst)) continue; // reached before on another branch: its own steps are already listed
+        done.add(e.dst);
+        walk(e.dst, [...path, e.dst]);
+      }
+    };
+    done.add(n.ref);
+    walk(n.ref, [n.ref]);
+    return { ref: n.ref, kinds: want, visited: done.size, cycles, steps, truncated, semantic: cycles.length ? S.CYCLE_TRUNCATED : undefined };
+  }, { snapshot });
+}
+
+/**
+ * Two components with the same short name: are they the same thing? Returns every component whose name ends in
+ * `leaf`, so a caller sees that a field of another object or a class of another namespace is a different node.
+ */
+export function sameName(root, orgName, leaf, { type, snapshot } = {}) {
+  return withGraph(root, orgName, (g) => {
+    // the local name: without the object in front, without a namespace prefix
+    const local = (name) => { const m = /^(.*?)(__(?:c|mdt|e|b|x|r))?$/.exec(name.split('.').pop().toLowerCase()); return m[1].replace(/^[a-z][a-z0-9]{0,14}__(?=[a-z])/, '') + (m[2] || ''); };
+    const want = local(String(leaf || ''));
+    const rows = g.all(`SELECT ref, type, name, object, in_source FROM nodes WHERE ${type ? 'type = ? AND ' : ''}flags NOT LIKE '%"hidden"%' LIMIT 100000`, ...(type ? [type] : [])).filter((r) => local(r.name) === want);
+    const nodes = rows.map((r) => ({ ref: r.ref, type: r.type, object: r.object || undefined, namespace: /^([A-Za-z][A-Za-z0-9]{0,14})__[A-Za-z]/.exec(r.name.split('.').pop().replace(/__(c|mdt|e|b|x)$/i, ''))?.[1] || null, in_source: Boolean(r.in_source) })).sort((a, b) => a.ref.localeCompare(b.ref));
+    return { name: leaf, nodes, semantic: nodes.length > 1 ? S.SEPARATE_NODES : undefined };
+  }, { snapshot });
+}

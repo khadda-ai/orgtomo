@@ -103,6 +103,24 @@ confirmDelivery.usage = '<KEY> <org> <what you looked at>';
 
 import { KNOWLEDGE_ACTIONS } from './commands/knowledge-actions.js';
 
+import { org as getOrg } from './config.js';
+import { recordChange } from './snapshot-inbox.js';
+
+/**
+ * A person says: this was changed in the org (a deploy by hand, a flow version that was activated).
+ * The engine does not take the person's word for what the org holds now. It marks the named components as possibly
+ * out of date at once; the next snapshot refresh reads them again.
+ */
+function changed(root, cfg, words, { source }) {
+  const orgName = words.find((w) => cfg.orgs.orgs?.[w]) || fail('Name the org: changed <org> <Type:Name> ... [what was done]', 'BAD_EVENT');
+  const refs = words.filter((w) => /^[A-Za-z]+:.+/.test(w));
+  const note = words.filter((w) => w !== orgName && !refs.includes(w)).join(' ');
+  const r = recordChange(root, cfg, getOrg(cfg, orgName).name, { kind: 'human_confirmed', refs, source, payload: note ? { note } : {} });
+  return { ...r, next: `orgtomo snapshot refresh ${orgName}` };
+}
+changed.summary = 'Say that something was changed in an org by hand. The named components are marked as possibly out of date until the org is read again.';
+changed.usage = '<org> [<Type:Name> ...] [what was done]';
+
 export const HUMAN_ACTIONS = {
   'confirm-delivery': confirmDelivery,
   'accept-change': acceptChange,
@@ -114,4 +132,5 @@ export const HUMAN_ACTIONS = {
   'host-verified': hostVerified,
   // sources, decisions from meeting notes, reader preferences, rules (commands/knowledge-actions.js)
   ...KNOWLEDGE_ACTIONS,
+  changed,
 };

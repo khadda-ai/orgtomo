@@ -40,7 +40,20 @@ export const FOLDERS = [
   ['duplicateRules', 'DuplicateRule', '.duplicateRule-meta.xml'],
   ['entitlementProcesses', 'EntitlementProcess', '.entitlementProcess-meta.xml'],
   ['connectedApps', 'ConnectedApp', '.connectedApp-meta.xml'],
+  // Types that live in folders (folder names and suffixes as in the Salesforce CLI metadata registry). The name of such a
+  // component holds its folder: Report:Sales/Open_Cases. The folder itself is a component too (ReportFolder:Sales).
+  ['reports', 'Report', '.report-meta.xml'],
+  ['reports', 'ReportFolder', '.reportFolder-meta.xml'],
+  ['dashboards', 'Dashboard', '.dashboard-meta.xml'],
+  ['dashboards', 'DashboardFolder', '.dashboardFolder-meta.xml'],
+  ['email', 'EmailTemplate', '.email'],
+  ['email', 'EmailFolder', '.emailFolder-meta.xml'],
+  ['mutingpermissionsets', 'MutingPermissionSet', '.mutingpermissionset-meta.xml'],
 ];
+/** Types whose components sit in folders, with the type of the folder itself. */
+export const FOLDER_TYPES = { Report: 'ReportFolder', Dashboard: 'DashboardFolder', EmailTemplate: 'EmailFolder' };
+/** The folder of a component that sits in one ("Sales" for Report:Sales/Open_Cases), or null. */
+export const folderOfRef = (ref) => { const { type, name } = parseRef(ref); if (FOLDER_TYPES[type]) { const i = name.lastIndexOf('/'); return i > 0 ? name.slice(0, i) : null; } return Object.values(FOLDER_TYPES).includes(type) ? name : null; };
 /** Folders whose components are bundles (one folder per component). */
 export const BUNDLES = [['lwc', 'LightningComponentBundle'], ['aura', 'AuraDefinitionBundle']];
 /** Children of objects/<Object>/: [folder, Metadata type, suffix]. */

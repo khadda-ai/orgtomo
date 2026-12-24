@@ -40,11 +40,26 @@ brain:
           PermissionSet, PermissionSetGroup, CustomLabels, Layout, FlexiPage, QuickAction, CustomTab, CustomApplication,
           Workflow, AssignmentRules, AutoResponseRules, EscalationRules, DuplicateRule, ApprovalProcess, EntitlementProcess,
           PathAssistant, SharingRules, CustomMetadata, Queue, ReportType, GlobalValueSet, InstalledPackage]
-  # After a retrieve, ask the org which flow version is active and for its own dependency data (read-only).
-  # Links that both the source and the org agree on are marked "confirmed".
-  witness: true
+  # Ask the org which version of each flow is active, and how many components it holds (read-only, no records).
+  # A retrieve hands out the latest version of a flow, which is not always the one that runs.
+  # false: the org is asked nothing beyond the retrieve.
+  # (Orgtomo 0.3 called this "witness". A workspace that still has "witness: true" or "witness: false" is read the same way.)
+  flow_versions: true
+  # Experimental, off in the standard product: also ask the org for its own dependency rows
+  # (MetadataComponentDependency, a Beta API of Salesforce). Links both sources agree on are then marked "confirmed".
+  # No dependency query is sent unless this is true, or a command is given --dependencies.
+  dependency_witness: false
   # Standard objects are not included by a wildcard; name the ones you customised.
   standard_objects: [Account, Contact, Case, Lead, Opportunity]
+  # Folders of reports, dashboards and e-mail templates that are left out on purpose (names or patterns, for example "Finance*").
+  # What sits in them is not read, not shown and not counted. The coverage table says that the type was read in part.
+  exclude_folders: []
+  # Snapshots: what the org itself said, kept as generations under .orgtomo/snapshots/ (never in the source folder).
+  snapshots:
+    keep: 3                  # generations whose files are kept: the current one and the ones before it
+    race_retries: 2          # read again this many times when flow versions change while the org is being read
+    flow_bodies: true        # ask the org for the body of an active flow version that the retrieve did not hand out
+    backoff_minutes: 15      # after the org refuses for its request limit: wait this long, twice as long after each further refusal
 
 discover:
   org: ""                    # the org to study for business discovery (orgtomo discover run <org>)
