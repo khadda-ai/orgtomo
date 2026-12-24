@@ -13,6 +13,11 @@
 //   - An abstention is a result. It is counted and shown. On a case where
 //     abstaining is right, an empty result that does not say "unknown" is
 //     wrong: that is "nothing found" passed off as "none".
+//   - Precision and recall are about the cases whose label names components.
+//     On such a case, no answer at all (an abstention, a refusal, a method
+//     that failed) found nothing: it counts with precision 0 and recall 0.
+//     It is not left out of the mean, and the result says how many rows the
+//     mean is taken over.
 //   - A kind of question a method cannot answer is "unsupported" for that
 //     method. It is shown per kind and never folded into one headline score.
 //   - Labels are locked: the digest of a locked set is checked before a run.
@@ -133,7 +138,16 @@ const RUN = { 'file-search': fileSearch, graph: graphMethod, hybrid };
 
 // ------------------------------------------------------------------ scoring
 
-/** Score one answer against one label. */
+/** What a row gets when a method gave no components on a case whose label names some. */
+const NOTHING_FOUND = Object.freeze({ precision: 0, recall: 0 });
+/** True when the label of a case names components: the cases precision and recall are about. */
+const namesComponents = (c) => { const e = c.expect || {}; return !e.abstain && !e.refuse && (e.paths || []).length > 0; };
+
+/**
+ * Score one answer against one label.
+ * A row has precision and recall when its label names components, also when the method abstained or refused there
+ * (0 and 0). A case whose right answer is "unknown" or a refusal has neither.
+ */
 export function scoreCase(c, got) {
   const e = c.expect || {};
   const want = new Set(e.paths || []);
@@ -145,7 +159,8 @@ export function scoreCase(c, got) {
     if (got.abstained) return { outcome: 'correct', why: 'it said that it does not know', wrong_target: 0, abstained: true };
     return { outcome: 'wrong', why: got.paths.length ? `it named ${got.paths.length} component(s) where the right answer is "unknown"` : 'it returned nothing and did not say "unknown": nothing found is not none', wrong_target: got.paths.filter((p) => forbidden.has(p)).length };
   }
-  if (got.abstained || got.refused) return { outcome: 'wrong', why: got.refused ? 'it refused a question it should have answered' : 'it abstained where an answer exists', wrong_target: 0, abstained: got.abstained };
+  // no answer where one exists: none of the expected components was named. That is recall 0 (and precision 0), not a row to leave out.
+  if (got.abstained || got.refused) return { outcome: 'wrong', why: got.refused ? 'it refused a question it should have answered' : 'it abstained where an answer exists', wrong_target: 0, abstained: got.abstained, ...NOTHING_FOUND, missed: [...want] };
   const returned = got.paths.filter((p) => !allowed.has(p));
   const right = returned.filter((p) => want.has(p));
   const wrongTarget = returned.filter((p) => forbidden.has(p));
@@ -174,13 +189,15 @@ export function runGrounding(root, cfg, { set, lock = null, org, methods = METHO
     for (const m of methods) {
       if (!SUPPORTS[m].includes(c.type)) { rows.push({ case: c.id, type: c.type, method: m, outcome: 'unsupported', review: reviewState(c) }); continue; }
       let got;
-      try { got = timed(() => RUN[m](root, cfg, org, c)); } catch (e) { rows.push({ case: c.id, type: c.type, method: m, outcome: 'error', why: e.message, review: reviewState(c) }); continue; }
+      // a method that failed gave no answer: on a case that has one, that is nothing found, and it stays in the mean
+      try { got = timed(() => RUN[m](root, cfg, org, c)); } catch (e) { rows.push({ case: c.id, type: c.type, method: m, outcome: 'error', why: e.message, review: reviewState(c), ...(namesComponents(c) ? { ...NOTHING_FOUND, missed: [...(c.expect.paths || [])] } : {}) }); continue; }
       rows.push({ case: c.id, type: c.type, method: m, review: reviewState(c), ...scoreCase(c, got), paths: got.paths, cited: got.cited, ms: got.ms, chars: got.chars, status: got.status, ...(got.cut ? { cut: got.cut } : {}) });
     }
   }
   const summarize = (list) => {
     const run = list.filter((r) => !['unsupported', 'error'].includes(r.outcome));
-    const scored = run.filter((r) => r.precision !== undefined);
+    // every row whose label names components: answered, abstained, refused or failed. Only "unsupported" is outside.
+    const scored = list.filter((r) => r.outcome !== 'unsupported' && r.precision !== undefined);
     return {
       cases: list.length, unsupported: list.filter((r) => r.outcome === 'unsupported').length, errors: list.filter((r) => r.outcome === 'error').length,
       answered: run.filter((r) => !r.abstained).length, abstained: run.filter((r) => r.abstained).length,
@@ -188,6 +205,7 @@ export function runGrounding(root, cfg, { set, lock = null, org, methods = METHO
       wrong_target: run.reduce((n, r) => n + (r.wrong_target || 0), 0),
       precision: scored.length ? round(scored.reduce((n, r) => n + r.precision, 0) / scored.length) : null,
       recall: scored.length ? round(scored.reduce((n, r) => n + r.recall, 0) / scored.length) : null,
+      mean_over: scored.length,
       median_ms: round(median(run.map((r) => r.ms))), chars: run.reduce((n, r) => n + (r.chars || 0), 0),
     };
   };
@@ -204,7 +222,7 @@ export function runGrounding(root, cfg, { set, lock = null, org, methods = METHO
     certified: count('agreed') === set.cases.length,
     certified_why: count('agreed') === set.cases.length ? 'every label has two reviewers who agree' : `${set.cases.length - count('agreed')} of ${set.cases.length} label(s) do not have two reviewers who agree. The numbers are measured; they are not a certified result.`,
     by_method, rows,
-    how_to_read: 'A method is scored only on the kinds of question it supports; the rest is counted as unsupported, per kind. An abstention is a result and is counted. There is no single score across kinds.',
+    how_to_read: 'A method is scored only on the kinds of question it supports; the rest is counted as unsupported, per kind. An abstention is a result and is counted. Precision and recall are the mean over the rows whose label names components (mean_over). A row with no answer where one exists (an abstention, a refusal, a failure) counts there with 0 and 0. There is no single score across kinds.',
   };
   if (hasStore(root)) {
     const s = db(root);
