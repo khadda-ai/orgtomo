@@ -143,3 +143,16 @@ test('grounding: a label needs two reviewers who agree; a disputed one is listed
   assert.throws(() => runGrounding(root, cfg, { set: { set: 'dev', cases: [{ id: 'x', type: 'writers', question: 'q', expect: {} }] }, org: 'dev' }), code('BAD_LABELS'));
   assert.ok(fs.existsSync(path.join(DIR, 'holdout.lock.json')));
 });
+
+test('grounding: the page and the locked set say who wrote and reviewed the labels: the builder, alone', () => {
+  const reviewers = new Set();
+  for (const name of ['dev.json', 'holdout.json']) for (const c of loadSet(path.join(DIR, name)).set.cases) for (const r of c.reviews || []) reviewers.add(r.by);
+  assert.deepEqual([...reviewers], ['builder'], 'the fixtures name one reviewer');
+  const page = fs.readFileSync(path.join(HERE, '..', 'docs', 'ANSWERS.md'), 'utf8');
+  assert.match(page, /The labels were written by the builder, who read the files/);
+  assert.match(page, /The builder is the one reviewer of every label, and also built the three ways that are compared\./);
+  assert.doesNotMatch(page, /written by a person/);
+  const about = loadSet(path.join(DIR, 'holdout.json')).set.about;
+  assert.match(about, /by the builder, one reviewer, who also built the methods/);
+  assert.doesNotMatch(about, /Not looked at while the methods were built/);
+});

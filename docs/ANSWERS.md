@@ -72,9 +72,9 @@ Work that only makes an answer nicer (the source line of each fact) is left out 
 
 ## How it was measured
 
-A small benchmark compares three ways to answer the same scoped questions about one invented org: a search for the name in the files, the org map asked directly, and this service. The labels were written by a person who read the files (`tests/fixtures/grounding`). The runner is `engine/lib/evals/grounding.js`.
+A small benchmark compares three ways to answer the same scoped questions about one invented org: a search for the name in the files, the org map asked directly, and this service. The labels were written by the builder, who read the files (`tests/fixtures/grounding`). The builder is the one reviewer of every label, and also built the three ways that are compared. The runner is `engine/lib/evals/grounding.js`.
 
-Read these numbers with their limits. The org is invented and small. There are twelve cases. Every label has **one** reviewer, so by the benchmark's own rule the result is measured and **not certified**. No real org and no real ticket was part of it.
+Read these numbers with their limits. The org is invented and small. There are twelve cases. Every label has **one** reviewer, the builder, so by the benchmark's own rule the result is measured and **not certified**. The locked set was written by the same builder that built the methods, so it cannot be called unseen by them. No real org and no real ticket was part of it.
 
 | Set | Way | Scored | Correct | Wrong components named | Not supported |
 |---|---|---|---|---|---|
