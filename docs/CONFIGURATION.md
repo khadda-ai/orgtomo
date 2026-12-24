@@ -103,6 +103,7 @@ See [AGENTS.md](AGENTS.md#models-and-effort). Also `max_turns.default`.
 | `sf_skills.flow_generator` | true | Salesforce-hosted Flow generation, build org only |
 | `sf_skills.telemetry` | false | The Salesforce plugin's telemetry |
 | `sf_skills.skills_first` | `enforce` | The Salesforce plugin's own setting |
+| `mcp.mode` | `compatible` | How the engine's MCP server treats its callers. `compatible`: a caller states its role, as in 0.3. `strict`: the engine decides the role, the generic `orgtomo_cli` tool takes only workflow commands, and a host nobody verified with its guards may only read. See [HOSTS.md](HOSTS.md#strict-mode) |
 | `tracker.provider` | `atlassian` | or `none` |
 
 ## conventions.yaml
