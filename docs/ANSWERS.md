@@ -43,7 +43,11 @@ The same service answers on every surface: the command line, the MCP tool `orgto
 
 A fact about a use also says `runs`: `false` for a draft or a version that is not active.
 
-A fact also has a state: `verified` (the local files and the org agree), `local-only`, `org-only`, `not-running` (a draft or a version that is not active), `stale` (something was reported changed after the org was read).
+A fact also has a state: `verified` (the local files and the org agree), `local-only`, `org-only`, `not-running` (a draft or a version that is not active), `stale` (something was reported changed after the org was read), `unverified` (no place stands behind it; see below).
+
+**No place, no fact.** Every fact names where it was seen: a file, or the read of the org. This rule is checked for every fact before the status is set. A statement with no place behind it is kept only as a `suggestion` and says so. `org-only` is said only with a read of the org as the source.
+
+What a component *is* (its label, its type) follows the same rule. It is stated from the component's own file, from the org as it was read, or from both. A name that other components use, and whose own file was never retrieved (a standard field such as `Id`, an object that is not in your source), has no such fact. The answer then lists who names it, says in `gaps` that its definition was not read, and is `PARTIAL` at most. With nobody naming it either, the answer is `UNKNOWN`.
 
 ## What it will not do
 

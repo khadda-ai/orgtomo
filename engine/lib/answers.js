@@ -201,9 +201,45 @@ function usageFacts(root, cfg, orgName, ref, { want, head }) {
   if (!head) gaps.push(`There is no snapshot of ${orgName}: these statements are about your local files. To hear what the org itself holds: orgtomo snapshot refresh ${orgName}`);
   for (const l of local.limits) gaps.push(`${l.area}: ${l.reason}`);
   if (!local.ok) gaps.push(local.why);
-  // a fact without a place it was seen is not a fact
-  for (const f of facts) if (f.kind === 'configuration' && !f.sources.length) { f.kind = 'suggestion'; f.text = `${f.text} (no file or org read stands behind this link)`; }
   return { facts, gaps, conflict };
+}
+
+/**
+ * The rule for every fact, whichever part of the service made it: a fact without a place it was seen is not a fact.
+ * It is kept as a place to look (a suggestion) and says so. And "the org holds this" is only said with a read of the
+ * org behind it.
+ * @param {object[]} facts changed in place
+ * @returns {object[]} the same list
+ */
+export function groundFacts(facts) {
+  for (const f of facts) {
+    const sources = f.sources || [];
+    if (f.kind !== 'suggestion' && !sources.length) { f.kind = 'suggestion'; f.state = 'unverified'; f.text = `${f.text} (no file or org read stands behind this)`; }
+    else if (f.state === 'org-only' && !sources.some((x) => x.type === 'org')) f.state = 'unverified';
+  }
+  return facts;
+}
+
+/**
+ * What a component is, with the place its own definition was seen: its file in the local source tree, the org as it
+ * was read, or both. A component that others name, and whose own file is in neither, has no definition here. That
+ * is a gap of the answer, never a fact.
+ * @returns {{fact: object|null, gap: string|null}}
+ */
+function definitionFact(root, orgName, ref, { head, reader }) {
+  const local = quietly(() => G.card(root, orgName, ref, { snapshot: 'local' }));
+  const live = head ? quietly(() => G.card(root, orgName, ref, { snapshot: head.id })) : null;
+  const inFiles = Boolean(local?.in_source && local.path);
+  const inOrg = Boolean(live?.in_source);
+  const readAt = head ? `${head.verified_at || head.ended_at}` : null;
+  if (!inFiles && !inOrg) return { fact: null, gap: `${ref} is named by other components, and its own definition was not read: no file of it is in your local files, and ${head ? `the org, as it was read at ${readAt}, did not hand it out` : 'the org was not read'}. What it is (its label, its type) is not stated here; only who names it.` };
+  const c = inFiles ? local : live;
+  const what = `${ref}${c.label ? ` ("${c.label}")` : ''}${c.facts?.field_type ? `, type ${c.facts.field_type}` : ''}`;
+  const text = inFiles && inOrg ? `${what}, defined in ${local.path}.`
+    : inFiles ? `${what}, defined in ${local.path}${head ? ` in your local files. The org, as it was read at ${readAt}, does not hold it.` : '.'}`
+      : `${what}, held by the org as it was read at ${readAt}. Your local files do not have it.`;
+  return { gap: null, fact: { id: fid('card', ref), kind: 'configuration', subject: ref, order: -1, text, state: inFiles && inOrg ? 'verified' : inFiles ? 'local-only' : 'org-only',
+    sources: [...(inFiles ? [{ type: 'file', ref: local.path }] : []), ...(inOrg ? [{ type: 'org', ref: `snapshot ${head.id} of ${orgName}`, at: readAt, by: reader || undefined }] : [])] } };
 }
 
 function accessFacts(root, cfg, orgName, ref, { head }) {
@@ -361,6 +397,8 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
   let conflict = false;
   let candidates = [];
   let subject = null;
+  // something about the subject itself could not be shown: the answer is a part at most
+  let limited = false;
 
   const platform = platformFacts(text, apiVersionOf(root, cfg));
   all.push(...platform.facts); gaps.push(...platform.gaps);
@@ -391,9 +429,10 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
     } else {
       const u = usageFacts(root, cfg, o.name, subject, { want: intent === 'writers' ? 'writers' : intent === 'readers' ? 'readers' : 'all', head });
       all.push(...u.facts); gaps.push(...u.gaps); conflict = conflict || u.conflict;
-      if (intent === 'about') {
-        const c = quietly(() => G.card(root, o.name, subject));
-        if (c && !NEGATIVE.test(text)) all.unshift({ id: fid('card', subject), kind: 'configuration', subject, order: -1, text: `${subject}${c.label ? ` ("${c.label}")` : ''}${c.facts?.field_type ? `, type ${c.facts.field_type}` : ''}${c.path ? `, defined in ${c.path}` : ''}.`, state: c.in_source ? 'verified' : 'org-only', sources: c.path ? [{ type: 'file', ref: c.path }] : [] });
+      if (intent === 'about' && !NEGATIVE.test(text)) {
+        const d = definitionFact(root, o.name, subject, { head, reader: scope.read_by });
+        if (d.fact) all.unshift(d.fact);
+        else { gaps.push(d.gap); limited = true; }
       }
     }
     // how old is what we know about it
@@ -401,6 +440,9 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
     if (fresh?.dirty) { gaps.push(`${subject} may be out of date in ${o.name}: ${fresh.dirty.reason} (since ${fresh.dirty.since}). Read the org again before relying on this: orgtomo snapshot refresh ${o.name}`); for (const f of all) if (f.state === 'verified') f.state = 'stale'; }
     if (looked && !looked.ok) gaps.push(`The org was asked just now and did not answer (${looked.reason || 'no reason given'}). Nothing counts as checked again.`);
   }
+
+  // no place, no fact: checked for every fact before anything is counted or a status is set
+  groundFacts(all);
 
   // 7. "nothing else", "unused", "only": the map can show users; it cannot show that there are none
   const negative = NEGATIVE.test(text);
@@ -426,7 +468,7 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
   if (conflict) status = 'CONFLICT';
   else if (negative && subject && !realFacts.length) status = 'UNKNOWN';
   else if (!realFacts.length) status = 'UNKNOWN';
-  else if (truncated || offset > 0 || !head || all.some((f) => f.state === 'stale')) status = 'PARTIAL';
+  else if (truncated || offset > 0 || !head || limited || all.some((f) => f.state === 'stale')) status = 'PARTIAL';
   else status = 'ANSWERED';
   if (negative && subject) gaps.unshift(realFacts.length ? 'The question asks whether nothing else is involved. The facts below show what is involved.' : `No use of ${subject} was found in what the map can read. That is not the same as "none": see the limits below.`);
   if (conflict) gaps.unshift(`The local files and ${o.name}, as it was read at ${scope.read_at}, do not say the same. Both statements are given. Find out which one is right before acting: orgtomo snapshot refresh ${o.name}, then compare.`);

@@ -14,7 +14,7 @@ import { makeWorkspace, cleanup, fakeState, HERE } from './helpers.mjs';
 import { FREIGHT, writeTree } from './fixtures/graph-cases/freight.mjs';
 import * as B from '../engine/lib/brain.js';
 import * as SN from '../engine/lib/snapshots.js';
-import { ask, canonical, acceptAnswer, answerStats, renderAnswer, saveAnswer, termsOf, intentOf, PLATFORM_RULES, MAX_FACTS } from '../engine/lib/answers.js';
+import { ask, canonical, acceptAnswer, answerStats, renderAnswer, saveAnswer, groundFacts, termsOf, intentOf, PLATFORM_RULES, MAX_FACTS } from '../engine/lib/answers.js';
 import { callTyped, TYPED_TOOLS } from '../engine/lib/hosts/tools.js';
 import { checkBash } from '../engine/lib/guards/policy.js';
 import { readSfJournal } from './fixtures/sim.mjs';
@@ -312,6 +312,36 @@ test('validation: "nothing else", a rule of the platform without a verified refe
     assert.match(a.gaps[0], /No verified reference for this rule of the platform is on record .* It is not answered from memory/);
   }
   for (const r of PLATFORM_RULES) { assert.ok(r.source.ref.length > 10 && /^\d{4}-\d{2}-\d{2}$/.test(r.source.at), r.id); assert.ok(r.versions.every((v) => v.text.length > 30)); }
+});
+
+test('validation: what a component is, is only stated with the place its definition was seen; a name others use, with no file and no org read of its own, is a gap', () => {
+  const ws = withSnapshot();
+  const { root, cfg } = ws;
+  try {
+    // control: the field has a file, and the org as it was read holds it too: one statement, with both places
+    const known = ask(root, cfg, { question: 'Tell me about Shipment__c.Status__c', limit: 30 });
+    assert.deepEqual([known.status, known.facts[0].state, known.facts[0].sources.map((s) => s.type)], ['ANSWERED', 'verified', ['file', 'org']]);
+    assert.match(known.facts[0].sources[1].ref, new RegExp(`^snapshot ${known.scope.snapshot} of dev$`));
+    // the Id of the object: classes read it, and no file of its own was ever retrieved, from the local tree or from the org
+    const a = ask(root, cfg, { question: 'Tell me about CustomField:Shipment__c.Id', limit: 30 });
+    assert.equal(a.subject, 'CustomField:Shipment__c.Id');
+    assert.ok(!a.facts.some((f) => f.subject === a.subject), `no fact says what it is: ${JSON.stringify(a.facts.filter((f) => f.subject === a.subject))}`);
+    assert.ok(a.facts.length > 0 && a.facts.every((f) => f.sources.length > 0), 'who names it is still listed, each with its place');
+    assert.ok(a.facts.every((f) => f.state !== 'org-only' || f.sources.some((s) => s.type === 'org')), '"the org holds it" is never said without a read of the org');
+    assert.equal(a.status, 'PARTIAL', 'an answer that cannot say what its subject is, is not a whole answer');
+    assert.match(a.gaps.join(' | '), /CustomField:Shipment__c\.Id is named by other components, and its own definition was not read: .*the org, as it was read at .*, did not hand it out/);
+  } finally { cleanup(ws); }
+  // local files only: the definition is a local statement, and a name nobody defines and nobody uses in a way that counts is unknown
+  const local = files();
+  const mine = ask(local.root, local.cfg, { question: 'Tell me about Shipment__c.Status__c', limit: 30 });
+  assert.deepEqual([mine.facts[0].state, mine.facts[0].sources.map((s) => s.type)], ['local-only', ['file']], 'without a read of the org, nothing is "verified"');
+  const none = ask(local.root, local.cfg, { question: 'Tell me about CustomObject:Account', limit: 30 });
+  assert.deepEqual([none.status, none.facts.filter((f) => f.kind !== 'suggestion')], ['UNKNOWN', []]);
+  assert.match(none.gaps.join(' | '), /CustomObject:Account is named by other components, and its own definition was not read: .*the org was not read/);
+  // the rule itself, for any part of the service: no place, no fact
+  const made = groundFacts([{ id: 'F-1', kind: 'configuration', subject: 'X', text: 'X does a thing.', state: 'org-only', sources: [] }, { id: 'F-2', kind: 'configuration', subject: 'Y', text: 'Y does a thing.', state: 'org-only', sources: [{ type: 'file', ref: 'a.cls' }] }, { id: 'F-3', kind: 'platform-rule', subject: 'r', text: 'A rule.', state: 'verified', sources: [{ type: 'reference', ref: 'a guide' }] }]);
+  assert.deepEqual(made.map((f) => [f.kind, f.state]), [['suggestion', 'unverified'], ['configuration', 'unverified'], ['platform-rule', 'verified']]);
+  assert.match(made[0].text, /no file or org read stands behind this/);
 });
 
 // ------------------------------------------------------------------ one service, every surface
