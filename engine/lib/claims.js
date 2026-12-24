@@ -207,6 +207,7 @@ export function assertClaim(root, key, c, { actor = null } = {}) {
       toolOk === null ? null : toolOk ? 1 : 0, JSON.stringify(holds), JSON.stringify({ ...scope, want: { org: c.org || null, persona: c.persona || null } }), c.critical === false ? 0 : 1, deps.length ? 1 : 0, actor, nowIso());
     const link = (kind, to) => s.run('INSERT OR IGNORE INTO deps (ticket, from_kind, from_id, to_kind, to_id) VALUES (?, ?, ?, ?, ?)', key, 'claim', cid, kind, to);
     link('receipt', c.receipt);
+    if (c.acceptance) link('intent', `${key}:${c.acceptance}`);
     if (build) link('artifact', build.id);
     for (const d of deps) link('component', d);
     return cid;

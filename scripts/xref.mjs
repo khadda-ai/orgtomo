@@ -46,3 +46,14 @@ export function classifyFailures(failing, baseline) {
   const known = new Set((baseline?.failing || []).map((f) => f.name));
   return failing.map((name) => ({ name, label: known.has(name) ? 'PRE_EXISTING' : 'NEW' }));
 }
+
+/** Human actions of the registry that have no summary or that the command reference does not describe. */
+export function humanActionProblems(actions, docsText) {
+  const out = [];
+  for (const [name, fn] of Object.entries(actions)) {
+    if (typeof fn !== 'function') out.push(`human action "${name}" is not a function`);
+    if (!fn.summary) out.push(`human action "${name}" has no summary`);
+    if (!docsText.includes(`orgtomo human ${name}`)) out.push(`human action "${name}" is not described in docs/COMMANDS.md (orgtomo human ${name})`);
+  }
+  return out;
+}

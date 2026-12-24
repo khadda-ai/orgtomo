@@ -35,6 +35,7 @@ import { main as hostHook } from './lib/hosts/hook-adapter.js';
 import { serve as serveMcp } from './lib/mcp-server.js';
 import { COMMANDS } from './lib/commands/index.js';
 import { GATES } from './lib/gates.js';
+import { HUMAN_ACTIONS } from './lib/human-actions.js';
 import { exists, readJson, readText, sha256File, fail, OrgtomoError } from './lib/util.js';
 
 const argv = process.argv.slice(2);
@@ -152,9 +153,11 @@ async function run() {
   if (cmd === 'mcp') return serveMcp();
   const root = requireWorkspace();
   if (cmd === 'doctor') return print(doctor(root, { orgs: argv.includes('--orgs') }));
-  const extra = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
+  // A command of the registry is one word ("claim") or two ("brain freshness"); two words win.
+  const two = `${cmd} ${sub}`;
+  const extra = Object.hasOwn(COMMANDS, two) ? COMMANDS[two] : Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
   const cfg = cmd === 'config' || cmd === 'sync' || extra?.noConfig ? loadConfig(root) : requireConfig(root);
-  if (extra) return print(await extra({ root, cfg, sub, pos, opt, actor, argv, requireHuman, need, list, readInput: () => readInputJson(root, opt) }));
+  if (extra) return print(await extra({ root, cfg, ...(Object.hasOwn(COMMANDS, two) ? { sub: pos[0], pos: pos.slice(1) } : { sub, pos }), opt, actor, argv, requireHuman, need, list, readInput: () => readInputJson(root, opt) }));
 
   switch (cmd) {
     case 'start': {
@@ -431,6 +434,7 @@ async function run() {
       if (sub === 'org-changed') return print(O.verifyOrg(root, cfg, getOrg(cfg, need(others[0], 'org')).name, { accept: true }));
       if (sub === 'discover-answer') return print(D.answerQuestion(root, cfg, getOrg(cfg, need(others[0], 'org')).name, need(others[1], 'question id'), others.slice(2).join(' ')));
       if (sub === 'lesson') { const r = L.setLessonStatus(root, need(others[1], 'lesson id'), others[0] === 'approve' ? 'approved' : 'retired'); sync(root, cfg); return print(r); }
+      if (Object.hasOwn(HUMAN_ACTIONS, sub || '')) return print(await HUMAN_ACTIONS[sub](root, cfg, pos, { source: 'terminal' }));
       if (sub === 'model') {
         const [agent, model, effort] = others;
         if (model && !EFFORTS.includes(model)) setConfigValue(root, 'agents', `agents.${agent}.model`, model);

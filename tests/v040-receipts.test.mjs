@@ -249,7 +249,7 @@ test('claims: the builder proposes, the tester observes, the reviewer reads evid
     assert.equal(shown.actual, null);
     assert.equal(shown.asserted_by, 'tester');
     assert.equal(verifyReceipt(root, 'IND-1', shown.receipt).payload.fields.Reason__c, null);
-    assert.deepEqual(dependenciesOf(root, 'IND-1', { kind: 'claim', id: c.id }).map((d) => d.kind).sort(), ['artifact', 'receipt']);
+    assert.deepEqual(dependenciesOf(root, 'IND-1', { kind: 'claim', id: c.id }).map((d) => d.kind).sort(), ['artifact', 'intent', 'receipt']);
     // through the command line the same rules hold
     const cli = (args, actor) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', cwd: root, env: { ...process.env, ORGTOMO_WORKSPACE: root, ...(actor ? { ORGTOMO_ACTOR: actor } : {}) } });
     const denied = cli(['claim', 'assert', 'IND-1', '--ac', 'AC1', '--subject', CASE, '--field', 'Reason__c', '--op', 'is_null', '--evidence', seen.evidence], 'builder');
@@ -371,6 +371,32 @@ test('withdrawal: when the reach of a change is not known, the whole affected ar
     assert.ok(gone.includes(elsewhere.id), 'a claim whose subject is in the same area');
     assert.ok(!gone.includes(tracked.id), 'a claim that declared its dependencies, and they are elsewhere, is kept');
     assert.equal(getClaim(root, 'WDR-2', tracked.id).status, 'current');
+  } finally { cleanup(ws); }
+});
+
+test('withdrawal: an adopted change of the requirement withdraws the checks of the changed criteria and sends the work back to the plan', () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    runStoryTicket(ws, 'REQ-1', { until: 'test' });
+    assert.equal(T.loadTicket(root, 'REQ-1').stage, 'review');
+    const before = listClaims(root, 'REQ-1', { current: true });
+    assert.equal(before.length, 1);
+    assert.deepEqual(dependenciesOf(root, 'REQ-1', { kind: 'claim', id: before[0].id }).map((d) => d.kind).sort(), ['artifact', 'intent', 'receipt']);
+    assert.throws(() => T.requirementChanged(root, cfg, 'REQ-1', { acceptance: ['AC1'], reason: ' ' }), /Say what changed/);
+    const r = T.requirementChanged(root, cfg, 'REQ-1', { acceptance: ['AC1'], reason: 'High and Urgent cases both get the reason now.', by: 'product owner' });
+    assert.deepEqual(r.checks_withdrawn, [before[0].id]);
+    assert.equal(r.stage, 'plan');
+    assert.deepEqual(r.stages_reset, ['plan', 'build', 'test'], 'every stage that had started from the plan on');
+    const t = T.loadTicket(root, 'REQ-1');
+    assert.equal(t.requirement_rev, 2);
+    assert.equal(t.stages.plan.approved, undefined, 'the approval of the old plan does not carry over');
+    assert.equal(t.stages.plan.invalidated_by, 'requirement change');
+    assert.equal(getClaim(root, 'REQ-1', before[0].id).status, 'revoked');
+    assert.match(getClaim(root, 'REQ-1', before[0].id).revoked_reason, /The requirement changed: High and Urgent/);
+    assert.equal(acceptanceStatus(root, 'REQ-1').find((a) => a.id === 'AC1').outcome, 'NONE');
+    assert.match(fs.readFileSync(path.join(ws.L.ticketDir('REQ-1'), 'updates.md'), 'utf8'), /the requirement changed \(revision 2\)[\s\S]*Earlier approvals were given for the old text and do not carry over/);
+    assert.equal(T.next(root, cfg, 'REQ-1').do.at(-1).who, 'planner');
   } finally { cleanup(ws); }
 });
 

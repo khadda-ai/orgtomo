@@ -51,6 +51,13 @@ Some actions are **human only**: approve, reject, hold, resume, answer, deployed
 | `orgtomo org login <org>` | Log in to one org in the login folder of this project and org (only with `credentials.isolation: per-org`) |
 | `orgtomo project forget <project id>` | Remove a workspace from the registry of this machine (the folder is not touched) |
 
+### Human actions since 0.4
+
+Actions that only a person may take and that have no slash command of their own. In Claude Code type `/orgtomo:do <action> <arguments>`; in a terminal `orgtomo human <action> <arguments>`. Both are closed to agents.
+
+| Action | Purpose |
+|---|---|
+
 ## Engine commands (agents)
 
 ### Tickets

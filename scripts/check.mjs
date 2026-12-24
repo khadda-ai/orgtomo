@@ -10,7 +10,8 @@ import { loadDefault, validateConfig, CONFIG_FILES } from '../engine/lib/config.
 import { listFiles, readText } from '../engine/lib/util.js';
 import { COMMANDS } from '../engine/lib/commands/index.js';
 import { discoverTests, strayTests } from './tests-list.mjs';
-import { orphanGates, commandProblems, testSetProblems } from './xref.mjs';
+import { orphanGates, commandProblems, testSetProblems, humanActionProblems } from './xref.mjs';
+import { HUMAN_ACTIONS } from '../engine/lib/human-actions.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const problems = [];
@@ -35,6 +36,7 @@ for (const f of listFiles(path.join(root, 'spec/schemas'))) { try { JSON.parse(r
 // A gate nothing runs, a command the reference does not describe and a test file the runner would skip are all errors.
 problems.push(...orphanGates(stages, gates, (f) => (exists(f) ? readText(path.join(root, f)) : null)));
 problems.push(...commandProblems(COMMANDS, readText(path.join(root, 'docs/COMMANDS.md'))));
+problems.push(...humanActionProblems(HUMAN_ACTIONS, readText(path.join(root, 'docs/COMMANDS.md'))));
 const tests = discoverTests(root);
 problems.push(...testSetProblems(JSON.parse(readText(path.join(root, 'package.json'))), tests, strayTests(root)));
 

@@ -27,6 +27,7 @@ import { recordCanary } from './canary.js';
 import { restore, browserLoginUrl } from './org.js';
 import { answerQuestion } from './discover.js';
 import { sync } from './sync.js';
+import { HUMAN_ACTIONS } from './human-actions.js';
 import { exists, readText, readJson, writeJson, readJsonl, appendLine, nowIso, now, OrgtomoError } from './util.js';
 
 const READ_ONLY = new Set(['cat', 'head', 'tail', 'less', 'grep', 'rg', 'ls', 'find', 'wc', 'stat', 'diff', 'jq', 'cd', 'pwd', 'echo', 'sort', 'uniq', 'cut', 'tree', 'file', 'true']);
@@ -118,7 +119,7 @@ function soleAwaiting(root, kinds) {
 }
 
 function humanVerb(root, cfg, input, verb, argText, event) {
-  const HUMAN = ['approve', 'reject', 'hold', 'resume', 'answer', 'deployed', 'feedback', 'lessons', 'models', 'features', 'autonomy', 'people', 'meetings', 'canary', 'ping', 'rule', 'restore', 'discover'];
+  const HUMAN = ['approve', 'reject', 'hold', 'resume', 'answer', 'deployed', 'feedback', 'lessons', 'models', 'features', 'autonomy', 'people', 'meetings', 'canary', 'ping', 'rule', 'restore', 'discover', 'do'];
   if (!HUMAN.includes(verb)) return null;
   const words = argText.trim().split(/\s+/).filter(Boolean);
   if (verb === 'discover' && words[0] !== 'answer') return null;
@@ -136,6 +137,12 @@ function humanVerb(root, cfg, input, verb, argText, event) {
   let result;
   let resync = false;
   switch (verb) {
+    case 'do': { // /orgtomo:do <action> <arguments>: human actions added since 0.4 (human-actions.js)
+      const fn = Object.hasOwn(HUMAN_ACTIONS, words[0] || '') ? HUMAN_ACTIONS[words[0]] : null;
+      if (!fn) throw new OrgtomoError(`Unknown action "${words[0] || ''}". Actions: ${Object.keys(HUMAN_ACTIONS).join(', ') || '(none)'}`);
+      result = fn(root, cfg, words.slice(1), { source });
+      break;
+    }
     case 'ping': result = { pong: true, delivered_by: event }; writeJson(path.join(layout(root).state, 'hook-selftest.json'), { at: nowIso(), event, fields: Object.keys(input) }); break;
     case 'approve': result = human.approve(root, cfg, key || soleAwaiting(root, ['approval']) || needKey(), { note: rest(0), source }); break;
     case 'reject': result = human.reject(root, cfg, key || soleAwaiting(root, ['approval']) || needKey(), { note: rest(0), source }); break;

@@ -17,6 +17,7 @@ import { parseRef } from './metadata.js';
 import { readTicket, readTickets, ticketExists, writeTicket } from './ticketstore.js';
 import { openStore } from './store.js';
 import { productionAccess } from './binding.js';
+import { invalidate } from './claims.js';
 import { exists, readJson, writeJson, writeText, readText, appendLine, nowIso, fail, formatFrontmatter, listFiles } from './util.js';
 
 const TICKET_KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
@@ -462,6 +463,46 @@ function submitRetest(root, cfg, t, { actor }) {
     return { passed: true, verdict: 'fail', escalated: true, next: `Stop. Read vault/tickets/${t.key}/escalation.md to the human.` };
   }
   return { passed: true, ...advanceTarget(root, cfg, t) };
+}
+
+// ------------------------------------------------------------------ changed requirement
+
+/**
+ * The requirement changed and its owner adopted the change. Work that rested
+ * on the old text is no longer valid: the engine's checks of the changed
+ * criteria are withdrawn, approvals given for the old plan do not carry over,
+ * and the ticket goes back to the plan stage (or stays where it is if it has
+ * not reached the plan yet). Done work is kept as reference; nothing is deleted.
+ * Human only: the caller records who adopted the change.
+ * @param {{acceptance?: string[], reason: string, by?: string, source?: string}} change
+ */
+export function requirementChanged(root, cfg, key, { acceptance = [], reason, by = 'human', source = 'terminal' } = {}) {
+  const t = forWrite(root, key);
+  if (!String(reason || '').trim()) fail('Say what changed in the requirement.');
+  if (t.status === 'done') fail(`Ticket ${key} is done. A changed requirement after the end is a new ticket.`, 'TICKET_DONE');
+  const text = redactInside(String(reason).trim(), cfg.safety);
+  const ids = stagesOf(root).map((s) => s.id);
+  const from = ids.indexOf('plan');
+  const at = ids.indexOf(t.stage);
+  const withdrawn = [];
+  for (const ac of acceptance.length ? acceptance : [null]) {
+    // Named criteria: exactly the checks of those criteria. No names: nobody knows the reach, so every check of the ticket.
+    const r = invalidate(root, { kind: 'intent', id: ac ? `${key}:${ac}` : key, ticket: key, reason: `The requirement changed: ${text}`, complete: Boolean(ac), area: ac ? undefined : '' });
+    withdrawn.push(...r.revoked.map((c) => c.id));
+  }
+  const reset = [];
+  if (at >= from && from >= 0) {
+    for (const id of ids.slice(from)) if (t.stages[id]) { t.stages[id] = { status: 'pending', attempts: 0, previous_rounds: (t.stages[id].previous_rounds || 0) + 1, invalidated_by: 'requirement change' }; reset.push(id); }
+    t.stage = 'plan';
+    t.handoff = null;
+  }
+  t.status = 'running';
+  t.await = null;
+  t.requirement_rev = (t.requirement_rev || 1) + 1;
+  approvalLog(root, { key, verb: 'requirement-changed', stage: t.stage, note: text, source, by });
+  appendLine(path.join(layout(root).ticketDir(key), 'updates.md'), `\n## ${nowIso().slice(0, 16)} the requirement changed (revision ${t.requirement_rev})\n\n${text}\n\n${acceptance.length ? `Acceptance criteria affected: ${acceptance.join(', ')}.\n\n` : ''}Earlier approvals were given for the old text and do not carry over. ${withdrawn.length ? `Checks withdrawn: ${[...new Set(withdrawn)].join(', ')}.` : ''}\n`);
+  save(root, t, { event: 'requirement_changed', revision: t.requirement_rev, acceptance, reset });
+  return { ticket: key, requirement_rev: t.requirement_rev, stage: t.stage, stages_reset: reset, checks_withdrawn: [...new Set(withdrawn)], next: `orgtomo next ${key}` };
 }
 
 // ------------------------------------------------------------------ blocked
