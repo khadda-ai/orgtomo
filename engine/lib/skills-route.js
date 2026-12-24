@@ -120,6 +120,7 @@ export function route(root, cfg, req, ctx = {}) {
   if (op.kind !== 'local') {
     if (!req.org) return refuse(base, 'NO_ORG', 'Name the org (a name from orgs.yaml). Orgtomo never falls back to a default org.');
     let o;
+    if (typeof req.org !== 'string' || !Object.hasOwn(cfg.orgs?.orgs || {}, req.org)) return refuse(base, 'UNKNOWN_ORG', `"${String(req.org).slice(0, 60)}" is not an org of this workspace. Known orgs: ${Object.keys(cfg.orgs?.orgs || {}).join(', ') || '(none)'}.`);
     try { o = getOrg(cfg, req.org); } catch (e) { return refuse(base, e.code || 'UNKNOWN_ORG', e.message); }
     base.org = { name: o.name, alias: o.alias, role: o.role };
     base.raw = { command: op.raw ? op.raw(o.alias) : null };
