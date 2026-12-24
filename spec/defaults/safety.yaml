@@ -57,6 +57,19 @@ browser:
     - "/lightning/setup/DataManagementExport*"
     - "/secur/logout.jsp*"
     - "/_ui/system/security/ChangePassword*"
+  journeys:                  # replayable journeys the engine runs itself (orgtomo journey ..., docs/BROWSER.md)
+    driver: playwright       # playwright = your own Playwright with Google Chrome. Orgtomo never installs either.
+                             # a path     = your own driver module (.js or .mjs) that exports createDriver
+    playwright_module: ""    # where your Playwright is, when it is not installed in the workspace folder
+    headless: true
+    step_timeout_seconds: 30
+    lease_minutes: 10        # how long a session may use a browser profile before it must renew
+    async_wait_seconds: 2    # pause between looks at queued work after a save
+  artifacts:                 # raw browser output. All off. When on, it stays in .orgtomo/browser-raw
+    screenshots: false       # and is never part of a receipt or an export.
+    trace: false             # a trace and a network recording hold cookies and session addresses
+    har: false
+    video: false
 
 protected_paths:             # agents can never write here
   - "orgtomo.config/**"

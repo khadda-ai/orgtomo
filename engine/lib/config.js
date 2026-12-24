@@ -132,6 +132,15 @@ export function validateConfig(cfg) {
   const br = s.browser || {};
   if (br.provider && !['playwright', 'playwright-extension', 'none'].includes(br.provider)) errors.push('safety.yaml: browser.provider must be playwright, playwright-extension or none.');
   if (br.login && !['frontdoor', 'manual'].includes(br.login)) errors.push('safety.yaml: browser.login must be frontdoor or manual.');
+  // Browser journeys run by the engine (docs/BROWSER.md).
+  const bj = br.journeys || {};
+  if (bj.driver !== undefined && bj.driver !== 'playwright' && !/\.m?js$/.test(String(bj.driver))) errors.push('safety.yaml: browser.journeys.driver must be "playwright" or the path of a driver module (.js or .mjs).');
+  for (const k of ['step_timeout_seconds', 'lease_minutes', 'async_wait_seconds']) if (bj[k] !== undefined && !(Number(bj[k]) > 0)) errors.push(`safety.yaml: browser.journeys.${k} must be a number above 0.`);
+  if (bj.headless !== undefined && typeof bj.headless !== 'boolean') errors.push('safety.yaml: browser.journeys.headless must be true or false.');
+  for (const [k, v] of Object.entries(br.artifacts || {})) {
+    if (!['screenshots', 'trace', 'har', 'video'].includes(k)) errors.push(`safety.yaml: browser.artifacts.${k} is not a kind of raw browser output (screenshots, trace, har, video).`);
+    else if (typeof v !== 'boolean') errors.push(`safety.yaml: browser.artifacts.${k} must be true or false.`);
+  }
   for (const [kind, pattern] of Object.entries(flatPatterns(cfg.conventions.naming || {}))) {
     try { new RegExp(pattern); } catch { errors.push(`conventions.yaml: naming.${kind} is not a valid pattern.`); }
   }

@@ -18,6 +18,7 @@ import { recordDecision } from './decisions.js';
 import { settleFlake } from './claims.js';
 import { readJson } from './util.js';
 import { fail } from './util.js';
+import { browserSignedIn, browserApproveImage } from './browser/human.js';
 
 const KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
 const keyOf = (words) => words.find((w) => KEY.test(w)) || fail('Name the ticket (ABC-123).');
@@ -86,4 +87,6 @@ export const HUMAN_ACTIONS = {
   'settle-flake': settleFlakeAction,
   reroute,
   'new-line': newLine,
+  'browser-signed-in': browserSignedIn,
+  'browser-approve-image': browserApproveImage,
 };

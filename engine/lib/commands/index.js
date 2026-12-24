@@ -10,6 +10,7 @@ import claim from './claim.js';
 import effects from './effects.js';
 import repair from './repair.js';
 import qa from './qa.js';
+import journey from './journey.js';
 
 export const COMMANDS = {
   migrate,
@@ -20,4 +21,5 @@ export const COMMANDS = {
   effects,
   repair,
   qa,
+  journey,
 };

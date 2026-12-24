@@ -73,6 +73,13 @@ local_tests:
 | `browser.session_minutes` | 60 | A new sign-in link is used when the last one is older than this |
 | `browser.claude_in_chrome` | false | Opt-in |
 | `browser.deny_path_patterns` | see file | Pages agents never open |
+| `browser.journeys.driver` | `playwright` | The browser driver of engine-run journeys: `playwright` (your own Playwright and Google Chrome; Orgtomo installs neither) or the path of your own driver module. See [BROWSER.md](BROWSER.md) |
+| `browser.journeys.playwright_module` | empty | Folder or file of your Playwright, when it is not installed in the workspace folder |
+| `browser.journeys.headless` | true | Run the journey browser without a window |
+| `browser.journeys.step_timeout_seconds` | 30 | How long one browser action may take |
+| `browser.journeys.lease_minutes` | 10 | How long a session may use a browser profile before it must renew |
+| `browser.journeys.async_wait_seconds` | 2 | Pause between looks at queued work after a save |
+| `browser.artifacts.screenshots`, `trace`, `har`, `video` | false | Raw browser output of journeys. When on, it stays in `.orgtomo/browser-raw` and is never part of a receipt or an export |
 | `protected_paths` | see file | Never writable by agents |
 | `official_doc_hosts` | Salesforce documentation sites | Accepted documentation sources. Add a practitioner site you trust here if you want it accepted. |
 | `sf_allow_extra` | none | Extra Salesforce CLI commands to allow for sandboxes, as patterns, for example `sf lightning dev *`. Never applies to production. |
