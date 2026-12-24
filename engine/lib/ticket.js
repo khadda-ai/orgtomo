@@ -14,6 +14,8 @@ import { observe } from './learning.js';
 import { validateContract } from './schema.js';
 import { redactInside } from './mask.js';
 import { parseRef } from './metadata.js';
+import { readTicket, readTickets, ticketExists, writeTicket } from './ticketstore.js';
+import { openStore } from './store.js';
 import { exists, readJson, writeJson, writeText, readText, appendLine, nowIso, fail, formatFrontmatter, listFiles } from './util.js';
 
 const TICKET_KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
@@ -22,21 +24,19 @@ export const stagesOf = (root) => loadSpec(root, 'stages').stages;
 const stageDef = (root, id) => stagesOf(root).find((s) => s.id === id) || fail(`Unknown stage "${id}".`);
 const agentOn = (cfg, name) => cfg.agents.agents[name]?.enabled !== false;
 
-export function loadTicket(root, key) {
-  const f = layout(root).ticketState(key);
-  return exists(f) ? readJson(f) : fail(`No ticket ${key}. Open it with: orgtomo ticket open ${key}`, 'NO_TICKET');
-}
-export const listTickets = (root) => {
-  const dir = layout(root).ticketsState;
-  return exists(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => readJson(path.join(dir, f))) : [];
-};
+export const loadTicket = (root, key) => readTicket(root, key) || fail(`No ticket ${key}. Open it with: orgtomo ticket open ${key}`, 'NO_TICKET');
+export const listTickets = (root) => readTickets(root);
+/** Load a ticket in order to change it. A workspace that is not on the current layout stops here, before any side effect. */
+const forWrite = (root, key) => { openStore(root); return loadTicket(root, key); };
+/** Save a ticket without an entry in its history (a counter, a flag). The revision check still applies. */
+export const persist = (root, t) => writeTicket(root, t);
 /** Tickets that are being worked on, with their current stage. */
 export const activeStages = (root) => listTickets(root).filter((t) => t.status === 'running').map((t) => ({ key: t.key, stage: t.stage }));
 
 function save(root, t, event) {
   if (event) t.history.push({ at: nowIso(), ...event });
   t.updated_at = nowIso();
-  writeJson(layout(root).ticketState(t.key), t);
+  writeTicket(root, t, event ? { at: t.updated_at, ...event } : undefined);
   renderStatus(root, t);
   // Pages for the human follow the state: a stage that just passed gets its page, and the ticket story is written again.
   try { refreshPages(root, t); } catch (e) { if (process.env.ORGTOMO_DEBUG) process.stderr.write(`pages: ${e.stack || e}\n`); /* a page is a convenience; the contract is the record */ }
@@ -54,7 +54,8 @@ function readContract(root, key, output) {
 /** Create a ticket. The tracker content arrives with importTicket. */
 export function openTicket(root, cfg, { key, lite = false }) {
   if (!TICKET_KEY.test(key || '')) fail(`"${key}" does not look like a ticket key (ABC-123).`);
-  if (exists(layout(root).ticketState(key))) fail(`Ticket ${key} is already open. See: orgtomo status ${key}`);
+  openStore(root, { create: true });
+  if (ticketExists(root, key)) fail(`Ticket ${key} is already open. See: orgtomo status ${key}`);
   const t = { key, title: '', type: null, path: 'full', lite_requested: Boolean(lite), status: 'running', stage: 'open', loops: 0, stages: {}, await: null, handoff: null, created_at: nowIso(), history: [] };
   fs.mkdirSync(path.join(layout(root).ticketDir(key), 'work'), { recursive: true });
   return save(root, t, { event: 'opened' });
@@ -65,7 +66,7 @@ export function openTicket(root, cfg, { key, lite = false }) {
  * that real addresses and numbers are redacted before anything reaches the vault.
  */
 export function importTicket(root, cfg, key, data, { actor } = {}) {
-  const t = loadTicket(root, key);
+  const t = forWrite(root, key);
   if (t.stage !== 'open') fail(`Ticket ${key} was already imported.`);
   const clean = JSON.parse(redactInside(JSON.stringify({ ...data, key }), cfg.safety));
   const errors = validateContract(clean, 'ticket');
@@ -217,7 +218,7 @@ function writeGateReport(root, t, stage, results, extra = '') {
  * @returns {{passed: boolean, failed?: object[], next: string}}
  */
 export function submit(root, cfg, key, stageId, { actor } = {}) {
-  const t = loadTicket(root, key);
+  const t = forWrite(root, key);
   if (t.status !== 'running') fail(`Ticket ${key} is ${t.status}. Nothing can be submitted now.`, 'NOT_RUNNING');
   if (t.stage !== stageId) fail(`Ticket ${key} is in stage "${t.stage}", not "${stageId}".`, 'WRONG_STAGE');
   if (stageId === 'handoff') return submitRetest(root, cfg, t, { actor });
@@ -274,7 +275,7 @@ export function submit(root, cfg, key, stageId, { actor } = {}) {
 
 /** The Lead re-checked one claim against fresh evidence. */
 export function leadVerify(root, cfg, key, stageId, { claim, evidence, result, note, actor } = {}) {
-  const t = loadTicket(root, key);
+  const t = forWrite(root, key);
   const def = stageDef(root, stageId);
   const st = t.stages[stageId];
   if (t.stage !== stageId || st?.status !== 'awaiting_lead') fail(`Stage "${stageId}" of ${key} is not waiting for the Lead's check.`);
@@ -406,7 +407,7 @@ function nextHandoff(root, cfg, t) {
 
 /** Called by the deploy pack builder once the pack exists. */
 export function markPackReady(root, cfg, key) {
-  const t = loadTicket(root, key);
+  const t = forWrite(root, key);
   const target = t.handoff?.targets[t.handoff.index] || fail(`Ticket ${key} is not in handoff.`);
   target.status = 'pack_ready';
   t.status = 'awaiting_human';
@@ -416,7 +417,7 @@ export function markPackReady(root, cfg, key) {
 
 /** Record the result of a parity check on the current target. */
 export function recordParity(root, cfg, key, result) {
-  const t = loadTicket(root, key);
+  const t = forWrite(root, key);
   const target = t.handoff?.targets[t.handoff.index] || fail(`Ticket ${key} is not in handoff.`);
   if (target.status !== 'deployed') fail(`The human has not confirmed the deploy to ${target.org} yet.`);
   if (!result.ok) {
@@ -470,7 +471,7 @@ function submitRetest(root, cfg, t, { actor }) {
  * agent; it does not count as an attempt and nothing pushes the team on.
  */
 export function block(root, cfg, key, { reason, actor = null, source = 'agent' } = {}) {
-  const t = loadTicket(root, key);
+  const t = forWrite(root, key);
   if (!String(reason || '').trim() || String(reason).trim().length < 15) fail('Give the reason: what failed, with the exact message, and what would fix it.');
   if (['done', 'blocked'].includes(t.status)) fail(`Ticket ${key} is ${t.status}.`);
   const text = redactInside(String(reason).trim(), cfg.safety);
@@ -488,19 +489,17 @@ export function block(root, cfg, key, { reason, actor = null, source = 'agent' }
  * broke, the org did not answer). The second one in a row blocks the ticket.
  */
 export function noteToolFailure(root, cfg, key, label, error) {
-  const t = loadTicket(root, key);
+  const t = forWrite(root, key);
   if (t.status !== 'running') return null;
   const n = ((t.tool_failures ||= {})[label] || 0) + 1;
   t.tool_failures[label] = n;
-  writeJson(layout(root).ticketState(key), t);
+  writeTicket(root, t);
   if (n < 2) return null;
   return block(root, cfg, key, { reason: `"${label}" failed ${n} times in a row: ${String(error.message || error).slice(0, 400)}`, source: 'engine' });
 }
 export function noteToolSuccess(root, key, label) {
-  const f = layout(root).ticketState(key);
-  if (!exists(f)) return;
-  const t = readJson(f);
-  if (t.tool_failures?.[label]) { delete t.tool_failures[label]; writeJson(f, t); }
+  const t = readTicket(root, key);
+  if (t?.tool_failures?.[label]) { delete t.tool_failures[label]; writeTicket(root, t); }
 }
 
 // ------------------------------------------------------------------ human
@@ -511,7 +510,7 @@ function approvalLog(root, rec) {
 
 export const human = {
   approve(root, cfg, key, { note = '', source = 'terminal' } = {}) {
-    const t = loadTicket(root, key);
+    const t = forWrite(root, key);
     if (t.status !== 'awaiting_human' || t.await?.kind !== 'approval') fail(`Nothing on ${key} is waiting for approval (status: ${t.status}${t.await ? `, waiting for: ${t.await.kind}` : ''}).`);
     const def = stageDef(root, t.await.stage);
     t.stages[def.id].status = 'done';
@@ -523,7 +522,7 @@ export const human = {
     return { approved: def.id, ...finishStage(root, cfg, t, def) };
   },
   reject(root, cfg, key, { note = '', source = 'terminal' } = {}) {
-    const t = loadTicket(root, key);
+    const t = forWrite(root, key);
     if (t.status !== 'awaiting_human' || t.await?.kind !== 'approval') fail(`Nothing on ${key} is waiting for approval.`);
     if (!note.trim()) fail('Say why you reject it, so the team can fix exactly that.');
     const def = stageDef(root, t.await.stage);
@@ -538,7 +537,7 @@ export const human = {
     return { rejected: def.id, next: `orgtomo next ${key}` };
   },
   hold(root, cfg, key, { note = '' } = {}) {
-    const t = loadTicket(root, key);
+    const t = forWrite(root, key);
     if (['done', 'hold'].includes(t.status)) fail(`Ticket ${key} is ${t.status}.`);
     t.held = { status: t.status, await: t.await };
     t.status = 'hold';
@@ -546,7 +545,7 @@ export const human = {
     return { hold: true };
   },
   resume(root, cfg, key, { note = '', source = 'terminal' } = {}) {
-    const t = loadTicket(root, key);
+    const t = forWrite(root, key);
     if (t.status === 'hold') {
       t.status = t.held?.status || 'running'; t.await = t.held?.await || null; delete t.held;
       save(root, t, { event: 'resumed' });
@@ -575,7 +574,7 @@ export const human = {
     return { resumed: true, next: `orgtomo next ${key}` };
   },
   answer(root, cfg, key, { id = '', note = '', source = 'terminal' } = {}) {
-    const t = loadTicket(root, key);
+    const t = forWrite(root, key);
     if (t.status !== 'awaiting_human' || !['question', 'not_reproduced'].includes(t.await?.kind)) fail(`Ticket ${key} is not waiting for an answer.`);
     if (!note.trim()) fail('The answer is empty.');
     appendLine(path.join(layout(root).ticketDir(key), 'updates.md'), `\n## ${nowIso().slice(0, 16)} human answer${id ? ` to ${id}` : ''}\n\n${redactInside(note, cfg.safety)}\n`);
@@ -586,7 +585,7 @@ export const human = {
     return { answered: true, next: `orgtomo next ${key}` };
   },
   deployed(root, cfg, key, { org, source = 'terminal' } = {}) {
-    const t = loadTicket(root, key);
+    const t = forWrite(root, key);
     if (t.status !== 'awaiting_human' || t.await?.kind !== 'deploy') fail(`Ticket ${key} is not waiting for a deploy.`);
     if (org !== t.await.org) fail(`Ticket ${key} is waiting for the deploy to "${t.await.org}", not "${org}".`);
     t.handoff.targets[t.handoff.index].status = 'deployed';

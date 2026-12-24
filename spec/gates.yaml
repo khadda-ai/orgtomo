@@ -7,6 +7,8 @@
 #   safety    data, e-mail and posting rules
 #   diff      two things are compared (plan vs build, org vs org, before vs after)
 # impl is the function name in engine/lib/gates.js.
+# A gate is run by a stage (spec/stages.yaml). A gate that is run by a command instead names the file in used_by;
+# a gate that nothing runs fails the repository self-check.
 version: 1
 gates:
   contract:              { type: schema,   impl: contract,             why: "Output matches its contract and the human-readable file exists." }
@@ -33,4 +35,4 @@ gates:
   review-rubric:         { type: lint,     impl: reviewRubric,         why: "Every rubric item is answered; a failed item or blocker forces the verdict to changes." }
   reviewer-independence: { type: lint,     impl: reviewerIndependence, why: "Reviewer runs on a different model from the Builder unless the rule is turned off." }
   comms-safe:            { type: safety,   impl: commsSafe,            why: "Messages are drafts only and contain no address outside the allow list." }
-  lessons-evidence:      { type: evidence, impl: lessonsEvidence,      why: "Every proposed lesson cites at least one recorded observation." }
+  lessons-evidence:      { type: evidence, impl: lessonsEvidence,      used_by: engine/cli.js, why: "Every proposed lesson cites at least one recorded observation." }

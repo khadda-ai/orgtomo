@@ -45,6 +45,10 @@ Some actions are **human only**: approve, reject, hold, resume, answer, deployed
 | `orgtomo human discover-answer <org> <Q id> <text>` | Answer a business discovery question |
 | `orgtomo models refresh` | Read the model list of your own account (needs `ANTHROPIC_API_KEY`) |
 | `orgtomo obsidian install` | Install Obsidian when a package manager can do it; otherwise say where to get it |
+| `orgtomo migrate apply` | Upgrade a workspace made by Orgtomo 0.3: back up the old state, build the store, switch over. Safe to run again |
+| `orgtomo migrate rollback` | Put the state from before the upgrade back. The 0.4 history is kept aside; org changes are listed, not undone |
+| `orgtomo project adopt` | Give a copied workspace its own identity |
+| `orgtomo project forget <project id>` | Remove a workspace from the registry of this machine (the folder is not touched) |
 
 ## Engine commands (agents)
 
@@ -137,6 +141,14 @@ See [HOSTS.md](HOSTS.md).
 `orgtomo learn list | patterns | observations [KEY] | propose <KEY>`  
 `orgtomo people list | show <Name> | brief <Name> ... | propose --person <Name> --note <text> --basis <where>`  
 `orgtomo meetings plan | list | pending | ingest --file <contract.json>` (`--file -` reads standard input)
+
+### Workspace and project
+
+`orgtomo migrate plan` says what an upgrade from Orgtomo 0.3 will do and changes nothing: tickets, evidence numbers, what blocks the upgrade and what is only a warning.  
+`orgtomo migrate status` shows the layout of the workspace, the backups and any history that was kept.  
+`orgtomo project show` prints the identity of this workspace (an opaque id, never a name). `orgtomo project list` lists the workspaces this machine knows.
+
+A workspace of Orgtomo 0.3 can be read before it is upgraded (`status`, `evidence list`, `brain` questions). Anything that changes a ticket answers `MIGRATION_NEEDED` until a human runs `orgtomo migrate apply`. See [MIGRATION.md](MIGRATION.md).
 
 ### Other
 

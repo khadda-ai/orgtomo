@@ -7,6 +7,7 @@
 //
 // The parts live in engine/lib/pages/: html.js (frame and style), svg.js
 // (pictures), stages.js (one body per contract) and story.js (the story).
+import { readTicket, ticketExists } from './ticketstore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { layout } from './paths.js';
@@ -54,7 +55,7 @@ function load(root, cfg, key, opts = {}) {
     cache.set(name, value);
     return value;
   };
-  const rawState = opts.state || readJson(L.ticketState(key), null);
+  const rawState = opts.state || readTicket(root, key);
   let evidence = [];
   try { evidence = clean(listEvidence(root, key)); } catch { evidence = []; }
   let rubric = [];
@@ -173,7 +174,7 @@ export const renderStory = (root, cfg, key, opts = {}) => writeStory(load(root, 
  * A stage that has not passed its checks gets a page marked as a draft.
  */
 export function renderAllPages(root, cfg, key, opts = {}) {
-  if (!exists(layout(root).ticketState(key))) fail(`No ticket ${key}. Open it with: orgtomo ticket open ${key}`, 'NO_TICKET');
+  if (!ticketExists(root, key)) fail(`No ticket ${key}. Open it with: orgtomo ticket open ${key}`, 'NO_TICKET');
   const ctx = load(root, cfg, key, opts);
   const pages = units(ctx).map((u) => renderUnit(ctx, u)).filter(Boolean);
   return { ticket: key, pages, story: writeStory(ctx) };

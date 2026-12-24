@@ -31,8 +31,8 @@ const ticketJson = (extra = {}) => ({ title: 'Escalation reason wrong for medium
 function ticketAt(ws, key, stage) {
   T.openTicket(ws.root, ws.cfg, { key });
   T.importTicket(ws.root, ws.cfg, key, ticketJson());
-  const f = ws.L.ticketState(key);
-  fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), stage }));
+  // The state file is a read model since 0.4; a test puts a ticket into a stage through the engine.
+  T.persist(ws.root, { ...T.loadTicket(ws.root, key), stage });
 }
 
 test('a retrieve goes through a staging folder inside the sfdx project, as the real CLI demands', () => {
@@ -316,7 +316,7 @@ test('the plan names its regression tests and records its self-review; unconfirm
     assert.match(JSON.parse(cli(root, ['baseline', 'check', 'PLN-1']).stdout).errors.join(' '), /CaseServiceTest is named in the plan's regression_tests and was not run/);
     // a strict workspace refuses unconfirmed documentation outright
     setConfigValue(root, 'safety', 'docs.require_verified', true);
-    const t = T.loadTicket(root, 'PLN-1'); t.status = 'running'; t.await = null; t.stages.plan = { status: 'pending', attempts: 0 }; fs.writeFileSync(ws.L.ticketState('PLN-1'), JSON.stringify(t));
+    const t = T.loadTicket(root, 'PLN-1'); t.status = 'running'; t.await = null; t.stages.plan = { status: 'pending', attempts: 0 }; T.persist(root, t);
     r = T.submit(root, loadConfig(root), 'PLN-1', 'plan', { actor: 'planner' });
     assert.match(why('evidence'), /could not be confirmed by fetching the page/);
   } finally { cleanup(ws); }
@@ -459,7 +459,7 @@ test('after a human deploy: an inactive flow is reported, and the pack carries t
     assert.match(par.warnings[0], /newest version in uat \(v4\) is Draft, not Active/);
     writeOut(ws, 'AFT-1', '04-build', { key: 'AFT-1', components: comps, deviations: [], deploy: { org: 'dev', evidence: 'E001' }, unit_tests_added: [], claims: [] });
     writeOut(ws, 'AFT-1', '03-plan', { manual_steps: [], rollback: 'Redeploy the backup.', data_changes: [{ org: 'uat', what: 'Clear the reason on Medium cases stamped by mistake', records: 'open Cases, Priority Medium, reason Auto' }] });
-    const t = T.loadTicket(root, 'AFT-1'); t.handoff = { index: 0, targets: [{ org: 'uat', tool: 'blue-canvas', retest: true, status: 'pending' }] }; fs.writeFileSync(ws.L.ticketState('AFT-1'), JSON.stringify(t));
+    const t = T.loadTicket(root, 'AFT-1'); t.handoff = { index: 0, targets: [{ org: 'uat', tool: 'blue-canvas', retest: true, status: 'pending' }] }; T.persist(root, t);
     const pack = buildPack(root, cfg, 'AFT-1');
     assert.match(fs.readFileSync(path.join(root, pack.dir, 'AFTER-DEPLOY.md'), 'utf8'), /active on the version you just deployed.*`Case_AfterSave_Notify_Owner`/);
     const data = fs.readFileSync(path.join(root, pack.dir, 'DATA-CHANGES.md'), 'utf8');

@@ -1,0 +1,11 @@
+// Commands added since 0.4, one module each. The CLI looks here before its own
+// switch. A command function gets one context object and returns what to print.
+//   fn.noConfig = true   the command also runs when the configuration is invalid
+//   fn.summary           one line for the repository self-check and the help
+import migrate from './migrate.js';
+import project from './project.js';
+
+export const COMMANDS = {
+  migrate,
+  project,
+};

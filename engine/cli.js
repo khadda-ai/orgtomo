@@ -33,6 +33,8 @@ import { obsidianStatus, obsidianInstall } from './lib/obsidian.js';
 import { hostsStatus, changeHosts, hostAbove, host as hostInfo, HOST_IDS, DOCS_ONLY, REAL_HOST } from './lib/hosts/index.js';
 import { main as hostHook } from './lib/hosts/hook-adapter.js';
 import { serve as serveMcp } from './lib/mcp-server.js';
+import { COMMANDS } from './lib/commands/index.js';
+import { GATES } from './lib/gates.js';
 import { exists, readJson, readText, sha256File, fail, OrgtomoError } from './lib/util.js';
 
 const argv = process.argv.slice(2);
@@ -150,7 +152,9 @@ async function run() {
   if (cmd === 'mcp') return serveMcp();
   const root = requireWorkspace();
   if (cmd === 'doctor') return print(doctor(root, { orgs: argv.includes('--orgs') }));
-  const cfg = cmd === 'config' || cmd === 'sync' ? loadConfig(root) : requireConfig(root);
+  const extra = Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
+  const cfg = cmd === 'config' || cmd === 'sync' || extra?.noConfig ? loadConfig(root) : requireConfig(root);
+  if (extra) return print(await extra({ root, cfg, sub, pos, opt, actor, argv, requireHuman, need, list, readInput: () => readInputJson(root, opt) }));
 
   switch (cmd) {
     case 'start': {
@@ -363,13 +367,12 @@ async function run() {
         const retro = readJson(path.join(layout(root).ticketDir(key), '09-retro.json'), null) || fail('09-retro.json not found.');
         const errors = validateContract(retro, 'retro');
         if (errors.length) fail(`09-retro.json is not valid:\n- ${errors.join('\n- ')}`, 'BAD_CONTRACT');
-        const known = new Set(L.listObservations(root).map((o) => o.id));
-        const unknown = [...retro.went_well, ...retro.went_wrong, ...retro.lessons].flatMap((x) => x.observations).filter((id) => !known.has(id));
-        if (unknown.length) fail(`These are not recorded observations: ${[...new Set(unknown)].join(', ')}. A retro may cite only what the engine recorded.`, 'NO_EVIDENCE');
+        const cited = GATES.lessonsEvidence({ root, contract: retro }); // the lessons-evidence gate
+        if (!cited.ok) fail(`These are not recorded observations: ${[...new Set(cited.details.map((d) => d.split(' ')[0]))].join(', ')}. A retro may cite only what the engine recorded.`, 'NO_EVIDENCE');
         const stored = L.proposeLessons(root, cfg, retro.lessons, { by: 'coach' });
         const t = T.loadTicket(root, key);
         (t.stages.close ||= { status: 'pending', attempts: 0 }).retro_done = true;
-        fs.writeFileSync(layout(root).ticketState(key), JSON.stringify(t, null, 2) + '\n');
+        T.persist(root, t);
         sync(root, cfg);
         return print({ stored: stored.map((l) => ({ id: l.id, agent: l.agent, status: l.status, approved_by: l.approved_by })), next: `orgtomo next ${key}` });
       }

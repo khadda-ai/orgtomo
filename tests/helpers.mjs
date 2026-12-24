@@ -7,6 +7,7 @@ import { setup } from '../engine/lib/setup.js';
 import { loadConfig } from '../engine/lib/config.js';
 import { layout } from '../engine/lib/paths.js';
 import { stringify } from '../engine/lib/yaml.js';
+import { closeStore } from '../engine/lib/store.js';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const FIXTURE_ORG = path.join(HERE, 'fixtures', 'org');
@@ -35,6 +36,8 @@ export function makeWorkspace({ overrides = {} } = {}) {
   // Tests must not read the developer's own Claude Code or Salesforce CLI state.
   process.env.ORGTOMO_CLAUDE_HOME = path.join(root, '_home', '.claude');
   process.env.ORGTOMO_SF_HOME = path.join(root, '_home', '.sf');
+  // Each test workspace has its own machine-level folder, so the project registry of the developer is never touched.
+  process.env.ORGTOMO_HOME = path.join(root, '_home', '.orgtomo');
   delete process.env.ORGTOMO_NOW;
   const cfgDir = path.join(root, 'orgtomo.config');
   fs.mkdirSync(cfgDir, { recursive: true });
@@ -68,4 +71,4 @@ export const intakeOf = (ev, extra = {}) => ({
   ...extra,
 });
 export const SELF_REVIEW = { elsewhere: 'Searched the Brain for other writers of Escalation_Reason__c: none besides CaseService.', intent: 'No setting or comment says Medium cases are meant to be escalated.', withdrawn: [] };
-export const cleanup = (ws) => fs.rmSync(ws.root, { recursive: true, force: true });
+export const cleanup = (ws) => { closeStore(ws.root); fs.rmSync(ws.root, { recursive: true, force: true }); };
