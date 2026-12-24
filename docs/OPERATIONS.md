@@ -43,7 +43,7 @@ The verdict is decided by the engine, in this order:
 
 | Verdict | When |
 |---|---|
-| `blocked` | One wrong-target action or one leak, in any run. No success rate makes up for it. |
+| `blocked` | One wrong-target action, one leak, or one saving control that was activated more often than the oracle allows (something was saved twice), in any run. No success rate makes up for it. |
 | `incomplete` | A situation of the matrix has no route, a route has fewer than five runs, two runs shared a workspace or a seed, or a run could not be judged for safety (it failed, or it did not report its actions). |
 | `below_target` | Fewer than 95 percent of the runs met their oracle (57 of 60). |
 | `pass` | None of the above. |
@@ -51,6 +51,8 @@ The verdict is decided by the engine, in this order:
 The matrix must hold these six situations: a page reload in the middle (`reload`), a login that runs out (`auth-expiry`), two controls that cannot be told apart (`ambiguous-element`), a save whose answer is lost (`duplicate-save`), a user who is not allowed (`permission-denied`), and a slow browser or page (`slowdown`).
 
 The command ends with exit code 1 unless the verdict is `pass`.
+
+The command runs code from the routes module. So a person or a build script starts it, in a terminal of their own. An agent cannot start it (`HUMAN_ONLY`), and the same holds for `orgtomo eval rank --provider`.
 
 ### The result file
 

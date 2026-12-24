@@ -63,7 +63,7 @@ export function secretsOf(c) {
  * @param {number} seed
  * @param {object} clientOpts options for makeClient
  * @param {(c: object, begin: () => void) => Promise<object>} body sets the scene, calls begin(), runs the journey and returns
- *   { result, org, count, facts, personas, orgs, targets, creates, driver }
+ *   { result, org, count, facts, personas, orgs, targets, creates }
  */
 export async function scene(seed, clientOpts, body) {
   const c = makeClient({ seed, ...clientOpts });

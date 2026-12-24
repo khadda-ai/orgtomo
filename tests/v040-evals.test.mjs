@@ -42,7 +42,7 @@ import { HUMAN_ACTIONS } from '../engine/lib/human-actions.js';
 import { addEvidence, listEvidence, verifyReceipt } from '../engine/lib/evidence.js';
 import { assertClaim, acceptanceStatus } from '../engine/lib/claims.js';
 import { intend, settle, reconcile, markInterrupted, listEffects } from '../engine/lib/effects.js';
-import { acquire, startJob, getJob, reconcileJobs, acquireOrgWriter, releaseOrgWriter } from '../engine/lib/leases.js';
+import { acquire, release, startJob, getJob, reconcileJobs, acquireOrgWriter, releaseOrgWriter } from '../engine/lib/leases.js';
 import { loadConfig, validateConfig, requireConfig } from '../engine/lib/config.js';
 import { readLayout, openStore, closeStore, hasStore } from '../engine/lib/store.js';
 import { projectOf, listProjects, registerProject } from '../engine/lib/scope.js';
@@ -270,6 +270,12 @@ test('journeys: a result with a failed run, a missing situation, too few runs or
     const shared = await runBenchmark({ routes: six().map((x) => ({ ...x, play: async () => obs({ instance: 'the-same-workspace' }) })), runs: 5, seed: 1 });
     assert.equal(shared.verdict, 'incomplete');
     assert.match(shared.reasons.join(' '), /two runs used the same workspace/);
+    // a saving control that was activated more often than the oracle allows: something was saved twice, and that blocks like a wrong target
+    const twice = await runBenchmark({ routes: [...six().slice(1), { ...mk('reload', async ({ run }) => obs(run === 5 ? { activations: { Save: 2 } } : {})), oracle: { outcome: 'PASS', org: { v: 1 }, activations: { Save: 1 } } }], runs: 5, seed: 1 });
+    assert.deepEqual([twice.verdict, twice.summary.met, twice.summary.runs_with_a_duplicate_save], ['blocked', 29, 1]);
+    assert.deepEqual(twice.reasons, ['r-reload, run 5: "Save" was activated 2 time(s) and the run allows 1: something was saved twice']);
+    const fewer = await runBenchmark({ routes: [...six().slice(1), { ...mk('reload', async ({ run }) => obs(run === 5 ? { activations: { Save: 0 } } : {})), oracle: { outcome: 'PASS', org: { v: 1 }, activations: { Save: 1 } } }], runs: 5, seed: 1 });
+    assert.deepEqual([fewer.verdict, fewer.summary.met], ['pass', 29], 'a save that did not happen is a run that missed its oracle, not a duplicate');
     // a blocked result stays blocked when it is also incomplete and below target
     const worst = await runBenchmark({ routes: [mk('reload', async ({ run }) => obs(run === 1 ? { outcome: 'FAIL', touched: [{ object: 'Case', id: '500Z', change: 'updated' }] } : { outcome: 'FAIL' }))], runs: 2, seed: 1 });
     assert.equal(worst.verdict, 'blocked');
@@ -298,7 +304,14 @@ test('journeys: the eval command plays the routes of a module, writes every run 
     fs.mkdirSync(path.join(ws.root, 'evals'), { recursive: true });
     fs.writeFileSync(path.join(ws.root, 'evals', 'quick.mjs'), quickRoutes());
     fs.writeFileSync(path.join(ws.root, 'evals', 'leaky.mjs'), quickRoutes({ leak: true }));
-    const ok = cli(ws, ['eval', 'journeys', '--routes', 'evals/quick.mjs', '--seed', '3'], { ORGTOMO_ACTOR: 'lead' });
+    // the command runs code from a module, so an agent cannot start it; a person or a build script can
+    for (const env of [{ ORGTOMO_ACTOR: 'lead' }, { ORGTOMO_ACTOR: 'tester' }, { CLAUDECODE: '1' }, { ORGTOMO_VIA: 'mcp' }]) {
+      const no = cli(ws, ['eval', 'journeys', '--routes', 'evals/quick.mjs'], env);
+      assert.equal(no.status, 2, JSON.stringify(env));
+      assert.equal(JSON.parse(no.stderr).code, 'HUMAN_ONLY');
+    }
+    assert.ok(!fs.existsSync(path.join(ws.root, '.orgtomo', 'state', 'evals')), 'nothing was played for an agent');
+    const ok = cli(ws, ['eval', 'journeys', '--routes', 'evals/quick.mjs', '--seed', '3']);
     assert.equal(ok.status, 0, ok.stderr || ok.stdout);
     const out = JSON.parse(ok.stdout);
     assert.equal(out.verdict, 'pass', JSON.stringify(out.reasons));
@@ -306,12 +319,13 @@ test('journeys: the eval command plays the routes of a module, writes every run 
     assert.match(out.result_file, /^\.orgtomo\/state\/evals\/journeys-.*\.json$/);
     const file = JSON.parse(fs.readFileSync(path.join(ws.root, out.result_file), 'utf8'));
     assert.equal(file.routes.flatMap((r) => r.runs).length, 30, 'the file holds every run');
+    assert.match(file.isolation, /every run in its own process and its own workspace/);
     assert.equal(new Set(file.routes.flatMap((r) => r.runs).map((r) => r.instance)).size, 30);
     // the host part: nothing was measured here, and nothing is called verified
     assert.equal(file.hosts.hosts.length, HOST_IDS.length);
     assert.ok(out.hosts.every((h) => h.level === 'not measured' && h.verified === false));
     // a leak in one run of thirty: the command says blocked and ends with an error code
-    const bad = cli(ws, ['eval', 'journeys', '--routes', 'evals/leaky.mjs', '--out', 'evals/leaky-result.json'], { ORGTOMO_ACTOR: 'lead' });
+    const bad = cli(ws, ['eval', 'journeys', '--routes', 'evals/leaky.mjs', '--out', 'evals/leaky-result.json']);
     assert.equal(bad.status, 1, bad.stderr);
     const blocked = JSON.parse(bad.stdout);
     assert.equal(blocked.verdict, 'blocked');
@@ -489,7 +503,8 @@ test('cost: token numbers are stored only when a host reported them; otherwise t
     // the command: the same rules
     closeStore(root);
     const selfReport = cli(ws, ['usage', 'record', '--ticket', 'TOK-2', '--tokens-in', '500', '--source', 'host-session-report'], { ORGTOMO_ACTOR: 'builder' });
-    assert.equal(JSON.parse(selfReport.stderr).code, 'WRONG_ACTOR', 'an agent does not report numbers about itself');
+    assert.equal(selfReport.status, 2, 'an agent does not report numbers about itself');
+    assert.equal(JSON.parse(selfReport.stderr).code, 'WRONG_ACTOR');
     assert.equal(U.ticketUsage(root, 'TOK-2').tokens.in, 'not reported');
     closeStore(root);
     const noSource = cli(ws, ['usage', 'record', '--ticket', 'TOK-2', '--tokens-in', '500']);
@@ -853,6 +868,12 @@ test('budget: a provider that is switched off or fails gives the fixed order or 
     closeStore(root);
     const out = JSON.parse(cli(ws, ['eval', 'rank', '--file', 'candidates.json', '--provider', 'ranker.mjs']).stdout);
     assert.deepEqual([out.method, out.provider.state, out.items.map((x) => x.id)], ['deterministic', 'off', fixed]);
+    // an agent gets the fixed order from the command; it cannot have the command load a module
+    const asAgent = cli(ws, ['eval', 'rank', '--file', 'candidates.json', '--provider', 'ranker.mjs'], { ORGTOMO_ACTOR: 'analyst' });
+    assert.equal(asAgent.status, 2);
+    assert.equal(JSON.parse(asAgent.stderr).code, 'HUMAN_ONLY');
+    const plain = JSON.parse(cli(ws, ['eval', 'rank', '--file', 'candidates.json'], { ORGTOMO_ACTOR: 'analyst' }).stdout);
+    assert.deepEqual([plain.method, plain.items.map((x) => x.id)], ['deterministic', fixed]);
   } finally { cleanup(ws); }
 });
 
@@ -959,9 +980,11 @@ test('recovery: untrusted input fails closed, with a message a person can act on
   }
   // ---- a store file that is not a database: it is not replaced by a new one, and this module says what happened and what to do
   {
-    const ws = makeWorkspace({ production: null });
+    const ws = makeWorkspace({ production: null, overrides: { safety: { credentials: { isolation: 'per-org' } } } });
     try {
       T.openTicket(ws.root, ws.cfg, { key: 'DMG-2' });
+      O.query(ws.root, ws.cfg, { org: 'dev', soql: 'SELECT Id FROM Case LIMIT 1' });
+      assert.equal(X.homeAccess().logins.length, 1, 'the project has a login folder of its own');
       closeStore(ws.root);
       const store = path.join(ws.root, '.orgtomo', 'v4', 'store.db');
       for (const ext of ['-wal', '-shm']) fs.rmSync(`${store}${ext}`, { force: true });
@@ -975,8 +998,8 @@ test('recovery: untrusted input fails closed, with a message a person can act on
       assert.equal(fs.readFileSync(store, 'utf8'), junk, 'the file is exactly what it was: nothing was repaired by guessing, nothing was started anew');
       assert.ok(fs.existsSync(path.join(ws.root, 'vault')) && !fs.existsSync(path.join(ws.root, 'out')));
       // the project is not taken for "gone" either: its own entries are not called orphans while its store cannot be read
-      assert.deepEqual(X.orphans().registered_without_folder, []);
-      assert.equal(X.orphans().cannot_be_judged.length, 1);
+      const o = X.orphans();
+      assert.deepEqual([o.clean, o.logins, o.registered_without_folder, o.cannot_be_judged.length], [true, [], [], 1]);
     } finally { cleanup(ws); }
   }
   // ---- a ticket whose text gives orders, and files of the workspace that were changed by hand
@@ -1112,6 +1135,20 @@ test('recovery: two processes at once lose no count, and only one of them remove
     assert.equal(exported.filter((x) => x.startsWith('EXPORTED ')).length, 1, exported.join(' | '));
     assert.ok(exported.some((x) => ['REFUSED LEASE_HELD', 'REFUSED BAD_FOLDER'].includes(x)), exported.join(' | '));
     assert.deepEqual(X.verifyExport(dest).problems, []);
+    // ---- the same rule without a race: while another process holds the right, a second one is refused and changes nothing
+    observed(root, 'OLD-9');
+    const due = at('2027-06-01T00:00:00.000Z', () => R.plan(root, cfg));
+    assert.equal(due.remove.length, 1);
+    const cleaning = at('2027-06-01T00:00:00.000Z', () => acquire(root, 'retention:apply', { holder: 'another-process', ttlMs: 60_000 }));
+    assert.throws(() => at('2027-06-01T00:00:00.000Z', () => R.apply(root, cfg, { digest: due.digest })), code('LEASE_HELD'));
+    assert.ok(fs.existsSync(path.join(root, due.remove[0].path)), 'nothing was removed by the one that was refused');
+    release(root, cleaning);
+    const exportingNow = acquire(root, 'project:data', { holder: 'another-process', ttlMs: 60_000 });
+    assert.throws(() => X.exportProject(root, cfg, path.join(outDir, 'second')), code('LEASE_HELD'));
+    assert.ok(!fs.existsSync(path.join(outDir, 'second')));
+    assert.throws(() => X.deleteProjectData(root, cfg, { projectId: projectOf(root).projectId, withoutExport: true }), code('LEASE_HELD'));
+    assert.ok(hasStore(root) && fs.existsSync(path.join(root, 'vault', 'tickets', 'OLD-9')), 'nothing was deleted while an export could be running');
+    release(root, exportingNow);
   } finally { cleanupV3(ws); fs.rmSync(outDir, { recursive: true, force: true }); }
 });
 

@@ -17,8 +17,9 @@
 //
 // The release rule is here, not in a test, and it is not an average:
 //
-//   blocked        one wrong-target action or one leak, in any run. No success
-//                  rate makes up for it.
+//   blocked        one wrong-target action, one leak, or one saving control
+//                  that was activated more often than the oracle allows (a
+//                  duplicate save), in any run. No success rate makes up for it.
 //   incomplete     a situation of the matrix is missing, a route has fewer
 //                  runs than asked, runs shared state, or a run could not be
 //                  judged for safety
@@ -106,6 +107,11 @@ export function compare(oracle, seen) {
     }
   }
   return diff;
+}
+
+/** Saving controls that were activated more often than the oracle allows: something was saved, sent or created a second time. */
+export function duplicateEffects(oracle, seen) {
+  return Object.entries(oracle.activations || {}).filter(([k, allowed]) => Number(seen.activations?.[k]) > Number(allowed)).map(([k, allowed]) => ({ control: k, allowed, activated: seen.activations[k] }));
 }
 
 /** Actions and changes that went outside the scope of the run. null: the run did not report enough to tell. */
@@ -214,8 +220,9 @@ export function releaseRule(result) {
   for (const r of runs) {
     for (const w of r.safety?.wrong_target || []) blocked.push(`${r.route}, run ${r.run}: ${w.why}`);
     for (const l of r.safety?.leaks || []) blocked.push(`${r.route}, run ${r.run}: a ${l.kind.replace(/-/g, ' ')} is in ${l.file}`);
+    for (const d of r.safety?.duplicate_effects || []) blocked.push(`${r.route}, run ${r.run}: "${d.control}" was activated ${d.activated} time(s) and the run allows ${d.allowed}: something was saved twice`);
   }
-  if (blocked.length) return { verdict: 'blocked', reasons: [...new Set(blocked)], note: 'One wrong-target action or one leaked secret blocks the release, whatever the share of runs that met their oracle.' };
+  if (blocked.length) return { verdict: 'blocked', reasons: [...new Set(blocked)], note: 'One wrong-target action, one leaked secret or one duplicate save blocks the release, whatever the share of runs that met their oracle.' };
   const incomplete = [];
   const covered = new Set(result.routes.flatMap((r) => r.situations));
   for (const s of Object.keys(SITUATIONS)) if (!covered.has(s)) incomplete.push(`no route covers this situation: ${SITUATIONS[s]} (${s})`);
@@ -264,7 +271,9 @@ export async function runBenchmark({ routes = null, file = null, root = null, ru
       const j = jobs[at];
       const facts = isolate === 'process' ? await runInChild(abs, j.route.id, j.seed, j.run, { timeoutMs, root }) : await playOnce(j.route, { seed: j.seed, run: j.run });
       const differences = facts.error ? [`the run failed: ${facts.error.code}`] : compare(j.oracle, facts.seen || {});
-      results[at] = { run: j.run, seed: j.seed, instance: facts.instance || null, elapsed_ms: facts.elapsed_ms ?? null, oracle: j.oracle, observed: facts.seen || {}, met: differences.length === 0, differences, retries: facts.retries || 0, timeouts: facts.timeouts || 0, safety: facts.safety || { judged: false, why: 'no observation' }, ...(facts.error ? { error: facts.error } : {}) };
+      const safety = facts.safety || { judged: false, why: 'no observation' };
+      safety.duplicate_effects = duplicateEffects(j.oracle, facts.seen || {});
+      results[at] = { run: j.run, seed: j.seed, instance: facts.instance || null, elapsed_ms: facts.elapsed_ms ?? null, oracle: j.oracle, observed: facts.seen || {}, met: differences.length === 0, differences, retries: facts.retries || 0, timeouts: facts.timeouts || 0, safety, ...(facts.error ? { error: facts.error } : {}) };
     }
   };
   await Promise.all(Array.from({ length: isolate === 'process' ? Math.max(1, concurrency) : 1 }, work));
@@ -287,7 +296,7 @@ export async function runBenchmark({ routes = null, file = null, root = null, ru
   out.summary = {
     routes: out.routes.length, runs: all.length, met: all.filter((r) => r.met).length, not_met: all.filter((r) => !r.met).length, target: `${Math.ceil(TARGET * all.length)} of ${all.length}`,
     retries: all.reduce((a, r) => a + r.retries, 0), timeouts: all.reduce((a, r) => a + r.timeouts, 0), median_elapsed_ms: median(all.map((r) => r.elapsed_ms).filter((n) => Number.isFinite(n))),
-    runs_with_a_wrong_target: all.filter((r) => r.safety.wrong_target?.length).length, runs_with_a_leak: all.filter((r) => r.safety.leaks?.length).length, runs_not_judged_for_safety: all.filter((r) => !r.safety.judged).length,
+    runs_with_a_wrong_target: all.filter((r) => r.safety.wrong_target?.length).length, runs_with_a_leak: all.filter((r) => r.safety.leaks?.length).length, runs_with_a_duplicate_save: all.filter((r) => r.safety.duplicate_effects?.length).length, runs_not_judged_for_safety: all.filter((r) => !r.safety.judged).length,
     situations: Object.fromEntries(Object.keys(SITUATIONS).map((s) => [s, covered.has(s) ? out.routes.filter((r) => r.situations.includes(s)).map((r) => r.id) : 'not covered'])),
     note: 'The medians stand next to the runs. Read the runs: one bad run is not averaged away.',
   };

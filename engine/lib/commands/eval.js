@@ -10,10 +10,18 @@ import { assertInside } from '../scope.js';
 import { exists, nowIso, fail } from '../util.js';
 
 const text = (v) => (v === undefined || v === true ? undefined : String(v));
+/**
+ * A routes module and a provider module are code that this command runs. An agent's own commands are looked at by the
+ * guards before they run; code loaded here would not be. So a person or a build script starts these, never an agent.
+ */
+function notForAgents(actor, what) {
+  if (actor || process.env.CLAUDECODE || process.env.ORGTOMO_VIA) fail(`${what} runs code from a module of the workspace. A person or a build script starts it, in a terminal of their own. An agent does not.`, 'HUMAN_ONLY');
+}
 
-/** @param {{root: string, cfg: object, sub: string, pos: string[], opt: object, need: Function, list: Function, readInput: Function}} ctx */
-export default async function evalCommand({ root, cfg, sub, opt, need, list, readInput }) {
+/** @param {{root: string, cfg: object, sub: string, pos: string[], opt: object, actor: string|null, need: Function, list: Function, readInput: Function}} ctx */
+export default async function evalCommand({ root, cfg, sub, opt, actor, need, list, readInput }) {
   if (sub === 'journeys') {
+    notForAgents(actor, 'orgtomo eval journeys');
     const file = need(text(opt.routes), '--routes <module that exports the routes>');
     const runs = opt.runs === undefined ? RUNS : Number(opt.runs);
     const result = await runBenchmark({ file, root, runs, seed: opt.seed === undefined ? 1 : Number(opt.seed), only: list(opt.route).length ? list(opt.route).map(String) : null });
@@ -35,6 +43,7 @@ export default async function evalCommand({ root, cfg, sub, opt, need, list, rea
     const items = readInput();
     let provider = null;
     if (text(opt.provider)) {
+      notForAgents(actor, 'orgtomo eval rank --provider');
       const abs = assertInside(root, text(opt.provider), 'provider module');
       if (!exists(abs)) fail(`The provider module ${opt.provider} is not there.`, 'NOT_FOUND');
       const mod = await import(pathToFileURL(abs).href);
