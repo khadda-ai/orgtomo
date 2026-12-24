@@ -90,33 +90,35 @@ export function cliArgs(name, a = {}) {
 
 /** Commands that only read. `true`: every form of the command; a list: these sub-commands (undefined = no sub-command). */
 const READS = {
-  version: true, help: true, status: true, next: true, scope: true, doctor: true,
+  version: true, help: true, status: true, next: true, doctor: true,
   contract: ['show'], evidence: ['list', 'show'], claim: [undefined, 'list', 'show', 'status'], jobs: [undefined, 'list'], effects: [undefined, 'list', 'show'],
-  brain: ['find', 'card', 'links', 'neighbors', 'runs-on', 'impact', 'unknowns', 'health', 'map', 'graph-tests', 'status', 'search', 'fact', 'object', 'tests', 'drift'],
+  brain: ['find', 'card', 'links', 'neighbors', 'runs-on', 'impact', 'unknowns', 'map', 'graph-tests', 'status', 'search', 'fact', 'object', 'tests', 'drift'],
   hosts: [undefined, 'list', 'conformance', 'fixture'], skills: [undefined, 'inventory', 'owners', 'settings', 'route', 'controls', 'candidate'],
   models: [undefined, 'list', 'catalogue'], people: ['list', 'show', 'brief'], meetings: ['plan', 'list', 'pending'], learn: ['list', 'patterns', 'observations'],
-  discover: [undefined, 'status', 'next'], browser: [undefined, 'status'], project: [undefined, 'show', 'list'], migrate: [undefined, 'status', 'plan'],
+  discover: [undefined, 'status', 'next'], browser: [undefined, 'status'], migrate: [undefined, 'status', 'plan'],
   org: ['info', 'query', 'verify'], config: ['show'], obsidian: [undefined, 'status'],
 };
 /** Commands of the ticket workflow that change something. Open in strict mode only on a host verified with its guards in a sandbox. */
 const WORKFLOW = {
   submit: true, verify: true, block: true, story: true, baseline: true, ticket: ['open', 'import'], evidence: ['brain', 'doc', 'file'],
-  org: ['retrieve', 'backup', 'deploy', 'apex-run', 'test', 'canary', 'read'], brain: ['build', 'retrieve', 'sync', 'pack', 'witness', 'xray'],
+  org: ['retrieve', 'backup', 'deploy', 'apex-run', 'test', 'canary', 'read'], brain: ['build', 'retrieve', 'sync', 'pack', 'witness', 'xray', 'health'],
   claim: ['assert'], effects: ['reconcile', 'interrupted'], jobs: ['reconcile'], handoff: ['pack', 'parity'], learn: ['propose'], people: ['propose'],
   meetings: ['ingest'], discover: ['run', 'check'], browser: ['login'], skills: ['run'],
 };
 const inTable = (table, [cmd, sub]) => table[cmd] === true || (Array.isArray(table[cmd]) && table[cmd].includes(sub && !String(sub).startsWith('--') ? sub : undefined));
-/** "read", "workflow", or "closed" (a human action, configuration, or a command this list does not know). */
-export const commandClass = (args) => (inTable(READS, args) ? 'read' : inTable(WORKFLOW, args) ? 'workflow' : 'closed');
-
-const TICKET = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
-/** The ticket a command is about, when it names one that exists in this workspace. */
-function ticketIn(root, args) {
-  const words = args.flatMap((w, i) => (w === '--ticket' ? [] : [String(w).replace(/^--ticket=/, '')])).filter((w) => TICKET.test(w));
-  if (!words.length) return null;
-  const known = new Set(listTickets(root).map((t) => t.key));
-  return words.find((w) => known.has(w)) || null;
+/**
+ * "read", "workflow", or "closed" (a human action, configuration, or a command this list does not know).
+ * A reading command that is told to contact every org, or to read a folder the caller names, is not a plain read.
+ */
+export function commandClass(args) {
+  if (args.some((w) => /^--plugin-dir(=|$)/.test(String(w)))) return 'closed';
+  if (args[0] === 'doctor' && args.includes('--orgs')) return 'workflow';
+  return inTable(READS, args) ? 'read' : inTable(WORKFLOW, args) ? 'workflow' : 'closed';
 }
+
+const TICKET = /^[A-Za-z][A-Za-z0-9_]*-[0-9]+$/;
+/** Every word of a command that looks like a ticket key, wherever it stands (the command line reads a key in any position). */
+const ticketWords = (args) => [...new Set(args.map((w) => String(w).replace(/^--ticket=/, '')).filter((w) => TICKET.test(w)))];
 
 /**
  * Strict mode: is this command open, and as which role does it run? The role is
@@ -131,16 +133,23 @@ export function strictGate(ctx, args, stated) {
   const shown = `orgtomo ${args[0]}${sub}`;
   if (kind === 'closed') return refuse(`"${shown}" is not open through this server in strict mode. It is a human action, a configuration change or a command outside the ticket workflow. A human runs it in a terminal.`, 'HUMAN_ONLY');
   if (kind === 'workflow' && ctx.access !== 'workflow') return refuse(`"${shown}" changes something, and this server is read-only for this host. ${ctx.why || ''} Nothing was run, and nothing is run another way. A human does this step, or verifies the host first: orgtomo hosts conformance`.replace(/\s+/g, ' '), 'READ_ONLY_HOST');
-  const key = ticketIn(ctx.root, args);
+  // One call is about one ticket, and the ticket is one that exists, spelled as it is. Otherwise the role of one ticket could be used on another.
+  const words = ticketWords(args);
+  const known = new Set(listTickets(ctx.root).map((t) => t.key));
+  const opening = args[0] === 'ticket' && args[1] === 'open';
+  const recorded = kind === 'workflow' || args.some((w) => /^--ticket(=|$)/.test(String(w)));
+  if (words.length > 1) return refuse(`This call names more than one ticket (${words.join(', ')}). One call is about one ticket.`, 'MIXED_TICKETS');
+  if (words.length && !known.has(words[0]) && !opening && recorded) return refuse(`There is no ticket ${words[0]} in this workspace (keys are spelled exactly as they were opened).`, 'NO_TICKET');
+  const key = words.length && known.has(words[0]) ? words[0] : null;
   let due = [];
   if (key) { try { due = [...new Set((nextStep(ctx.root, ctx.cfg, key).do || []).map((s) => s.who).filter((w) => w && w !== 'human'))]; } catch { due = []; } }
+  if (opening && !key) due = ['lead']; // a new ticket is opened by the Lead
   const said = stated === undefined || stated === null || stated === '' ? null : String(stated) === 'tomo-lead' ? 'lead' : String(stated);
   if (said === 'human') return refuse(`"actor" must be one of your team's roles. Got "${stated}".`, 'WRONG_ACTOR');
   if (said && due.includes(said)) return { actor: said };
   // A role the engine did not name is not taken from the caller. For a read it does not matter who asks; for anything recorded or changed it does.
-  const recorded = kind === 'workflow' || (args[0] === 'org' && args[1] === 'query' && key);
   if (said && recorded) return refuse(`In strict mode the engine decides the role, not the caller. ${key ? `On ${key} it is now the turn of: ${due.join(', ') || 'the human'}.` : 'This call names no ticket, so no role is due.'} The role "${said}" was not taken.`, 'WRONG_ACTOR');
-  if (kind === 'workflow' && !due.length) return refuse(key ? `On ${key} it is the human's turn. No agent role may change it now.` : `"${shown}" needs a ticket whose turn it is.`, 'WRONG_ACTOR');
+  if (recorded && !due.length) return refuse(key ? `On ${key} it is the human's turn. No agent role may change it or add to its record now.` : `"${shown}" needs a ticket whose turn it is.`, 'WRONG_ACTOR');
   return { actor: due[0] || NO_ROLE };
 }
 
@@ -149,8 +158,10 @@ export function serverContext(env = process.env) {
   const root = findWorkspace();
   let cfg = null;
   let problem;
-  if (root) { try { const c = loadConfig(root); const { errors } = validateConfig(c); if (errors.length) problem = `The configuration of this workspace is not valid: ${errors[0]}`; else cfg = c; } catch (e) { problem = e.message; } }
-  const mode = mcpMode(cfg, env);
+  let raw = null;
+  if (root) { try { raw = loadConfig(root); const { errors } = validateConfig(raw); if (errors.length) problem = `The configuration of this workspace is not valid: ${errors[0]}`; else cfg = raw; } catch (e) { problem = e.message; } }
+  // The mode is read from the configuration as it is written, also when another part of it is not valid. When it cannot be read at all, strict.
+  const mode = root && !raw ? 'strict' : mcpMode(raw, env);
   const host = HOST_IDS.includes(env.ORGTOMO_HOST) ? env.ORGTOMO_HOST : null;
   let a = { access: 'compatible', level: 'generated' };
   if (mode === 'strict') { try { a = root && cfg ? hostAccess(root, cfg, host, mode) : { access: 'read-only', level: 'generated', why: 'The workspace cannot be read.' }; } catch (e) { a = { access: 'read-only', level: 'generated', why: `The level of this host could not be read (${e.message}).` }; } }

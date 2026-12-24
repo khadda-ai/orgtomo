@@ -102,7 +102,7 @@ export function fitToSize(answer, listKey, max = MAX_CHARS) {
 const ticketOf = (root, key) => loadTicket(root, key);
 const orgOf = (root, cfg, name) => {
   const org = name || packOrg(root, cfg);
-  if (!cfg.orgs?.orgs?.[org]) fail(`"${org}" is not an org of this workspace. Known: ${Object.keys(cfg.orgs?.orgs || {}).join(', ')}.`, 'UNKNOWN_ORG');
+  if (!Object.hasOwn(cfg.orgs?.orgs || {}, org)) fail(`"${org}" is not an org of this workspace. Known: ${Object.keys(cfg.orgs?.orgs || {}).join(', ')}.`, 'UNKNOWN_ORG');
   return org;
 };
 const turn = (root, cfg, key) => { const n = nextStep(root, cfg, key); return { status: n.status, stage: n.stage, awaiting: n.awaiting || null, say: n.say, do: (n.do || []).map((s) => ({ who: s.who, action: s.action === 'spawn' ? `work on stage "${n.stage}"` : String(s.action || '').split('\n')[0].slice(0, 300), ...(s.then ? { then: s.then } : {}), ...(s.optional ? { optional: true } : {}) })) }; };
@@ -148,16 +148,15 @@ const DEFS = {
       if (a.id) {
         const r = getReceipt(root, a.ticket, a.id) || fail(`No receipt ${a.id} on ${a.ticket}.`, 'NO_RECEIPT');
         const v = verifyReceipt(root, a.ticket, a.id);
-        const text = v.ok ? JSON.stringify(v.payload ?? null, null, 1) : '';
+        const text = v.ok ? JSON.stringify(v.payload ?? null) : '';
         const from = Math.min(a.payload_offset || 0, text.length);
-        const room = Math.max(1000, MAX_CHARS - 2000);
-        const part = text.slice(from, from + room);
-        const more = from + part.length < text.length;
-        return {
-          receipt: { id: r.id, kind: r.kind, org: r.org, actor: r.actor, at: r.at, ok: r.ok, status: r.status, summary: r.summary, command: r.command, scope: r.scope },
-          sound: v.ok, ...(v.ok ? {} : { not_sound_because: v.reason }),
-          payload: { text: part, offset: from, shown: part.length, total: text.length, truncated: more, next: more ? { payload_offset: from + part.length } : null, ...(more ? { note: `The saved result is ${text.length} characters; ${part.length} are here. For the next part call again with payload_offset ${from + part.length}.` } : {}) },
-        };
+        const head = { receipt: { id: r.id, kind: r.kind, org: r.org, actor: r.actor, at: r.at, ok: r.ok, status: r.status, summary: String(r.summary || '').slice(0, 400), command: String(r.command || '').slice(0, 1000), scope: r.scope }, sound: v.ok, ...(v.ok ? {} : { not_sound_because: v.reason }) };
+        // The text is sent inside JSON, where a quote or a line break takes two characters. So the part is sized by what the answer weighs, not by its own length.
+        const build = (n) => { const part = text.slice(from, from + n); const more = from + part.length < text.length; return { ...head, payload: { text: part, offset: from, shown: part.length, total: text.length, truncated: more, next: more ? { payload_offset: from + part.length } : null, ...(more ? { note: `The saved result is ${text.length} characters; ${part.length} are here. For the next part call again with payload_offset ${from + part.length}.` } : {}) } }; };
+        let n = Math.max(200, MAX_CHARS - 1500);
+        let out = build(n);
+        while (n > 200 && JSON.stringify({ tool: 'orgtomo_evidence', ok: true, ...out }).length > MAX_CHARS - 50) { n = Math.max(200, Math.floor(n * 0.8)); out = build(n); }
+        return out;
       }
       const all = listReceipts(root, a.ticket).filter((r) => !a.kind || r.kind === a.kind).map((r) => ({ id: r.id, kind: r.kind, org: r.org, actor: r.actor, at: r.at, ok: r.ok, status: r.status, summary: r.summary }));
       const { items, page } = pageOf(all, a);
@@ -228,15 +227,18 @@ const DEFS = {
       const need = (k) => a[k] || fail(`question "${a.question}" needs "${k}".`, 'BAD_ARGUMENT');
       const limit = a.limit || 25;
       const base = { question: a.question, org };
-      if (a.question === 'find') { const r = G.findAll(root, org, need('words'), { limit: MAX_ITEMS * 5 }); const { items, page } = pageOf(r.items, a); return { ...base, items, page: { ...page, total: Math.max(r.total, page.total) } }; }
+      // The map hands out at most 500 matches for one search. When there are more, the answer says so instead of ending as if that were all.
+      const capped = (page, total, got) => (total > got && !page.next ? { ...page, total, truncated: true, note: `${total} match, and only the first ${got} can be paged through. Use more exact words to see the rest.` } : { ...page, total: Math.max(total, page.total) });
+      if (a.question === 'find') { const r = G.findAll(root, org, need('words'), { limit: MAX_ITEMS * 5 }); const { items, page } = pageOf(r.items, a); return { ...base, items, page: capped(page, r.total, r.items.length) }; }
       if (a.question === 'card') return { ...base, answer: G.card(root, org, need('ref')) };
       if (a.question === 'links') { const r = G.links(root, org, need('ref'), { dir: a.dir || 'both', kind: a.kind, limit: Math.min(limit, MAX_ITEMS), offset: a.offset || 0 }); const end = (a.offset || 0) + r.shown; return { ...base, ref: r.ref, dir: r.dir, kind: r.kind, items: r.items, page: { offset: a.offset || 0, shown: r.shown, total: r.total, truncated: end < r.total, next: end < r.total ? { offset: end } : null, ...(end < r.total ? { note: `Showing ${r.shown} of ${r.total}. For the next part call again with offset ${end}.` } : {}) } }; }
-      if (a.question === 'neighbors') { const r = G.neighborhood(root, org, need('ref'), { limit: Math.min(limit, MAX_ITEMS) }); return { ...base, answer: { center: r.center, nodes: r.nodes, total: r.total }, items: r.edges, page: { offset: 0, shown: r.edges.length, total: r.total.in + r.total.out, truncated: r.truncated > 0, next: null, ...(r.truncated > 0 ? { note: `${r.truncated} more link(s) are not in this picture. Ask question "links" with the same ref to page through all of them.` } : {}) } }; }
+      if (a.question === 'neighbors') { const r = G.neighborhood(root, org, need('ref'), { limit: MAX_ITEMS }); const { items, page } = pageOf(r.edges, a); const names = new Set(items.flatMap((e) => [e.src, e.dst])); return { ...base, answer: { center: r.center, nodes: r.nodes.filter((n) => names.has(n.ref)), total: r.total }, items, page: r.truncated > 0 && !page.next ? { ...page, total: r.total.in + r.total.out, truncated: true, note: `${r.truncated} more link(s) are not in this picture. Ask question "links" with the same ref to page through all of them.` } : page }; }
       if (a.question === 'runs-on') { const r = G.runsOn(root, org, need('object'), a.event || 'update'); const flat = r.steps.flatMap((s) => s.items.map((x) => ({ step: s.step, step_title: s.title, ...x }))); const { items, page } = pageOf(flat, a); return { ...base, answer: { object: r.object, event: r.event, components: r.components, steps: r.steps.map((s) => ({ step: s.step, title: s.title, ordered: s.ordered, order_matters: s.order_matters, note: s.note || undefined, items: s.items.length })), not_covered: r.not_covered, source: r.source, built_at: r.built_at, how_to_read: r.how_to_read }, items, page }; }
       if (a.question === 'tests') { const r = G.testsOf(root, org, [need('ref')]); const { items, page } = pageOf(Object.values(r.by_component)[0] || [], a); return { ...base, ref: Object.keys(r.by_component)[0], items, page }; }
-      if (a.question === 'unknowns') { const r = G.unknownsOf(root, org, a.ref, { limit: MAX_ITEMS * 5 }); if (a.ref) { const { items, page } = pageOf(r.unknowns, a); return { ...base, ref: r.ref, answer: { in_source: r.in_source, flags: r.flags, also: r.also }, items, page }; } return { ...base, answer: { total: r.total, not_retrieved: r.not_retrieved, coverage_notes: r.coverage_notes }, items: r.by_kind, page: { offset: 0, shown: r.by_kind.length, total: r.by_kind.length, truncated: false, next: null } }; }
+      if (a.question === 'unknowns') { const r = G.unknownsOf(root, org, a.ref, { limit: MAX_ITEMS * 5 }); if (a.ref) { const { items, page } = pageOf(r.unknowns, a); return { ...base, ref: r.ref, answer: { in_source: r.in_source, flags: r.flags, also: r.also }, items, page: r.unknowns.length >= MAX_ITEMS * 5 && !page.next ? { ...page, truncated: true, note: `Only the first ${r.unknowns.length} places can be paged through; there may be more.` } : page }; } const { items, page } = pageOf(r.by_kind, a); return { ...base, answer: { total: r.total, not_retrieved: r.not_retrieved.slice(0, MAX_ITEMS), coverage_notes: r.coverage_notes.slice(0, MAX_ITEMS) }, items, page }; }
       const m = G.graphSummary(root, org);
-      return { ...base, answer: { built_at: m.built_at, nodes: m.nodes, in_source: m.in_source, edges: m.edges, by_kind: m.by_kind, by_confidence: m.by_confidence, unknowns: m.unknowns, second_witness: m.second_witness, health: m.health }, items: m.coverage, page: { offset: 0, shown: m.coverage.length, total: m.coverage.length, truncated: false, next: null } };
+      const { items, page } = pageOf(m.coverage, a);
+      return { ...base, answer: { built_at: m.built_at, nodes: m.nodes, in_source: m.in_source, edges: m.edges, by_kind: m.by_kind, by_confidence: m.by_confidence, unknowns: m.unknowns, second_witness: m.second_witness, health: m.health }, items, page };
     },
   },
   orgtomo_impact: {

@@ -31,7 +31,8 @@ import { HUMAN_ACTIONS } from './human-actions.js';
 import { skillDispatch } from './skills-route.js';
 import { exists, readText, readJson, writeJson, readJsonl, appendLine, nowIso, now, OrgtomoError } from './util.js';
 
-const READ_ONLY = new Set(['cat', 'head', 'tail', 'less', 'grep', 'rg', 'ls', 'find', 'wc', 'stat', 'diff', 'jq', 'cd', 'pwd', 'echo', 'sort', 'uniq', 'cut', 'tree', 'file', 'true']);
+// What may stand next to an engine command in one line. Only tools that cannot write or start anything: an allowed line is approved as a whole.
+const READ_ONLY = new Set(['cat', 'head', 'tail', 'grep', 'rg', 'ls', 'wc', 'stat', 'jq', 'cd', 'pwd', 'echo', 'cut', 'file', 'true']);
 const TICKET_RE = /\b[A-Z][A-Z0-9_]*-[0-9]+\b/g;
 const FEATURE_ALIASES = {
   lite: ['features', 'lite_path'], learning: ['features', 'self_learning.enabled'], meetings: ['features', 'meetings.enabled'], people: ['features', 'people_profiles.enabled'],

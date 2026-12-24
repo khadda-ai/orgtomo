@@ -497,8 +497,8 @@ test('guards: an agent cannot steer the engine through its own variables, and a 
       if (!v.startsWith('ORGTOMO_SF_BIN')) assert.match(r.reason, new RegExp(`set by the engine, never by a command \\(${v.split('=')[0]}\\)`));
     }
     assert.equal(sh('export ORGTOMO_NOW=2099-01-01T00:00:00Z').decision, 'deny');
-    // a stack trace for an internal error is harmless
-    assert.equal(sh('ORGTOMO_DEBUG=1 orgtomo status').decision, 'allow');
+    // no exception, not even for the variable that only prints a stack trace: a person sets that in a terminal of their own
+    assert.equal(sh('ORGTOMO_DEBUG=1 orgtomo status').decision, 'deny');
     assert.equal(sh('orgtomo status').decision, 'allow');
     // the contract check looks at the fields a contract really has
     const schema = { $id: 'sample', type: 'object', required: ['key', 'constructor'], additionalProperties: false, properties: { key: { type: 'string' }, constructor: { type: 'string' } } };
