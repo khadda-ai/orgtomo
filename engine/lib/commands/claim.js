@@ -4,7 +4,7 @@ import { loadTicket } from '../ticket.js';
 import { fail } from '../util.js';
 
 const text = (v) => (v === undefined || v === true ? undefined : String(v));
-/** --expected takes JSON ("null", "\"Auto\"", "3", "true"); text that is not JSON is taken as a string. */
+/** --expected takes JSON ("null", "\"Auto\"", "3", "true"); text that is not JSON is taken as a string. Left out, the engine refuses every operator that compares with a value. */
 const parseExpected = (v) => { if (v === undefined || v === true) return undefined; try { return JSON.parse(v); } catch { return String(v); } };
 
 /** @param {{root: string, sub: string, pos: string[], opt: object, actor: string|null, need: Function, list: Function}} ctx */

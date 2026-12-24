@@ -61,6 +61,18 @@ const COMPARE = {
   changed: (a) => isPair(a) && !same(a.before, a.after),
   unchanged: (a) => isPair(a) && same(a.before, a.after),
 };
+/**
+ * A comparison says what it compares with. Without this, "equals" with nothing given would pass on every empty field
+ * and "contains" with an empty text on every value. A claim that does not say it is refused; nothing is stored.
+ */
+function needExpected(op, e) {
+  if (['is_null', 'not_null', ...TWO_READINGS].includes(op)) return;
+  if (e === undefined) fail(`"${op}" compares with an expected value, and none was given (--expected <JSON>, for example --expected '"Auto"' or --expected null). To check that a field is empty, use is_null.`, 'BAD_CLAIM');
+  if (['contains', 'not_contains'].includes(op) && (e === null || e === '')) fail(`"${op}" needs a text to look for (--expected '"Auto"'). An empty text is part of every value, so the check would say nothing.`, 'BAD_CLAIM');
+  if (op === 'in' && !(Array.isArray(e) && e.length)) fail('"in" needs a list of the values that are allowed (--expected \'["New","Working"]\').', 'BAD_CLAIM');
+  if (['gte', 'lte'].includes(op) && !(typeof e === 'number' && Number.isFinite(e))) fail(`"${op}" needs a number to compare with (--expected 3).`, 'BAD_CLAIM');
+  if (['count_equals', 'count_gte'].includes(op) && !(Number.isInteger(e) && e >= 0)) fail(`"${op}" needs a number of rows to compare with (--expected 0, --expected 3).`, 'BAD_CLAIM');
+}
 /** Operators that compare a value with the value the same receipt holds from before. */
 const TWO_READINGS = ['changed', 'unchanged'];
 /** Two readings of one field, as a record read made with an earlier read gives them. */
@@ -174,6 +186,7 @@ export function assertClaim(root, key, c, { actor = null } = {}) {
   if (!String(c.subject || '').trim()) fail('A claim names its subject: the record, the test or the component it is about.', 'BAD_CLAIM');
   if (!OPERATORS.includes(c.operator)) fail(`operator must be one of ${OPERATORS.join(', ')}.`, 'BAD_CLAIM');
   if (!/^E[0-9]{3,}$/.test(String(c.receipt || ''))) fail('A claim names the receipt that shows it (E###).', 'BAD_CLAIM');
+  needExpected(c.operator, c.expected);
   if (actor === 'builder') fail('The Builder does not check its own work. A claim is asserted by the Tester, the Lead or a human.', 'WRONG_ACTOR');
   const holds = [];
   let actual;
