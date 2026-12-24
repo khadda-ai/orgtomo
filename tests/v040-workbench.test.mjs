@@ -184,6 +184,11 @@ test('demo: nothing in a demo can be taken for real evidence, and the simulation
   try {
     r = sim({ [DEMO_ROOT_ENV]: real.root }, ...q);
     assert.deepEqual([r.status, r.out.name], [1, 'OrgtomoDemoOnly'], 'a workspace that is not a demo gets no answer');
+    // ... also when somebody copies the state of a simulation into it: the mark in the layout file is what counts
+    fs.cpSync(path.join(root, '.orgtomo', 'demo'), path.join(real.root, '.orgtomo', 'demo'), { recursive: true });
+    r = sim({ [DEMO_ROOT_ENV]: real.root }, ...q);
+    assert.deepEqual([r.status, r.out.name, r.out.result], [1, 'OrgtomoDemoOnly', null]);
+    assert.match(r.out.message, /The folder it was pointed at is not a demo project, so nothing is answered\./);
     assert.equal(isDemo(real.root), false);
     assert.deepEqual(demoProblems(real.root), []);
     // a project that is not a demo never runs the simulation, also when the environment names it
