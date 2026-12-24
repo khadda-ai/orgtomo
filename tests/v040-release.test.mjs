@@ -162,7 +162,7 @@ test('preflight: private words, secrets, a protected branch, a branch behind its
   // the rules, on text
   // (the sample path is put together here, so that this file does not hold one itself)
   assert.deepEqual(scanText(`const home = "/${'Users'}/dana/project";`), ['a path of a person\'s machine (macOS)']);
-  assert.deepEqual(scanText('-----BEGIN RSA PRIVATE KEY-----'), ['a private key']);
+  assert.deepEqual(scanText(`-----BEGIN RSA ${'PRIVATE'} KEY-----`), ['a private key']);
   assert.deepEqual(scanText(`sid=00D${'5'.repeat(15)}!${'A'.repeat(40)}`), ['a Salesforce session id']);
   assert.deepEqual(scanText(`token: ghp_${'a'.repeat(36)}`), ['a GitHub token']);
   assert.deepEqual(scanText('an ordinary sentence about /usr/local and example.test'), []);
@@ -210,8 +210,16 @@ test('preflight: private words, secrets, a protected branch, a branch behind its
     assert.match(all, /1 file\(s\) are changed or new and not committed: scratch\.txt/);
     assert.ok(!all.includes('ghp_'), 'a finding never repeats the secret it found');
     assert.deepEqual(scanTree(dir).length, 2);
+    // a test fixture may hold a secret-shaped value that says of itself that it is made up; the same value outside tests/ is reported
+    fs.mkdirSync(path.join(dir, 'tests'));
+    const made = `00D${'0'.repeat(12)}AAA!AQ0AQNotARealSessionValue.ForTestsOnly_0001`;
+    fs.writeFileSync(path.join(dir, 'tests', 'trace.json'), JSON.stringify({ cookie: made }));
+    fs.writeFileSync(path.join(dir, 'tests', 'leak.json'), JSON.stringify({ cookie: `00D${'0'.repeat(12)}AAA!${'Q'.repeat(40)}` }));
+    fs.writeFileSync(path.join(dir, 'lib', 'trace.json'), JSON.stringify({ cookie: made }));
+    git(dir, 'add', '-A'); git(dir, 'commit', '-q', '-m', 'test: fixtures');
+    assert.deepEqual(scanTree(dir).filter((p) => /session id/.test(p)).sort(), ['lib/trace.json: holds a Salesforce session id', 'tests/leak.json: holds a Salesforce session id']);
     assert.equal(scanCommits(dir, 'develop').length, 1);
-    assert.equal(branchState(dir, 'develop').ahead, 2);
+    assert.equal(branchState(dir, 'develop').ahead, 3);
     // an unknown base is a problem, not a pass
     assert.ok(preflight(dir, { base: 'origin/nowhere', pack: false }).problems.some((p) => /the base "origin\/nowhere" is not known here/.test(p)));
     // the base moved on: the branch is behind

@@ -39,6 +39,14 @@ export const SECRET_PATTERNS = [
 ];
 /** Files that hold these patterns on purpose (the scanners themselves). */
 const SELF = ['scripts/preflight.mjs', 'scripts/check.mjs'];
+/** Third-party files are kept exactly as they were published (a licence names its author). */
+const THIRD_PARTY = /^engine\/vendor\//;
+/**
+ * A test of a filter needs something to filter. Under tests/ a secret-shaped value is accepted when the value itself
+ * says that it is made up. Anywhere else, and for any value that does not say so, it is reported.
+ */
+const MADE_UP = /NotAReal|ForTestsOnly|OnlyForThisTest|MadeUpForATest/i;
+const saysMadeUp = (text, re) => { const hits = text.match(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`)) || []; return hits.length > 0 && hits.every((h) => MADE_UP.test(h)); };
 
 export const extraPatterns = (list = process.env.ORGTOMO_FORBIDDEN_STRINGS || '') => String(list).split(',').map((s) => s.trim()).filter(Boolean)
   .map((s) => [new RegExp(s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), `the word "${s}" (listed in ORGTOMO_FORBIDDEN_STRINGS)`]);
@@ -56,10 +64,11 @@ export function scanTree(root, { patterns = [...SECRET_PATTERNS, ...extraPattern
   if (listed === null) return [`${root} is not a git repository, so its tracked files cannot be listed`];
   const out = [];
   for (const f of listed.split('\0').filter(Boolean)) {
-    if (/\.(png|jpe?g|gif|ico|woff2?)$/i.test(f) || SELF.includes(f)) continue;
+    if (/\.(png|jpe?g|gif|ico|woff2?)$/i.test(f) || SELF.includes(f) || THIRD_PARTY.test(f)) continue;
     const abs = path.join(root, f);
     if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) continue;
-    for (const what of scanText(fs.readFileSync(abs, 'utf8'), patterns)) out.push(`${f}: holds ${what}`);
+    const text = fs.readFileSync(abs, 'utf8');
+    for (const [re, what] of patterns) if (re.test(text) && !(f.startsWith('tests/') && saysMadeUp(text, re))) out.push(`${f}: holds ${what}`);
     for (const what of scanText(f, patterns)) out.push(`${f}: its name holds ${what}`);
   }
   return out;
