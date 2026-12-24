@@ -149,6 +149,17 @@ export const HOSTS = {
 };
 
 export const HOST_IDS = Object.keys(HOSTS);
+
+/**
+ * How far a host was really tried in a workspace (hosts/conformance.js sets this when it is loaded;
+ * this file imports nothing from there, because the configuration loader imports this file).
+ * Without it every host is shown at the lowest level, "generated".
+ */
+let conformanceOf = null;
+export const useConformance = (fn) => { conformanceOf = fn; };
+/** The engine's MCP server trusts the role a caller states ("compatible") or decides it itself ("strict"). */
+export const MCP_MODES = ['compatible', 'strict'];
+export const mcpMode = (cfg, env = process.env) => (env.ORGTOMO_MCP_MODE === 'strict' || cfg?.features?.mcp?.mode === 'strict' ? 'strict' : 'compatible');
 /** Claude Code files are always written: they are what the engine was built on. */
 export const BASE_HOST = 'claude-code';
 
@@ -268,10 +279,19 @@ export function hostsStatus(root, cfg, env = process.env) {
         gets: h.gets,
         files: on ? { present: h.files.filter((f) => fileState(root, f)).map((f) => f.path), missing: h.files.filter((f) => !fileState(root, f)).map((f) => f.path) } : null,
         tested: h.tested ? REAL_HOST : DOCS_ONLY,
+        conformance: conformanceLine(root, cfg, id),
         limits: h.limits,
       };
     }),
   };
+}
+
+/** The level of one host in this workspace, short. "generated" unless a person recorded a real run (orgtomo hosts conformance). */
+function conformanceLine(root, cfg, id) {
+  let c = null;
+  try { c = conformanceOf ? conformanceOf(root, cfg, id) : null; } catch { c = null; }
+  if (!c) return { level: 'generated', verified: null };
+  return { level: c.level, verified: c.verified ? { client_build: c.verified.client_build, command: c.verified.command, at: c.verified.at } : null, ...(c.lapsed ? { lapsed: c.lapsed } : {}) };
 }
 
 /** Lines for `orgtomo doctor`: one per enabled host, plus the PATH check the hooks need. */
@@ -284,9 +304,18 @@ export function hostChecks(root, cfg, env = process.env) {
     out.push({
       id: `host:${h.id}`,
       level: missing.length ? 'warn' : HOSTS[h.id].tested ? 'ok' : 'info',
-      message: `${h.label}: tier ${h.tier}; ${cli}; ${missing.length ? `missing: ${missing.join(', ')}` : 'generated files are in place'}. ${h.tested}`,
+      message: `${h.label}: tier ${h.tier}; ${cli}; ${missing.length ? `missing: ${missing.join(', ')}` : 'generated files are in place'}. ${h.tested} In this workspace: ${h.conformance.verified ? `"${h.conformance.level}", recorded by a person for ${h.conformance.verified.client_build}` : '"generated" (no real run recorded here)'}.`,
       ...(missing.length ? { fix: 'Run: orgtomo sync' } : {}),
     });
+  }
+  // A host other than Claude Code reaches the engine through its MCP server. Say plainly how that server treats it.
+  const others = st.hosts.filter((h) => h.enabled && h.id !== BASE_HOST);
+  if (others.length) {
+    const strict = mcpMode(cfg, env) === 'strict';
+    const unverified = others.filter((h) => h.conformance.level !== 'guarded-sandbox-verified').map((h) => h.id);
+    out.push(strict
+      ? { id: 'host:mcp', level: 'ok', message: `MCP server: strict. The engine decides the role of a caller. ${unverified.length ? `Read-only for ${unverified.join(', ')}: nobody has recorded that its guards work in a sandbox.` : 'Every enabled host was verified with its guards in a sandbox.'}` }
+      : { id: 'host:mcp', level: 'warn', message: `MCP server: compatible (as in 0.3). A caller on ${others.map((h) => h.id).join(', ')} states its own role and may run engine commands. The engine's own refusals still hold, but who did what rests on the caller's word.`, fix: 'Set mcp.mode: strict in orgtomo.config/features.yaml. See docs/HOSTS.md, "Strict mode".' });
   }
   const hooked = st.enabled.filter((id) => HOSTS[id].hook);
   if (hooked.length && !st.orgtomo_on_path) {

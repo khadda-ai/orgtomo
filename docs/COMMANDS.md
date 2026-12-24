@@ -57,6 +57,7 @@ Actions that only a person may take and that have no slash command of their own.
 
 | Action | Purpose |
 |---|---|
+| `orgtomo human host-verified <host> <level> build=<client build> command=<what you ran> checks=<a,b,c> [note=<text>]` | Record how far a coding tool was really tried in this workspace: `client-connected`, `read-verified` or `guarded-sandbox-verified`. It needs the exact client build, the command you ran and every check of that level (`orgtomo hosts conformance` lists them). `orgtomo human host-verified <host> withdraw [reason]` takes a record back. See [HOSTS.md](HOSTS.md#conformance-levels) |
 
 ## Engine commands (agents)
 
@@ -150,10 +151,26 @@ Add `--ticket <KEY>` to `card`, `links`, `impact` or `runs-on` to store the answ
 |---|---|
 | `orgtomo hosts` | Every known host: enabled or not, CLI found or not, files present or missing |
 | `orgtomo hosts add <id>` / `hosts remove <id>` | Human only. Turn a host on or off (`codex`, `cursor`, `copilot`, `antigravity`) and sync |
+| `orgtomo hosts conformance [host] [--history]` | How far each host was really tried in this workspace: generated, client connected, read verified, guarded sandbox verified. A level above "generated" is recorded by a person |
+| `orgtomo hosts fixture <host>` | The integration fixture of one host: what it is given, sample hook calls replayed offline (our side only), who enforces each rule there, and the steps to verify it on the real client |
 | `orgtomo mcp` | Start the engine as an MCP server on standard input and output (hosts start it; you do not) |
 | `orgtomo hook --host <id>` | The before-tool hook of a non-Claude host (hosts call it; you do not) |
 
 See [HOSTS.md](HOSTS.md).
+
+### Salesforce skills (0.4)
+
+These commands read. They install nothing and change no setting.
+
+| Command | Purpose |
+|---|---|
+| `orgtomo skills inventory [--plugin-dir <plugin>=<folder>] [--quick]` | The two Salesforce plugins as they are really installed for this workspace: installed, absent or incompatible, with version, commit, path, licence, missing skills and skill files that are not the reviewed text. `--quick` skips the text check. `--plugin-dir` names a plugin folder on a host that keeps no install record |
+| `orgtomo skills owners` | For each skill of the role mapping: the plugin that owns it, version, pin, path, licence, the roles it is given to, and whether it can be used |
+| `orgtomo skills settings` | What is in force for the Salesforce plugin: telemetry, Headless 360, skills-first, and the tools each role is granted, with the settings file each value comes from |
+| `orgtomo skills route <operation> [org] --role <role>` | How a request would go: through an engine command, not at all, or refused, with the reasons. Operations: `data.query`, `data.setup`, `apex.anonymous`, `apex.test`, `metadata.retrieve`, `metadata.deploy`, `flow.generate`, `flow.remote`, `code.scan` |
+| `orgtomo skills run <operation> <org> [--query <SOQL>] [--file <f>] [--ref <Type:Name>] [--class <C>] [--ticket KEY]` | For agents: carry a request out through the engine's org layer, as the role the engine knows. A refusal is final; nothing is tried another way |
+| `orgtomo skills controls [skill]` | Run the control of each of the 23 mapped skills against the guards: who may use it, where its org work goes, what is refused. These are controls of Orgtomo's routing, not runs of the upstream skills |
+| `orgtomo skills candidate` | The compatibility report for the candidate pair of Salesforce plugins: each upstream change, what Orgtomo does about it, and what is not qualified |
 
 ### Handoff
 

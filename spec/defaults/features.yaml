@@ -28,3 +28,11 @@ tracker:
 # Only Claude Code has been run on the real host. The others are built from the vendors' documentation.
 hosts:
   - claude-code
+
+# How the engine's MCP server (the way to the engine on Codex, Cursor, Copilot and Antigravity) treats its callers.
+#   compatible = as in 0.3: a caller states its own role and may run engine commands
+#   strict     = the engine decides the role from whose turn it is; a host nobody has verified with
+#                its guards in a sandbox may only read (see: orgtomo hosts conformance)
+# Use strict for any host you do not fully trust. See docs/HOSTS.md, "Strict mode".
+mcp:
+  mode: compatible
