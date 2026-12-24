@@ -103,7 +103,7 @@ export default {
   'view.heading': '{ticket}: {title}',
   'view.headline.PASS': 'नतीजा: {org} में हर जाँच पास हुई।',
   'view.headline.FAIL': 'नतीजा: {org} में एक जाँच फ़ेल हुई।',
-  'view.headline.HOLD': 'नतीजा: {org} में रुका हुआ है। एक जाँच पूरी नहीं हो सकी।',
+  'view.headline.HOLD': 'नतीजा: {org} में अधूरा है। हर जाँच का नतीजा अभी नहीं आया है।',
   'view.headline.NONE': 'नतीजा: {org} में अभी कोई जाँच नहीं हुई।',
   'view.counts': 'स्वीकृति की शर्तें: {criteria}। पास: {passed}। फ़ेल: {failed}। रुकी हुई: {on_hold}। जाँच नहीं हुई: {not_checked}।',
   'view.section.ba': 'बिज़नेस के लिए उदाहरण',

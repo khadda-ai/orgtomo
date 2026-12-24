@@ -247,12 +247,19 @@ orgtomo views draft ABC-12 --for "Dana Lee"      # a local draft file; nothing i
 Three things hold whatever language, detail or glossary is chosen:
 
 1. **A reader is shown the head and the part of their own role.** The head is the ticket, the outcome and the counts. Language and detail can be chosen per call. The role cannot: a view of another role under a person's name is refused, and a role that nobody verified is not guessed from a job title.
-2. **Ids, API names and numbers are never changed.** They are put in exactly as they are in the result, in the digits 0-9. Only labels and prose are worded for the reader. A glossary rewords whole plain words and never a word that is an identifier or a value of the result.
-3. **Unknown stays unknown.** A value that is not on record is shown as unknown, with the reason, and listed under "Not known". It is never left out, never zero and never "none". "None recorded" is said only when the record says so.
+2. **Ids, API names and numbers are never changed.** They are put in exactly as they are in the result, in the digits 0-9. Only labels and prose are worded for the reader. A glossary rewords whole plain words. It never touches an identifier or a value of the result, text between backticks, or a capitalised word in the middle of a sentence (a name or a value such as "Escalated"). It cannot reword "unknown", "none", "pass" or "fail", and it cannot bring a number in.
+3. **Unknown stays unknown.** A value that is not on record is shown as unknown, with the reason, and listed under "Not known". That also holds for an empty text, an empty list and one missing entry of a list. It is never left out, never zero and never "none". "None recorded" is said only when the record says so.
 
 Languages: English is complete. Hindi and Hinglish have every word of the interface and of the views that ships today (`orgtomo views langs` shows what a language lacks). A word a language does not have is shown in English, and the answer says so. Text the team wrote (a summary, an example) is shown in the reader's language when the result carries it; otherwise it is shown as written, in English, and the view says that too. The engine does not translate free text by itself.
 
-The Scribe writes the final message in the reader's language from the view. `orgtomo views check` then checks that text against the result: every identifier of the view is there exactly, the numbers are the numbers of the result, what is unknown is called unknown, and nothing that belongs to another role is in it. `orgtomo views draft --draft <file>` stores a text only when it passes. **Limit:** the check finds identifiers of another role. It cannot find another role's prose that was retold in other words.
+The Scribe writes the final message in the reader's language from the view. `orgtomo views check` then checks that text against the result, word by word:
+
+- every identifier of the view is there, letter for letter, as a word of its own;
+- no identifier of another role is in it, also not under a short form (a class without its type, a file without its folders);
+- every number and every date of the view is there as written, and the draft has no other number or date. "1,200" is not "1200", "15 March 2026" is not "2026-03-15", and the 5 in "5k" counts;
+- each value that is unknown is called unknown.
+
+`orgtomo views draft --draft <file>` stores a text only when it passes. **Limits:** the check compares words and figures. It cannot tell whether a number stands next to the right word ("passed 1, failed 3" for "passed 3, failed 1" passes). It cannot find another role's prose that was retold in other words. It is a net for slips, not a proof that a draft is right; a person reads a draft before sending it.
 
 The words live in `engine/lib/i18n/`: `LANGS`, `t(lang, key, vars)`, `tr(lang, key, vars)` (the same, plus whether English stood in), and one word list per language. The control panel can use the same lists; they already hold the status and stage names and words such as "waiting for you", "blocked", "stale", "unknown" and "next safe action".
 

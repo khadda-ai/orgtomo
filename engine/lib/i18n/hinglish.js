@@ -105,7 +105,7 @@ export default {
   'view.heading': '{ticket}: {title}',
   'view.headline.PASS': 'Result: {org} mein har check pass hua.',
   'view.headline.FAIL': 'Result: {org} mein ek check fail hua.',
-  'view.headline.HOLD': 'Result: {org} mein hold par hai. Ek check complete nahi ho paya.',
+  'view.headline.HOLD': 'Result: {org} mein complete nahi hai. Har check ka result abhi nahi aaya hai.',
   'view.headline.NONE': 'Result: {org} mein abhi kuch check nahi hua.',
   'view.counts': 'Acceptance criteria: {criteria}. Pass: {passed}. Fail: {failed}. Hold par: {on_hold}. Check nahi hua: {not_checked}.',
   'view.section.ba': 'Business ke liye example',

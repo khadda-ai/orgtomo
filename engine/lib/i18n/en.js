@@ -111,7 +111,7 @@ export default {
   'view.heading': '{ticket}: {title}',
   'view.headline.PASS': 'Result: every check passed in {org}.',
   'view.headline.FAIL': 'Result: a check failed in {org}.',
-  'view.headline.HOLD': 'Result: on hold in {org}. A check could not be completed.',
+  'view.headline.HOLD': 'Result: not complete in {org}. Not every check has a result yet.',
   'view.headline.NONE': 'Result: nothing was checked in {org} yet.',
   'view.counts': 'Acceptance criteria: {criteria}. Passed: {passed}. Failed: {failed}. On hold: {on_hold}. Not checked: {not_checked}.',
   'view.section.ba': 'Example for the business',

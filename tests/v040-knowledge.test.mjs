@@ -1196,7 +1196,7 @@ test('views: a change of presentation shows no other role\'s data, changes no nu
     assert.deepEqual(check('developer', 'hi', good.replace('पास 2', 'पास २')).problems, ['Numbers must be written with the digits 0-9.', 'A number of the result is missing: 2.']);
     assert.deepEqual(check('developer', 'hi', `${good} Support_Agent_Persona ने जाँच की।`).problems, ['The draft shows something that is for another role: "Support_Agent_Persona".']);
     const mgrDraft = 'CS-41: `uat` mein ek check fail hua. Criteria 3, pass 2, fail 1, hold 0, check nahi hua 0. Release owner ko approved revision activate karna hai.';
-    assert.deepEqual(check('manager', 'hinglish', mgrDraft).problems, ['The result has 1 value(s) marked unknown. The draft must say so with the word "unknown" (in Hinglish: "pata nahi (unknown)").']);
+    assert.deepEqual(check('manager', 'hinglish', mgrDraft).problems, ['The result has 1 value(s) marked unknown. The draft must call each of them unknown, with the word "unknown" (in Hinglish: "pata nahi (unknown)"). It does so 0 time(s).']);
     assert.equal(check('manager', 'hinglish', `${mgrDraft} Kab tak chahiye: pata nahi (unknown).`).ok, true);
     // the checked text becomes a local draft, and a failing one is not written
     fs.mkdirSync(path.join(root, 'work'), { recursive: true });
@@ -1205,6 +1205,68 @@ test('views: a change of presentation shows no other role\'s data, changes no nu
     fs.writeFileSync(path.join(root, 'work', 'dana.md'), `${mgrDraft} Kab tak chahiye: pata nahi (unknown).`);
     assert.equal(V.writeDraft(root, cfg, FACT, { person: 'Dana Lee', lang: 'hinglish', file: 'work/dana.md' }).sent, false);
     assert.throws(() => V.writeDraft(root, cfg, FACT, { person: 'Dana Lee', file: '../elsewhere.md' }), code('OUTSIDE_ROOT'));
+  } finally { done(ws); }
+});
+
+test('views: odd results are shown as what they are, and a draft is checked word by word', () => {
+  const ws = makeWorkspace();
+  const { root } = ws;
+  try {
+    const cfg = peopleOn(ws);
+    // values that are not stated, in every shape the result allows, are unknown and listed; nothing is printed as "undefined" or as an object
+    const odd = { ...FACT,
+      business: { summary: '', example: 'A partner case is saved and keeps an empty reason.', exception: FACT.business.exception, impact: FACT.business.impact },
+      technical: { components: ['Flow:Case_Before_Save', { unknown: true, why: 'the second component was not named' }], source: { line: 4 }, assertion: { field: 'Escalation_Reason__c', expected: { unknown: true, why: 'the criterion gives no value' }, actual: 'Auto' } },
+      testing: { ...FACT.testing, steps: ['Log in.', { unknown: true, why: 'the second step was not written down' }], evidence: [] } };
+    const ba = V.render(odd, { role: 'ba' });
+    assert.match(ba.text, /In short:\*\* unknown\n[\s\S]*Example:\*\* A partner case is saved and keeps an empty reason\./);
+    assert.deepEqual(ba.unknowns, ['business.summary']);
+    const dev = V.render(odd, { role: 'developer', detail: 'detailed' });
+    assert.ok(!/undefined|\[object/.test(dev.text), dev.text);
+    assert.deepEqual(dev.unknowns, ['technical.components[1]', 'technical.active_version', 'technical.expected_version', 'technical.source', 'technical.build_digest', 'technical.assertion.subject', 'technical.assertion.operator', 'technical.assertion.expected']);
+    assert.ok(!dev.identifiers.some((x) => /undefined|object/.test(x)));
+    const qa = V.render(odd, { role: 'qa', detail: 'detailed' });
+    assert.match(qa.text, /2\. unknown \(the second step was not written down\)[\s\S]*Evidence:\*\* unknown/);
+    assert.deepEqual(qa.unknowns, ['testing.steps[1]', 'testing.evidence']);
+    // the reason of an unknown value that exists in English only is said to be in English
+    assert.ok(V.render(FACT, { role: 'manager', lang: 'hi' }).fallbacks.includes('decision.needed_by'));
+    // a result that is only partly checked does not claim a hold that the numbers do not show
+    assert.match(V.render({ ...FACT, outcome: 'HOLD' }, { role: 'lead' }).text, /Result: not complete in `uat`\. Not every check has a result yet\./);
+
+    // a glossary cannot reword "unknown", cannot bring a number in, and leaves values in a sentence alone
+    for (const bad of ['unknown=>none', 'none=>all good', 'fail=>pass', 'retest=>retest within 5 days']) assert.throws(() => HUMAN_ACTIONS['person-prefs'](root, cfg, ['Dana', 'Lee', 'role=manager', `glossary=${bad}`], { source: 'terminal' }), code('BAD_GLOSSARY'), bad);
+    const worded = V.render({ ...FACT, testing: { ...FACT.testing, expectation: 'the Status of the case is Escalated, the status changes once, and `status` is the field' } }, { role: 'qa', glossary: [{ term: 'status', say: 'state' }, { term: 'escalated', say: 'raised' }, { term: 'given', say: 'none' }] });
+    assert.match(worded.text, /the Status of the case is Escalated, the state changes once, and `status` is the field/);
+    assert.match(V.render(FACT, { role: 'manager', glossary: [{ term: 'date', say: 'deadline' }] }).text, /Needed by:\*\* unknown \(no date was given\)/, 'the reason of an unknown value is not reworded either');
+
+    // two people whose names give the same short form, and a name without Latin letters, are still two people
+    HUMAN_ACTIONS['person-prefs'](root, cfg, ['Dana', 'Lee', 'role=manager'], { source: 'terminal' });
+    HUMAN_ACTIONS['person-prefs'](root, cfg, ['Dana-Lee', 'role=qa'], { source: 'terminal' });
+    HUMAN_ACTIONS['person-prefs'](root, cfg, ['दीपा', 'राव', 'role=ba', 'language=hi'], { source: 'terminal' });
+    HUMAN_ACTIONS['person-prefs'](root, cfg, ['अमित', 'जोशी', 'role=developer'], { source: 'terminal' });
+    assert.deepEqual(['Dana Lee', 'Dana-Lee', 'दीपा राव', 'अमित जोशी'].map((n) => V.audienceOf(root, cfg, n).role), ['manager', 'qa', 'ba', 'developer']);
+    assert.equal(P.listPeople(root).length, 4);
+    assert.equal(fs.readdirSync(path.join(root, 'vault', 'people')).filter((f) => f !== 'People.md').length, 4);
+    P.removePerson(root, cfg, 'दीपा राव');
+    assert.deepEqual([P.listPeople(root).length, V.audienceOf(root, cfg, 'अमित जोशी').role], [3, 'developer']);
+
+    // a draft: every number, date and identifier is compared as written
+    const dated = { ...FACT, org: 'dev', counts: { criteria: 4, passed: 3, failed: 1, on_hold: 0, not_checked: 0 }, title: 'Raise the limit to 48 hours',
+      decision: { ...FACT.decision, question: 'Activate the approved revision before 2026-03-15?', owner: { unknown: true, why: 'nobody was named' } } };
+    const check = (role, text, lang = 'en') => V.checkDraft(dated, { role, lang, detail: 'short' }, text).problems;
+    const ok = 'CS-41 in dev: a check failed. Criteria 4, passed 3, failed 1, on hold 0, not checked 0. Decide before 2026-03-15. Who decides: unknown. Needed by: unknown.';
+    assert.deepEqual(check('manager', ok), [], 'the number in the title is not asked for');
+    assert.deepEqual(check('manager', ok.replace('2026-03-15', '2026-04-15')), ['A date of the result is missing: 2026-03-15.', 'A date is not in the result: 2026-04-15.']);
+    assert.deepEqual(check('manager', ok.replace('2026-03-15', '15 March 2026')), ['A date of the result is missing: 2026-03-15.', 'A number is not in the result: 15.', 'A number is not in the result: 2026.']);
+    assert.deepEqual(check('manager', `${ok} This costs 5k and a 7-day delay, see #9 at 10:30.`), ['A number is not in the result: 5.', 'A number is not in the result: 7.', 'A number is not in the result: 9.', 'A number is not in the result: 10.', 'A number is not in the result: 30.']);
+    assert.deepEqual(check('manager', ok.replace('Who decides: unknown', 'Who decides: Dana Lee')), ['The result has 2 value(s) marked unknown. The draft must call each of them unknown, with the word "unknown". It does so 1 time(s).']);
+    assert.deepEqual(check('manager', ok.replace(' in dev:', ' for the developer:')), ['An identifier is missing: "dev".'], '"developer" is not "dev"');
+    assert.deepEqual(check('ba', 'CS-41 in dev: criteria 4, passed 3, failed 1, on hold 0, not checked 0. CaseService and Case_Before_Save.flow-meta.xml were changed.'), ['The draft shows something that is for another role: "Flow:Case_Before_Save".', 'The draft shows something that is for another role: "ApexClass:CaseService".', 'The draft shows something that is for another role: "force-app/main/default/flows/Case_Before_Save.flow-meta.xml".'], 'a name without its type, and a file without its folders, still give it away');
+    // a word of the reader's own view is not taken for another role's identifier
+    const agentFact = { ...FACT, testing: { ...FACT.testing, actor: 'agent' } };
+    assert.equal(V.checkDraft(agentFact, { role: 'ba', lang: 'en', detail: 'medium' }, V.render(agentFact, { role: 'ba' }).text).ok, true);
+    // the view the engine writes passes its own check for every role, language and detail
+    for (const role of V.ROLES) for (const lang of LANGS) for (const detail of DETAILS) assert.deepEqual(V.checkDraft(dated, { role, lang, detail }, V.render(dated, { role, lang, detail }).text).problems, [], `${role}/${lang}/${detail}`);
   } finally { done(ws); }
 });
 

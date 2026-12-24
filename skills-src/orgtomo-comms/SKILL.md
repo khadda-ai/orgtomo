@@ -49,7 +49,7 @@ A good update answers, in this order: what was the request, what did we find, wh
 ## Check, then store
 
 1. Write the text into a file under `work/`.
-2. `orgtomo views check <KEY> --for "<Name>" --draft <file>`: every identifier of the view is there exactly, the numbers are the numbers of the result, unknown is called unknown, nothing of another role is in it. Fix what it reports.
+2. `orgtomo views check <KEY> --for "<Name>" --draft <file>`: every identifier of the view is there exactly, every number and date is written as in the view (not "1,200" for 1200, not "15 March" for 2026-03-15) and no other number is added, each unknown value is called unknown, nothing of another role is in it. Fix what it reports. The check finds slips; it does not know whether a number stands next to the right word, so read your draft against the view yourself.
 3. `orgtomo views draft <KEY> --for "<Name>" --draft <file>` stores it as a local draft under `tickets/<KEY>/drafts/`. A text that does not pass the check is not stored.
 
 Nothing is sent. The human copies a draft and posts it.
