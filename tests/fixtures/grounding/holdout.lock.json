@@ -1,0 +1,7 @@
+{
+  "set": "holdout",
+  "version": 1,
+  "digest": "b9499b136344c376a093415851e72dc8",
+  "locked_on": "2026-12-24",
+  "note": "The labels of holdout.json as they were frozen. A run stops when the file no longer gives this digest."
+}

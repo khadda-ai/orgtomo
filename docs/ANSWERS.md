@@ -41,6 +41,8 @@ The same service answers on every surface: the command line, the MCP tool `orgto
 | `suggestion` | A place to look: a name that stands in a text, a link nobody saw in a file |
 | `platform-rule` | A rule of Salesforce. Only from the list of references that were verified, and only for the API version of your project |
 
+A fact about a use also says `runs`: `false` for a draft or a version that is not active.
+
 A fact also has a state: `verified` (the local files and the org agree), `local-only`, `org-only`, `not-running` (a draft or a version that is not active), `stale` (something was reported changed after the org was read).
 
 ## What it will not do
@@ -67,3 +69,29 @@ Work that only makes an answer nicer (the source line of each fact) is left out 
 - The answer is as good as the map. Read [ORG-MAP.md](ORG-MAP.md) for what the map reads and what it cannot.
 - Questions are read with simple rules in English. A question it cannot place is answered with what the component is and who uses it.
 - No org was read by this service in the test suite of 0.4 other than the stand-in. See [VERIFICATION.md](VERIFICATION.md).
+
+## How it was measured
+
+A small benchmark compares three ways to answer the same scoped questions about one invented org: a search for the name in the files, the org map asked directly, and this service. The labels were written by a person who read the files (`tests/fixtures/grounding`). The runner is `engine/lib/evals/grounding.js`.
+
+Read these numbers with their limits. The org is invented and small. There are twelve cases. Every label has **one** reviewer, so by the benchmark's own rule the result is measured and **not certified**. No real org and no real ticket was part of it.
+
+| Set | Way | Scored | Correct | Wrong components named | Not supported |
+|---|---|---|---|---|---|
+| Development (6 cases) | search in files | 3 | 0 | 7 | 3 |
+| | org map | 5 | 5 | 0 | 1 |
+| | this service | 6 | 6 | 0 | 0 |
+| Locked (6 cases), first run | search in files | 4 | 0 | 8 | 2 |
+| | org map | 4 | 4 | 0 | 2 |
+| | this service | 6 | 5 | 1 | 0 |
+
+What the rows say:
+
+- The search finds every real writer (recall 1.0 on both sets) and also names what is not one: a name in a comment, a name in a text in quotes, a reader, the field of the same name on another object. Asked whether a field is unused, it returns nothing and cannot say "unknown".
+- An abstention is counted as a result. On the cases where "unknown" or "which one do you mean" is the right answer, the map and this service abstained and were scored correct for it.
+- A kind of question a way cannot take (access and save order for the search; an ambiguous word, a request for a change and a platform rule for the map) is counted as not supported. There is no single score across kinds.
+- **The one miss on the locked set was real.** This service named a draft flow among the writers of a field. Its sentence said that the version does not run, but the fact did not say so in a field a program can read. That was fixed (`runs: false`) after the locked set had been looked at. The same set then gives 6 of 6, and that second number is not a blind result: the locked set was seen. A clean number needs a new locked set.
+- One label of the development set was corrected while building (it had left out an active validation rule and a queued job). That is what a development set is for; the history is in the file.
+
+Median time per question in that run: search 4.2 to 4.5 ms, map 0.7 ms, this service 8.7 to 10.4 ms, on the machine of the build. Size returned or read: the search read 86,862 and 115,816 characters of files for its three and four questions; this service returned 10,773 and 5,847 characters for six and six.
+

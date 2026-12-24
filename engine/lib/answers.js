@@ -194,7 +194,8 @@ function usageFacts(root, cfg, orgName, ref, { want, head }) {
       // a running link that the org, read fresh, does not have is a disagreement, not a detail
       if (head && !suggestion) conflict = true;
     } else { text = `${base} in the org, as it was read at ${readAt}. Your local files do not show this.`; state = 'org-only'; if (!suggestion) conflict = true; }
-    facts.push({ id: fid('usage', `${k}|${where}|${row.runs}`), kind: suggestion ? 'suggestion' : 'configuration', subject: row.ref, text: suggestion ? `${row.ref} names ${ref} in a text; that is a place to look, not a proven use.` : text, state, semantic: row.semantic, sources });
+    // "state" says where the statement holds (local files, the org, both). Whether the version runs at all is its own answer.
+    facts.push({ id: fid('usage', `${k}|${where}|${row.runs}`), kind: suggestion ? 'suggestion' : 'configuration', subject: row.ref, runs: row.runs, text: suggestion ? `${row.ref} names ${ref} in a text; that is a place to look, not a proven use.` : text, state, semantic: row.semantic, sources });
   }
   if (!head) gaps.push(`There is no snapshot of ${orgName}: these statements are about your local files. To hear what the org itself holds: orgtomo snapshot refresh ${orgName}`);
   for (const l of local.limits) gaps.push(`${l.area}: ${l.reason}`);
@@ -245,7 +246,8 @@ function runFacts(root, orgName, objectName, event, { head }) {
     for (const it of step.items || []) {
       n += 1;
       facts.push({ id: fid('runs', `${step.step}|${it.ref}`), kind: 'configuration', subject: it.ref, order: n, text: `Step ${step.step} (${step.title}): ${it.ref}${it.status ? `, ${it.status}` : ''}${it.order_known ? `, trigger order ${it.order}` : ''}${it.entry ? `, when ${it.entry}` : ''}${it.writes?.length ? `; writes ${it.writes.join(', ')}` : ''}.`,
-        state: head ? 'verified' : 'local-only', sources: [{ type: head ? 'org' : 'file', ref: head ? `snapshot ${head.id} of ${orgName}` : `the local map of ${orgName}, built ${r.built_at}` }] });
+        // a flow that is not active is in the configuration and does not run
+        runs: !it.status || it.status === 'Active', state: it.status && it.status !== 'Active' ? 'not-running' : head ? 'verified' : 'local-only', sources: [{ type: head ? 'org' : 'file', ref: head ? `snapshot ${head.id} of ${orgName}` : `the local map of ${orgName}, built ${r.built_at}` }] });
     }
     if (step.note && (step.items || []).length > 1) gaps.push(`Step ${step.step}: ${step.note}`);
   }
@@ -457,7 +459,7 @@ function record(root, user, answer, { cache = 'none', cursorFor = null } = {}) {
 /** The part of an answer every surface must agree on: status, scope and the facts with their sources. */
 export function canonical(a) {
   return { status: a.status, kind: a.kind, org: a.scope?.org || null, snapshot: a.scope?.snapshot || null, subject: a.subject || null,
-    facts: (a.facts || []).map((f) => ({ id: f.id, kind: f.kind, text: f.text, state: f.state, sources: (f.sources || []).map((x) => `${x.type}:${x.ref}${x.line ? `:${x.line}` : ''}`) })),
+    facts: (a.facts || []).map((f) => ({ id: f.id, kind: f.kind, text: f.text, state: f.state, ...(f.runs === false ? { runs: false } : {}), sources: (f.sources || []).map((x) => `${x.type}:${x.ref}${x.line ? `:${x.line}` : ''}`) })),
     gaps: a.gaps || [], truncated: Boolean(a.coverage?.truncated) };
 }
 

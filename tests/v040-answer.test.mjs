@@ -252,6 +252,8 @@ test('validation: the local files and the org are two statements, each with its 
     const idea = a.facts.find((f) => /Shipment_Close_Idea/.test(f.subject));
     assert.ok(idea, JSON.stringify(a.facts.map((f) => [f.subject, f.state])));
     assert.equal(idea.state, 'local-only');
+    assert.equal(idea.runs, false, 'that it does not run is said as its own answer, not only in the text');
+    assert.equal(a.facts.find((f) => f.subject === 'Flow:Shipment_After_Save').runs, true);
     assert.match(idea.text, /in a version that does not run \(a draft or a version that is not active\)/);
     assert.ok(idea.sources.every((s) => s.type === 'file'), 'the org is not named as a source of something it does not hold');
     assert.equal(a.facts.find((f) => f.subject === 'Flow:Shipment_After_Save').state, 'verified', 'the live statement stands next to it');
