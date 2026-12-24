@@ -56,7 +56,7 @@ Claude Code cannot be removed in this version. Its files are always written.
 - **Gates and contracts.** A stage output is checked the same way wherever it was written.
 - **Evidence.** Only the engine creates evidence. A claim needs an evidence id.
 - **The org map.** The Org Brain is built by the engine and read through it.
-- **Org rules.** Production is read-only and masked. Agents deploy only to the build org. The human deploys everywhere else.
+- **Org rules.** Production is never written, and it is read (masked) only when the workspace allows it. Agents deploy only to the build org. The human deploys everywhere else.
 - **The instructions.** One short `AGENTS.md`, the same roles, the same skills.
 
 ## The three walls

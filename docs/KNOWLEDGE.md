@@ -10,7 +10,7 @@ A generated map of an org. Since 0.3.0 the same build also writes a typed graph 
 orgtomo brain sync uat         # metadata into source/uat/, then notes, index, maps
 orgtomo brain status
 orgtomo brain object uat Case  # everything on one object
-orgtomo brain drift uat prod
+orgtomo brain drift uat prod   # compare two orgs; both need a Brain (production: see "Base org" below)
 ```
 
 | File | Content |
@@ -31,7 +31,7 @@ Rules:
 
 - **Facts are generated, never written by hand.** The next build overwrites them.
 - **A fact is evidence only while fresh.** `orgtomo evidence brain` re-hashes the source and refuses a stale note.
-- **Base org.** Build the Brain from the org closest to production that is safe to work with, normally UAT. Production is retrieved read-only for drift checks.
+- **Base org.** Build the Brain from the org closest to production that is safe to work with, normally UAT. Production is not connected by default, so it is not retrieved and `orgtomo brain drift uat prod` answers "No Org Brain for prod". To compare production, allow the read first: `production.access: read-parity` or `masked-read` in `safety.yaml`, then `orgtomo brain sync prod`. It is read-only in every mode.
 - **Dependencies are static.** Dynamic references can be missed.
 
 ### Context packs

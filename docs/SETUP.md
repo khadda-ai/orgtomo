@@ -13,7 +13,7 @@ About twenty minutes for a first workspace, most of it waiting for the metadata 
 
 Log in to each org yourself (`sf org login web --alias my-dev --instance-url https://test.salesforce.com` for sandboxes). Agents cannot log in, log out or see tokens.
 
-**For production, log in with a user that can only read** (a profile or permission set without create, edit, delete or Modify All). Orgtomo never writes to production, and its guards block agents from trying; a read-only login makes that true even if a guard were ever bypassed.
+**For production, log in with a user that can only read** (a profile or permission set without create, edit, delete or Modify All). Orgtomo never writes to production, and its guards block agents from trying; a read-only login makes that true even if a guard were ever bypassed. By default Orgtomo does not contact production at all; the login is used only after you allow reads (`production.access` in `safety.yaml`).
 
 ## 2. Install the engine
 
@@ -40,7 +40,7 @@ The wizard asks for:
 - **Orgs**: a short name, the CLI alias, and a role.
   - `build`: your dev sandbox. Agents deploy and create test data here.
   - `test`: UAT or QA. You deploy; agents retest.
-  - `production`: read-only and masked, always.
+  - `production`: never written. By default it is not connected: Orgtomo does not contact it at all. With `production.access: read-parity` or `masked-read` in `safety.yaml` it is read, read-only and masked ([CONFIGURATION.md](CONFIGURATION.md#production-and-logins-04)).
   - `reference`: any other org, read-only.
 - **My Domain host** of each sandbox, if you want browser steps (for example `acme--dev.sandbox.my.salesforce.com`).
 - **How you deploy** to each non-build org: `blue-canvas`, `change-set`, `git-cli` or `generic`.

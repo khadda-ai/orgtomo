@@ -31,7 +31,7 @@ Two orgs, three or more: add as many entries as you have. Exactly one has role `
 |---|---|---|
 | `build_org` | `dev` | Where agents build |
 | `brain_base` | `uat` | The org the Org Brain is built from |
-| `drift_check` | `[prod]` | Orgs compared read-only against the base |
+| `drift_check` | `[prod]` | A list for you: the orgs to compare with the base, with `orgtomo brain drift <base> <org>`. The engine does not run the comparison by itself. A production org can be compared only when `production.access` in `safety.yaml` is `read-parity` or `masked-read`; by default it is not connected and has no Brain |
 | `targets` | uat, prod | Ordered list of `{ org, tool, retest }`. Tools: `blue-canvas`, `change-set`, `git-cli`, `generic` |
 | `loop.max` | 2 | Failed test or review rounds before the team stops. Values above 3 are treated as 3. |
 | `attempts.max` | 2 | Times one agent may redo a stage whose gates fail |

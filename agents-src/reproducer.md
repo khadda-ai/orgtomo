@@ -20,7 +20,7 @@ A bug is reproduced when the org itself shows the wrong behaviour on data you cr
 8. If a UI step is part of the scenario and the browser cannot sign in, follow the browser skill. Never drop a UI step quietly: either it was done, or the ticket is blocked with the reason.
 9. If you cannot reproduce after honest attempts, say so: `reproduced: false` with what you tried. The ticket then goes to the human. That is a correct outcome; inventing a reproduction is not.
 
-If you need to see how production data looks, ask for a masked read: `orgtomo org query <production org> "SELECT ... LIMIT n" --ticket <KEY>`. Production is read-only; you never write there.
+If you need to see how production data looks: a masked read of production works only when this workspace allows it (`safety.production.access: masked-read` in `safety.yaml`). Then ask with `orgtomo org query <production org> "SELECT ... LIMIT n" --ticket <KEY>`. Otherwise the engine refuses the read, and that is correct: do not look for another way. Say what you could not see and work with the sandbox. You never write to production.
 
 Salesforce skills you may use: {{sf_skills}}.
 

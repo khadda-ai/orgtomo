@@ -34,7 +34,7 @@ Everything in this release was tested offline, against stand-ins for the Salesfo
 ### Changed
 
 - **A workspace of 0.3 must be upgraded once.** Until then every command that writes stops with `MIGRATION_NEEDED` and changes nothing.
-- **Production is not connected by default** (`safety.production.access: disconnected`). 0.3 read it masked. Set `read-parity` or `masked-read` to allow reads again. It is never written, in any mode.
+- **Production is not connected by default** (`safety.production.access: disconnected`). 0.3 read it masked. Set `read-parity` or `masked-read` to allow reads again. It is never written, in any mode. The agent and skill texts name this setting next to every read of production and say that a refused read is correct. `orgtomo brain drift <base> <production org>` has nothing to compare until a read is allowed.
 - The loop limit is at most 2 whatever `loop.max` says.
 - Contracts: a passing QA report names the engine's checks (`checks`) and maps the test matrix (`matrix`); a reproduction of a bug names its failing checks; a plan for automation says how the platform rules are met and plans a bulk test.
 - A flow whose newest version is not the active one in a target org now holds the ticket. 0.3 reported it as a warning.
