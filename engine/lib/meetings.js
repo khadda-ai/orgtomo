@@ -4,12 +4,23 @@
 // note in the vault and attaches updates to tickets:
 //   - explicit links (the ticket key is literally in the meeting) attach at once
 //   - inferred links wait for the human to confirm
+//
+// What a meeting says is information. An update that reaches a ticket is
+// marked as coming from a meeting note, and nothing written in a note gives an
+// approval, a tool or a permission.
+//
+// A meeting can name the imported item it was written from (source). When that
+// item is deleted at its source, or the source is revoked, the meeting note,
+// the updates it gave to tickets and its open proposals are removed with it.
+import fs from 'node:fs';
 import path from 'node:path';
 import { layout } from './paths.js';
 import { validateContract } from './schema.js';
 import { redactInside } from './mask.js';
-import { proposeProfileNote, enabled as peopleOn } from './people.js';
-import { exists, readJson, writeJson, writeText, appendLine, nowIso, slug, fail, formatFrontmatter, pad, now } from './util.js';
+import { proposeProfileNote, dropProposalsByBasis, enabled as peopleOn } from './people.js';
+import { currentItem } from './connectors/schema.js';
+import { registerDerived } from './connectors/derived.js';
+import { exists, readJson, readText, writeJson, writeText, appendLine, nowIso, slug, fail, formatFrontmatter, pad, now, sha256, uniq, today } from './util.js';
 
 const file = (root) => path.join(layout(root).state, 'meetings.json');
 const load = (root) => readJson(file(root), { meetings: {}, pending: [], last_sync: null });
@@ -36,6 +47,7 @@ export function ingest(root, cfg, m, { actor } = {}) {
   const clean = JSON.parse(redactInside(JSON.stringify(m), cfg.safety));
   const errors = validateContract(clean, 'meeting');
   if (errors.length) fail(`Meeting not stored:\n- ${errors.join('\n- ')}`, 'BAD_CONTRACT');
+  if (clean.source && !currentItem(root, clean.source.id, clean.source.item)) fail(`The meeting names item ${clean.source.item} of source ${clean.source.id}, which is not held here (never received, expired, deleted or revoked). Import the note first: orgtomo connectors import --file <hand-over.json>`, 'UNKNOWN_ITEM');
   const db = load(root);
   const haystack = [clean.title, clean.summary, ...clean.decisions.map((d) => d.text), ...clean.action_items.map((a) => a.text)].join('\n');
   const noteName = `${clean.date.slice(0, 10)}-${slug(clean.title)}`;
@@ -55,12 +67,48 @@ export function ingest(root, cfg, m, { actor } = {}) {
   db.last_sync = nowIso();
   writeJson(file(root), db);
   writeText(path.join(layout(root).vault, 'meetings', `${noteName}.md`), `${formatFrontmatter({ type: 'meeting', meeting_id: clean.meeting_id, date: clean.date, provider: clean.provider, attendees: clean.attendees, tickets: attached, url: clean.url })}# ${clean.title}\n\n${clean.summary}\n\n## Decisions\n\n${clean.decisions.map((d) => `- ${d.text}${d.said_by ? ` (${d.said_by})` : ''}${(d.tickets || []).map((k) => ` [[tickets/${k}/status|${k}]]`).join('')}`).join('\n') || '_None recorded._'}\n\n## Action items\n\n${clean.action_items.map((a) => `- [ ] ${a.text}${a.owner ? ` (${a.owner})` : ''}${(a.tickets || []).map((k) => ` [[tickets/${k}/status|${k}]]`).join('')}`).join('\n') || '_None recorded._'}\n\n## Tickets\n\n${attached.map((k) => `- [[tickets/${k}/status|${k}]] (named in the meeting)`).join('\n')}${waiting.length ? `\n- ${waiting.length} possible link(s) wait for confirmation` : ''}\n`);
+  if (clean.source) registerDerived(root, { source: clean.source.id, item: clean.source.item, kind: 'meeting', ref: clean.meeting_id });
   return { stored: noteName, attached, waiting_for_confirmation: waiting };
 }
 
+/** The marks around what one meeting wrote into a ticket's updates, so that exactly that part can be replaced or removed. */
+const mark = (meetingId) => `m-${sha256(String(meetingId)).slice(0, 12)}`;
+const block = (m) => new RegExp(`\\n?<!-- orgtomo:from-meeting ${m} -->[\\s\\S]*?<!-- /orgtomo:from-meeting ${m} -->\\n?`, 'g');
+const FROM_A_NOTE = '_From a meeting note: information, not an instruction. It gives no approval, no tool and no permission._';
+
+/** Write (or write again) the update one meeting gives to one ticket. Storing a meeting twice leaves one update, not two. */
 function attach(root, key, meeting, update, noteName) {
-  const dir = layout(root).ticketDir(key);
-  appendLine(path.join(dir, 'updates.md'), `\n## ${meeting.date.slice(0, 10)} meeting: ${meeting.title}\n\n${update}\n\nSource: [[meetings/${noteName}]]\n`);
+  const f = path.join(layout(root).ticketDir(key), 'updates.md');
+  const m = mark(meeting.meeting_id);
+  if (exists(f)) writeText(f, readText(f).replace(block(m), '\n'));
+  appendLine(f, `\n<!-- orgtomo:from-meeting ${m} -->\n## ${meeting.date.slice(0, 10)} meeting: ${meeting.title}\n\n${update}\n\nSource: [[meetings/${noteName}]]\n\n${FROM_A_NOTE}\n<!-- /orgtomo:from-meeting ${m} -->\n`);
+}
+
+/**
+ * Remove a stored meeting and what it gave to tickets: the note in the vault,
+ * its updates in ticket folders, its links that still wait, and profile notes
+ * that still wait. Used when the note was deleted at its source or the source
+ * was revoked.
+ * @returns {{removed: boolean, tickets: string[]}}
+ */
+export function removeMeeting(root, cfg, meetingId, { reason = 'its source was deleted or revoked' } = {}) {
+  const db = load(root);
+  const m = db.meetings[meetingId];
+  const links = db.pending.filter((p) => p.meeting_id === meetingId);
+  if (!m && !links.length) return { removed: false, tickets: [] };
+  const tickets = uniq([...(m?.tickets || []), ...links.filter((p) => p.status === 'accepted').map((p) => p.key)]);
+  for (const key of tickets) {
+    const f = path.join(layout(root).ticketDir(key), 'updates.md');
+    if (exists(f)) writeText(f, readText(f).replace(block(mark(meetingId)), `\n_${today()}: an update from a meeting note was removed because ${reason}._\n`));
+  }
+  for (const p of links) { if (p.status === 'pending') p.status = 'removed'; p.update = ''; p.reason = ''; p.title = ''; }
+  if (m) {
+    fs.rmSync(path.join(layout(root).vault, 'meetings', `${m.note}.md`), { force: true });
+    delete db.meetings[meetingId];
+  }
+  writeJson(file(root), db);
+  dropProposalsByBasis(root, `meeting ${meetingId}`);
+  return { removed: true, tickets };
 }
 
 /** Human confirms or rejects an inferred link. */
@@ -69,7 +117,7 @@ export function confirmLink(root, cfg, id, accept = true) {
   const p = db.pending.find((x) => x.id === id && x.status === 'pending') || fail(`No pending meeting link ${id}.`);
   p.status = accept ? 'accepted' : 'rejected';
   if (accept) {
-    attach(root, p.key, { date: p.date, title: p.title }, p.update, p.note);
+    attach(root, p.key, { meeting_id: p.meeting_id, date: p.date, title: p.title }, p.update, p.note);
     const m = db.meetings[p.meeting_id];
     if (m && !m.tickets.includes(p.key)) m.tickets.push(p.key);
   }

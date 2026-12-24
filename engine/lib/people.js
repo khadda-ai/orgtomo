@@ -73,6 +73,16 @@ export function confirmProposal(root, cfg, id, { as = 'prefers', accept = true }
   return p;
 }
 
+/** Notes that still wait and rest on something that was removed (a deleted meeting) are dropped with it. Confirmed ones are a human decision and stay. */
+export function dropProposalsByBasis(root, basis) {
+  const db = load(root);
+  const hit = db.proposals.filter((p) => p.status === 'pending' && p.basis === basis);
+  if (!hit.length) return { dropped: 0 };
+  for (const p of hit) { p.status = 'removed'; p.note = ''; }
+  writeJson(file(root), db);
+  return { dropped: hit.length };
+}
+
 /** What the Scribe needs for a set of recipients. Unknown names come back as such. */
 export function audienceBrief(root, cfg, names) {
   if (!enabled(cfg)) return { enabled: false, people: [], unknown: names };

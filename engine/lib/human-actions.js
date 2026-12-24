@@ -10,5 +10,9 @@
 //   fn.summary   one line for the help and the repository self-check
 //   fn.usage     the arguments, as text
 
+import { KNOWLEDGE_ACTIONS } from './commands/knowledge-actions.js';
+
 export const HUMAN_ACTIONS = {
+  // sources, decisions from meeting notes, reader preferences, rules (commands/knowledge-actions.js)
+  ...KNOWLEDGE_ACTIONS,
 };

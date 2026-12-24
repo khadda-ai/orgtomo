@@ -23,6 +23,14 @@ sf_skills:
 tracker:
   provider: atlassian              # atlassian | none; Orgtomo only reads tickets and never posts
 
+# Source adapters: tracker items, meeting notes, mail and chat that a host's read tool, or a file of yours,
+# hands to the engine. Read-only. Nothing is ever sent. A source works only after a person bound it by ids:
+#   orgtomo human source-bind <kind> ...     See docs/KNOWLEDGE.md.
+connectors:
+  enabled: false
+  ephemeral_minutes: 60            # how long the text of an imported item is kept when no period was approved for its source
+  max_retention_days: 30           # the longest period a person can approve for one source (orgtomo human source-retention)
+
 # Coding tools Orgtomo writes files for: claude-code | codex | cursor | copilot | antigravity.
 # Change it with: orgtomo hosts add <id> / orgtomo hosts remove <id>. See docs/HOSTS.md.
 # Only Claude Code has been run on the real host. The others are built from the vendors' documentation.

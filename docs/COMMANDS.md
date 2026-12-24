@@ -57,6 +57,11 @@ Actions that only a person may take and that have no slash command of their own.
 
 | Action | Purpose |
 |---|---|
+| `orgtomo human source-bind <kind> <ids> [label="..."]` | Bind one outside source to this project by ids, never by a name. `orgtomo connectors kinds` shows what each kind needs |
+| `orgtomo human source-revoke <source id> <reason>` | Stop a source: nothing more is taken from it, and what came from it is removed |
+| `orgtomo human source-retention <source id> days=<n> \| ephemeral` | Approve how long the text of a source may be kept, or go back to short-lived |
+| `orgtomo human source-remove-item <source id> <item id> <reason>` | Remove one imported item, its text and everything that was made from it |
+| `orgtomo human import-file <source id> <file>` | Bring a hand-over file into a source yourself (files and trackers without a read tool) |
 
 ## Engine commands (agents)
 
@@ -164,6 +169,15 @@ See [HOSTS.md](HOSTS.md).
 `orgtomo learn list | patterns | observations [KEY] | propose <KEY>`  
 `orgtomo people list | show <Name> | brief <Name> ... | propose --person <Name> --note <text> --basis <where>`  
 `orgtomo meetings plan | list | pending | ingest --file <contract.json>` (`--file -` reads standard input)
+
+### Source adapters (0.4)
+
+Read-only. The engine has no network client: a read tool of the host, or a file of yours, hands the engine a hand-over (contract `import-batch`). See [KNOWLEDGE.md](KNOWLEDGE.md#source-adapters).
+
+`orgtomo connectors kinds` lists the kinds of source and what a binding of each needs. `orgtomo connectors sources` lists the bound sources.  
+`orgtomo connectors import --file <hand-over.json>` (`--file -` reads standard input) takes one hand-over. All of it is checked before any of it is stored; the same hand-over twice changes nothing.  
+`orgtomo connectors items [--source <id>] [--ticket <KEY>] [--all]` lists stored items. `orgtomo connectors context <KEY> [--viewer <id>]` gives what outside sources hold about a ticket, marked as untrusted, with a count of what was held back and why.  
+`orgtomo connectors purge` removes text whose time has passed. `orgtomo connectors policy` prints the one-way rule (nothing is sent, no tracker is edited, no whole inbox is read).
 
 ### Workspace and project
 

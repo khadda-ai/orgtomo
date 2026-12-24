@@ -1,0 +1,36 @@
+{
+  "$id": "import-batch", "title": "A hand-over to a source adapter: what one read of one bound source returned", "type": "object",
+  "required": ["schema", "source", "account", "cursor", "fetched_at", "via", "items"], "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "orgtomo.import/1" },
+    "source": { "type": "string", "minLength": 1 },
+    "project": { "type": "string", "pattern": "^prj_[0-9a-f]+$" },
+    "account": { "type": "string", "minLength": 1 },
+    "scope": { "type": "object", "required": ["containers"], "additionalProperties": false,
+      "properties": { "containers": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }, "query": { "type": "string" } } },
+    "cursor": { "type": "object", "required": ["after"], "additionalProperties": false,
+      "properties": { "before": {}, "after": { "type": "string", "minLength": 1 } } },
+    "fetched_at": { "type": "string", "minLength": 10 },
+    "via": { "type": "object", "required": ["tool"], "additionalProperties": false,
+      "properties": { "tool": { "type": "string", "minLength": 1 }, "version": { "type": "string" } } },
+    "signature": { "type": "object", "required": ["alg", "value"], "additionalProperties": false,
+      "properties": { "alg": { "type": "string" }, "value": { "type": "string", "minLength": 16 } } },
+    "items": { "type": "array", "maxItems": 500, "items": { "type": "object", "required": ["id", "revision", "container", "event_time", "updated_at", "acl"], "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "revision": { "type": "string", "minLength": 1 },
+        "container": { "type": "string", "minLength": 1 },
+        "url": { "type": "string" },
+        "title": { "type": "string" },
+        "text": { "type": "string" },
+        "event_time": { "type": "string", "minLength": 10 },
+        "updated_at": { "type": "string", "minLength": 10 },
+        "author": { "type": "object", "additionalProperties": false, "properties": { "id": { "type": "string" }, "name": { "type": "string" } } },
+        "acl": { "type": "object", "required": ["visibility"], "additionalProperties": false,
+          "properties": { "visibility": { "enum": ["bound", "restricted", "private"] }, "principals": { "type": "array", "items": { "type": "string", "minLength": 1 } }, "member": { "type": "boolean" } } },
+        "fields": { "type": "object" },
+        "tickets": { "type": "array", "items": { "type": "string" } },
+        "deleted": { "type": "boolean" }
+      } } }
+  }
+}

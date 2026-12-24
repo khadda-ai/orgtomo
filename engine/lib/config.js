@@ -138,6 +138,10 @@ export function validateConfig(cfg) {
   }
   const m = cfg.features.meetings || {};
   if (m.enabled && !['granola', 'zoom', 'google-meet', 'file'].includes(m.provider)) errors.push('features.yaml: meetings.provider must be granola, zoom, google-meet or file.');
+  // Source adapters: both periods are whole numbers above zero. A period of zero or "forever" is not a setting.
+  const cn = cfg.features.connectors || {};
+  for (const k of ['ephemeral_minutes', 'max_retention_days']) if (cn[k] !== undefined && !(Number.isInteger(cn[k]) && cn[k] >= 1)) errors.push(`features.yaml: connectors.${k} must be a whole number of 1 or more.`);
+  if (cn.enabled !== undefined && typeof cn.enabled !== 'boolean') errors.push('features.yaml: connectors.enabled must be true or false.');
   // Hosts: the coding tools whose files sync writes. A workspace without the key gets the default (Claude Code only).
   for (const p of hostListProblems(cfg.features.hosts)) errors.push(`features.yaml: ${p}`);
   return { errors, warnings };
