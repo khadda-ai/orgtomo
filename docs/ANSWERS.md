@@ -3,8 +3,12 @@
 Sometimes you do not want a change. You want to know something: who writes this field, who can see it, what runs when a case is saved. `orgtomo ask` answers such a question from what Orgtomo already holds about the org. It opens no ticket and changes nothing.
 
 ```
+orgtomo ask "What writes Case.Escalation_Reason__c?" --org uat
 orgtomo ask "Who can change Case.Escalation_Reason__c?" --org uat
+orgtomo ask "What runs when a case is saved?" --org uat
 ```
+
+Name a field as `Object.Field`. An object can be named the way you say it: "a case", "Case", "a Case record", and "shipment" for `Shipment__c`. A question about a save names the event: "is created", "is updated", "is deleted". "Is saved" does not say whether the record is new, so the answer is for an update and says so.
 
 The same service answers on every surface: the command line, the MCP tool `orgtomo_ask`, the panel, and a page in the vault (`--save`). They all give the same facts and the same status.
 

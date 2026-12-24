@@ -122,6 +122,46 @@ test('routing: writers, readers, what runs and what a thing is are different que
   assert.ok(!ready.facts.some((f) => /\bready\b/i.test(f.text)));
 });
 
+test('routing: the example questions of the documentation are answered with facts, and an object named by a plain word is found', () => {
+  const doc = fs.readFileSync(path.join(HERE, '..', 'docs', 'ANSWERS.md'), 'utf8');
+  const examples = [...doc.matchAll(/^orgtomo ask "([^"]+)" --org ([a-z][a-z0-9_-]*)$/gm)].map((m) => ({ question: m[1], org: m[2] }));
+  assert.ok(examples.length >= 3, `the page shows ${examples.length} example question(s)`);
+  assert.ok(examples.some((e) => /^what runs when a case is saved\??$/i.test(e.question)), 'the page still offers the question about a save in plain words');
+  const ws = makeWorkspace({ production: null });
+  try {
+    const { root, cfg } = ws;
+    for (const o of new Set(examples.map((e) => e.org))) B.buildBrain(root, cfg, o);
+    for (const e of examples) {
+      const a = ask(root, cfg, { ...e, limit: 30 });
+      assert.ok(['ANSWERED', 'PARTIAL'].includes(a.status), `${e.question}: ${a.status} ${JSON.stringify(a.gaps[0])}`);
+      assert.ok(a.facts.some((f) => f.kind === 'configuration' && f.sources.length > 0), `${e.question}: no fact with a source`);
+    }
+    // an object is named the way people write it: "a case", "Case", "a Case record"
+    for (const q of ['what runs when a case is saved', 'What runs when a Case is saved?', 'What runs when Case is saved?', 'What runs on Case update?', 'What runs when a Case record is updated?', 'What happens when a case gets updated?']) {
+      const a = ask(root, cfg, { question: q, org: 'uat', limit: 30 });
+      assert.deepEqual([a.kind, a.subject, a.subject_how], ['runs', 'CustomObject:Case', 'the object named in the question'], q);
+      assert.deepEqual(subjects(a), ['ApexTrigger:CaseTrigger', 'Flow:Case_AfterSave_Notify_Owner', 'ValidationRule:Case.Require_Reason'], q);
+    }
+    // "saved" does not say whether the record is new: the answer is for an update and says so; "created" and "updated" need no such note
+    const saved = ask(root, cfg, { question: 'What runs when a case is saved?', org: 'uat', limit: 30 });
+    assert.match(saved.gaps.join(' | '), /The question does not say whether the record is new\. This is what runs when an existing Case record is updated\. For a new record, ask: what runs when Case is created\?/);
+    for (const q of ['What runs when a case is created?', 'What runs when a new case is inserted?', 'What runs when a Case record is updated?']) assert.ok(!ask(root, cfg, { question: q, org: 'uat', limit: 30 }).gaps.some((g) => /does not say whether the record is new/.test(g)), q);
+    // the event the question names is the event that is answered
+    const texts = (q) => ask(root, cfg, { question: q, org: 'uat', limit: 30 }).facts.map((f) => f.text).join(' | ');
+    assert.deepEqual([/Before triggers/.test(texts('What runs when a case is inserted?')), /Before triggers/.test(texts('What runs when a case is created?')), /Before triggers/.test(texts('What runs when a case is deleted?'))], [true, true, false], 'the trigger of this org runs before insert and before update, not on a delete');
+    // any other question that names nothing but an object is about that object
+    const about = ask(root, cfg, { question: 'Tell me about Case', org: 'uat' });
+    assert.deepEqual([about.subject, about.subject_how], ['CustomObject:Case', 'the object named in the question']);
+    // a word that is no object is still nothing: no guess
+    assert.equal(ask(root, cfg, { question: 'What runs when a parcel is saved?', org: 'uat' }).status, 'UNKNOWN');
+    assert.equal(ask(root, cfg, { question: 'What changed?', org: 'uat' }).status, 'NEEDS_SCOPE');
+  } finally { cleanup(ws); }
+  // the short form of a custom object, and a question whose main word is "runs" although it holds the word "update"
+  const { root, cfg } = files();
+  assert.equal(ask(root, cfg, { question: 'what happens when a shipment is saved' }).subject, 'CustomObject:Shipment__c');
+  assert.deepEqual(['What runs on Case update?', 'what fires when a shipment changes', 'What sets Shipment__c.Status__c when a shipment is created?', 'Which triggers update the status?'].map(intentOf), ['runs', 'runs', 'writers', 'writers']);
+});
+
 test('routing: a request to change something is refused, and a question about several projects or orgs asks which one', () => {
   const ws = files();
   const { root, cfg } = ws;

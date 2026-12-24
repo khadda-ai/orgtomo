@@ -148,6 +148,21 @@ export function findAll(root, orgName, text, { limit = 25, snapshot } = {}) {
 export const find = (root, orgName, text, opts) => findAll(root, orgName, text, opts).items;
 
 /**
+ * The objects among a list of plain words. A word is an object when it is the API name of one, with or without
+ * the "__c" at the end ("case" is Case, "shipment" is Shipment__c). Letter case does not matter.
+ * @returns {{ref: string, name: string, word: string, in_source: boolean}[]} one row per object, with the word that named it
+ */
+export function objectsNamed(root, orgName, words, { snapshot } = {}) {
+  const want = [...new Set((words || []).map((w) => String(w).toLowerCase()).filter((w) => /^[a-z][a-z0-9_]*$/.test(w)))].slice(0, 80);
+  if (!want.length) return [];
+  return withGraph(root, orgName, (g) => {
+    const names = [...want, ...want.filter((w) => !w.includes('__')).map((w) => `${w}__c`)];
+    const rows = g.all(`SELECT ref, name, in_source FROM nodes WHERE type = 'CustomObject' AND ${NOT_HIDDEN} AND lower(name) IN (${names.map(() => '?').join(',')}) ORDER BY ref`, ...names);
+    return rows.map((r) => { const n = r.name.toLowerCase(); return { ref: r.ref, name: r.name, word: want.find((w) => w === n) || want.find((w) => `${w}__c` === n), in_source: Boolean(r.in_source) }; });
+  }, { snapshot });
+}
+
+/**
  * Is what the map says about a component still believed? A change that was reported for it (an admin activated
  * another version, a deployment was accepted, a poll saw a difference) makes it stale at once, before any refresh.
  */

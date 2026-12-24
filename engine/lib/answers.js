@@ -67,10 +67,16 @@ const NEGATIVE = /\b(nothing|nobody|no one|no other|not used|unused|only|safe to
 const READY = /\b(ready|safe to (deploy|release|ship)|can (we|i) (deploy|release|ship)|good to go)\b/i;
 const INTENTS = [
   ['access', /\bwho\b.*\b(can|may|could|is able to|is allowed to|has access)\b|\b(access|permission|visible|visibility|fls)\b/i],
+  // "what runs on Case update", "what happens when ...": the question is about a save, also when it holds a word like "update"
+  ['runs', /\bwhat\s+(runs|happens|fires|executes)\b|\b(runs|happens|fires|executes)\s+(when|on|after|before)\b/i],
   ['writers', /\b(writes?|sets?|updates?|changes?|populates?|stamps?|modif(y|ies)|overwrites?|fills?)\b/i],
   ['runs', /\bwhat\b.*\b(runs|happens|fires|executes|triggers)\b|\border of\b|\bwhen .* (is|gets) (saved|created|updated|inserted|deleted)\b/i],
   ['readers', /\b(reads?|uses?|used|references?|referenced|depends?|consumers?|where is)\b/i],
 ];
+/** The event a question about a save names. A question that only says "saved" names none. */
+const EVENT_WORDS = [['insert', /\b(insert(ed|s|ing)?|creat(e|ed|es|ing|ion)|new)\b/i], ['delete', /\b(delet(e|ed|es|ing|ion)|remov(e|ed|es|ing|al))\b/i], ['update', /\b(updat(e|ed|es|ing)|edit(ed|s|ing)?|chang(e|ed|es|ing)|modif(y|ied|ies|ying))\b/i]];
+/** Words after the name of an object in "when a case is saved", "on Case update", "a Case record gets updated". */
+const SAVE_AFTER = /^\s+(?:records?\s+)?(?:(?:is|are|was|were|gets?|got)\s+)?(?:being\s+)?(?:sav|creat|updat|insert|delet|chang|edit|modif|remov)\w*/i;
 const STOP = new Set('a an and are as at be been by can could did do does for from has have how i if in into is it its may me my of on or our so than that the their them then there these they this to was we what when where which who whom whose why will with would you your field fields object objects component record records case org sandbox value values data change changes changed set sets write writes read reads update updates see edit view use uses used run runs happens after before save saved saving'.split(' '));
 
 /**
@@ -112,23 +118,48 @@ export function intentOf(text) {
 }
 
 /**
+ * The object a question names with a plain word: "a case", "Case", "shipment" (for Shipment__c).
+ * Every word of the question is looked up, also the ones that are too common to search for ("case", "order").
+ * Several objects in one question: the one the save is said of ("when a case is saved") is meant; without such a
+ * place the answer is the list, and the question must say which.
+ * @returns {{ref?: string, exact?: boolean, how?: string, by?: string, candidates: {ref: string, why: string, score: number}[]}}
+ */
+export function objectNamed(root, orgName, text, { snapshot } = {}) {
+  const t = String(text);
+  const words = [...new Set(t.match(/[A-Za-z][A-Za-z0-9_]*/g) || [])];
+  let found = [];
+  try { found = G.objectsNamed(root, orgName, words, { snapshot }); } catch { /* no map to ask */ }
+  if (!found.length) return { candidates: [] };
+  const how = 'the object named in the question';
+  if (found.length === 1) return { ref: found[0].ref, exact: true, how, by: 'object', candidates: [] };
+  const saved = found.filter((o) => [...t.matchAll(new RegExp(`\\b${o.word}\\b`, 'gi'))].some((m) => SAVE_AFTER.test(t.slice(m.index + m[0].length)) || /\b(on|for)\s+(an?\s+|the\s+)?$/i.test(t.slice(0, m.index))));
+  if (saved.length === 1) return { ref: saved[0].ref, exact: true, how, by: 'object', candidates: [] };
+  return { candidates: found.map((o) => ({ ref: o.ref, why: `the question holds the word "${o.word}", which is the name of this object`, score: 100 })) };
+}
+
+/**
  * Which component the question is about.
- * @returns {{ref?: string, exact?: boolean, how?: string, candidates: {ref: string, why: string, score: number}[]}}
+ * @returns {{ref?: string, exact?: boolean, how?: string, by?: string, candidates: {ref: string, why: string, score: number}[]}}
+ *   by: 'name' when the question holds the precise name (a reference, Object.Field, an API name), 'words' when it was found by a search
  */
 export function resolveSubject(root, orgName, terms, { snapshot } = {}) {
+  const found = resolveByName(root, orgName, terms, { snapshot });
+  return found.ref ? { ...found, by: found.by || 'words' } : found;
+}
+function resolveByName(root, orgName, terms, { snapshot } = {}) {
   const has = (ref) => { try { return G.card(root, orgName, ref, { snapshot }).ref; } catch { return null; } };
   // 1. an exact reference, or Object.Field: the precise name decides, whatever else has the same short name
-  for (const r of terms.refs) { const hit = has(r); if (hit) return { ref: hit, exact: true, how: 'named exactly', candidates: [] }; }
-  for (const d of terms.dotted) { const hit = has(`CustomField:${d}`); if (hit) return { ref: hit, exact: true, how: 'named as Object.Field', candidates: [] }; }
+  for (const r of terms.refs) { const hit = has(r); if (hit) return { ref: hit, exact: true, how: 'named exactly', by: 'name', candidates: [] }; }
+  for (const d of terms.dotted) { const hit = has(`CustomField:${d}`); if (hit) return { ref: hit, exact: true, how: 'named as Object.Field', by: 'name', candidates: [] }; }
   // 2. an API name: one component of that name is an exact match; several are homonyms, and the question must say which
   for (const a of terms.api) {
     const same = sameName(root, orgName, a, { snapshot });
     // a name with a namespace prefix is another name: "ns__Status__c" is not "Status__c"
     const nodes = (same?.nodes || []).filter((n) => parseRef(n.ref).name.split('.').pop() === a);
-    if (nodes.length === 1) return { ref: nodes[0].ref, exact: true, how: 'the only component with this API name', candidates: [] };
+    if (nodes.length === 1) return { ref: nodes[0].ref, exact: true, how: 'the only component with this API name', by: 'name', candidates: [] };
     if (nodes.length > 1) {
       const named = nodes.filter((n) => n.object && terms.words.concat(terms.api.map((x) => x.toLowerCase())).some((w) => n.object.toLowerCase().replace(/__c$/, '') === w.replace(/__c$/, '')));
-      if (named.length === 1) return { ref: named[0].ref, exact: true, how: `the component with this API name on ${named[0].object}`, candidates: [] };
+      if (named.length === 1) return { ref: named[0].ref, exact: true, how: `the component with this API name on ${named[0].object}`, by: 'name', candidates: [] };
       return { candidates: nodes.map((n) => ({ ref: n.ref, why: `has the API name ${a}${n.object ? ` on ${n.object}` : ''}${n.namespace ? ` (namespace ${n.namespace})` : ''}`, score: 100 })) };
     }
   }
@@ -419,7 +450,13 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
   const platform = platformFacts(text, apiVersionOf(root, cfg));
   all.push(...platform.facts); gaps.push(...platform.gaps);
 
-  const res = resolveSubject(root, o.name, terms, { snapshot: undefined });
+  let res = resolveSubject(root, o.name, terms, { snapshot: undefined });
+  // An object is often named by a plain word ("what runs when a case is saved"). A question about a save is about
+  // that object unless it holds a precise name. Any other question takes the object only when nothing else was found.
+  if (res.by !== 'name' && (intent === 'runs' || (!res.ref && !res.candidates.length))) {
+    const named = objectNamed(root, o.name, text, { snapshot: undefined });
+    if (named.ref || (named.candidates.length && !res.ref)) res = named;
+  }
   candidates = res.candidates;
   subject = res.ref || null;
   if (!subject && !platform.facts.length) {
@@ -440,9 +477,12 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
       all.push(...a.facts, ...(alsoWriters ? w.facts : []));
       gaps.push(...a.gaps, ...w.gaps, ...(alsoWriters && w.cut ? [w.cut] : [])); conflict = conflict || w.conflict; notAll = notAll || a.cut || Boolean(alsoWriters && w.cut);
     } else if (intent === 'runs' && ['CustomObject', 'CustomField'].includes(type)) {
-      const event = /\b(insert|create|created|new)\b/i.test(text) ? 'insert' : /\b(delete|deleted|removed)\b/i.test(text) ? 'delete' : 'update';
-      const r = runFacts(root, o.name, type === 'CustomField' ? name.split('.')[0] : name, event, { head });
+      const said = EVENT_WORDS.find(([, re]) => re.test(text))?.[0] || null;
+      const objectName = type === 'CustomField' ? name.split('.')[0] : name;
+      const r = runFacts(root, o.name, objectName, said || 'update', { head });
       all.push(...r.facts); gaps.push(...r.gaps);
+      // "saved" is a new record or an old one. The answer is for one of the two, and says which.
+      if (!said) gaps.push(`The question does not say whether the record is new. This is what runs when an existing ${objectName} record is updated. For a new record, ask: what runs when ${objectName} is created?`);
     } else {
       const u = usageFacts(root, cfg, o.name, subject, { want: intent === 'writers' ? 'writers' : intent === 'readers' ? 'readers' : 'all', head, maxLinks });
       all.push(...u.facts); gaps.push(...u.gaps, ...(u.cut ? [u.cut] : [])); conflict = conflict || u.conflict; notAll = notAll || Boolean(u.cut);
