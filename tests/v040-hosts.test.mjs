@@ -1938,3 +1938,33 @@ test('MCP guard: Claude in Chrome is open by tool name only, and what is typed t
   } finally { cleanup(ws); }
 });
 const makeCfgOff = (cfg) => ({ ...cfg, safety: { ...cfg.safety, browser: { ...cfg.safety.browser, claude_in_chrome: false } } });
+
+// ------------------------------------------------------------------ an argument that only exists when the command runs
+
+test('guards: a program that can write is not given an argument that is built when the command runs', () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    const W = 'vault/tickets/SB-1/work';
+    const N = '\n';
+    fs.mkdirSync(path.join(root, W), { recursive: true });
+    fs.writeFileSync(path.join(root, W, 'tool.py'), 'import sys\nprint(sys.argv)\n');
+    const judge = (c, extra = {}) => checkBash(c, { cfg, root, agent: 'builder', activeStages: [{ key: 'SB-1', stage: 'build' }], ...extra });
+    assert.equal(judge(`touch "$(printf '%s%s' .org tomo)/x"`).decision, 'deny', 'control: a known file command');
+    const DENY = [
+      `sqlite3 "$(printf '%s%s' .org tomo)/x.db" "create table t(a)"`, 'sqlite3 "`printf .orgtomo`/v4/store.db" "delete from decisions"', `python3 ${W}/tool.py "$(printf .orgtomo)/layout.json"`, `some-tool --db="$(printf .orgtomo)/x.db"`,
+      `perl -pi -e 's/a/b/' "$(printf orgtomo.config)/safety.yaml"`, 'dbtool $(echo .orgtomo/v4/store.db)', `node ${W}/tool.js <(cat .orgtomo/layout.json)`,
+    ];
+    for (const c of DENY) for (const guardsOff of [false, true]) {
+      const r = judge(c, { guardsOff });
+      assert.equal(r.decision, 'deny', `guards ${guardsOff ? 'off' : 'on'}, should be denied: ${c}`);
+    }
+    assert.match(judge(DENY[0]).reason, /only exists when the command runs/);
+    // A read may take such an argument, and so may a text for people, a variable of the shell and the shell's own words.
+    const ALLOW = [
+      `git commit -m "$(cat <<'EOF'${N}fix: thing${N}EOF${N})"`, 'echo "$(date)"', 'cat "$(pwd)/orgtomo.config/safety.yaml"', 'ls "$(pwd)"', 'wc -l "$(pwd)/README.md"', 'basename "$(pwd)"', 'export BUILD=$(date +%s)', 'BUILD=$(date +%s)',
+      'test -f "$(pwd)/README.md" && echo yes', 'diff <(sort a.txt) <(sort b.txt)', `gh pr create --title "fix: thing" --body "$(cat ${W}/body.md)"`, 'grep -c x "$(pwd)/README.md"', `sqlite3 ${W}/x.db "select count(*) from t"`, `python3 ${W}/tool.py ${W}/in.json`,
+    ];
+    for (const c of ALLOW) { const r = judge(c); assert.equal(r.decision, 'allow', `should be allowed: ${JSON.stringify(c)} (${r.reason})`); }
+  } finally { cleanup(ws); }
+});

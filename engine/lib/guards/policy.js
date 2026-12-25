@@ -264,6 +264,12 @@ export function checkBash(command, ctx) {
       if (abs === root || root.startsWith(abs.endsWith(path.sep) ? abs : abs + path.sep)) return deny(`"${name}" on ${abs === root ? 'the workspace folder itself' : abs} would change the whole workspace, engine state and configuration included. Name a narrower folder${name === 'git' ? ' (for example: git stash push -- <path>, git checkout -- <path>)' : ''}.`);
       if (isProtected(abs, ctx)) return deny(`Configuration, engine state, evidence, backups and generated agent files are written only by the engine or the human (blocked: "${name}" touching ${path.relative(root, abs) || abs}).`);
     }
+    // An argument that only exists when the command runs ($(...), backticks, <(...)) could name protected state. A read may take one,
+    // and so may a text for people or a word of the shell itself; a program that can write may not. Holds in both modes.
+    if (!SHELL_WORDS.has(name) && !TEXT_TOOLS.has(name) && !engineForm(seg, cwd || root) && !onlyReads(seg)) {
+      const built = seg.original.slice(1).find((t, i) => /`|\$\(|[<>]\(/.test(t) && !TEXT_FLAGS.has(seg.original[i]) && !/^--?(message|body|title|notes?|reason|description|subject|summary|comment)=/.test(t));
+      if (built !== undefined) return deny(`"${name}" is given an argument that only exists when the command runs ("${String(built).slice(0, 60)}"). It could name configuration, engine state or evidence, and "${name}" is not a pure read. Write the value literally.`);
+    }
     // A loop over protected files changes nothing by itself. What matters is what the loop does with each one: only a read may use the loop variable.
     if (tainted.size && !isEngine(seg.argv[0]) && !onlyReads(seg) && [...seg.original, ...raw.redirects].some((t) => [...tainted].some((v) => new RegExp(`\\$\\{?${v}(?![A-Za-z0-9_])`).test(t)))) return deny('Configuration, engine state, evidence, backups and generated agent files are written only by the engine or the human (blocked: a loop over protected files gives them to a command that is not a read).');
     const prot = protectedWrite(seg, cfg, cwd, root, ctx);
