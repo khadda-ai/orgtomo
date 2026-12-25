@@ -47,6 +47,8 @@ The same service answers on every surface: the command line, the MCP tool `orgto
 
 A fact about a use also says `runs`: `false` for a draft or a version that is not active.
 
+A question about a save ("what runs when ...") lists what is active, step by step. A draft, an obsolete or invalid flow, an inactive rule and an inactive trigger come after that, each as a fact with `runs: false` and the reason. A component whose status no file states is in no fact: the answer names it in `gaps`, says that it is not known whether it runs, and is `PARTIAL`.
+
 A fact also has a state: `verified` (the local files and the org agree), `local-only`, `org-only`, `not-running` (a draft or a version that is not active), `stale` (something was reported changed after the org was read), `unverified` (no place stands behind it; see below).
 
 **No place, no fact.** Every fact names where it was seen: a file, or the read of the org. This rule is checked for every fact before the status is set. A statement with no place behind it is kept only as a `suggestion` and says so. `org-only` is said only with a read of the org as the source.

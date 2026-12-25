@@ -112,6 +112,12 @@ test('routing: writers, readers, what runs and what a thing is are different que
   assert.ok(run.facts.length >= 3 && run.facts.every((f) => /^Step \d/.test(f.text)));
   assert.ok(run.facts.findIndex((f) => f.subject === 'Flow:Shipment_Before_Save') < run.facts.findIndex((f) => f.subject === 'Flow:A_Shipment_Order'));
   assert.match(run.gaps.join(' | '), /What really ran for one record is only known from a recorded run/);
+  // a draft flow on the object is not a step that runs: it is said apart, after what runs, with the reason
+  const idea = run.facts.find((f) => f.subject === 'Flow:Shipment_Draft_Idea');
+  assert.deepEqual([idea.runs, idea.state, idea.text], [false, 'not-running', 'Step 3 (Before-save flows): Flow:Shipment_Draft_Idea is configured here and does not run: its status is Draft.']);
+  assert.equal(run.facts.indexOf(idea), run.facts.length - 1);
+  assert.ok(run.facts.filter((f) => f !== idea).every((f) => f.runs === true && f.state !== 'not-running'));
+  assert.ok(!run.facts.some((f) => /trigger order null/.test(f.text)), 'a flow without a trigger order value is not given one');
   // a plain "what is" question: the definition first, with its file
   const about = ask(root, cfg, { question: 'Tell me about Shipment__c.Status__c', limit: 30 });
   assert.equal(about.kind, 'about');
@@ -160,6 +166,30 @@ test('routing: the example questions of the documentation are answered with fact
   const { root, cfg } = files();
   assert.equal(ask(root, cfg, { question: 'what happens when a shipment is saved' }).subject, 'CustomObject:Shipment__c');
   assert.deepEqual(['What runs on Case update?', 'what fires when a shipment changes', 'What sets Shipment__c.Status__c when a shipment is created?', 'Which triggers update the status?'].map(intentOf), ['runs', 'runs', 'writers', 'writers']);
+});
+
+test('routing: a component whose status nobody stated is not said to run: the answer names it as not known and is a part', () => {
+  // the org and the local files hold the same tree; one trigger has no -meta.xml file, so nothing states whether it is active
+  const types = { pipeline: { brain: { types: ['ApexClass', 'ApexTrigger', 'Flow', 'CustomObject'], standard_objects: [] } } };
+  const bare = { 'triggers/ShipmentBareTrigger.trigger': 'trigger ShipmentBareTrigger on Shipment__c (before update) {\n}\n' };
+  const ask2 = (tree) => {
+    const ws = makeWorkspace({ production: null, overrides: types });
+    try {
+      writeTree(ws.orgDirs['t-dev'], tree);
+      writeTree(path.join(ws.root, SRC), tree);
+      fakeState(ws, { flows: { 't-dev': flowsOf(tree) } });
+      B.buildBrain(ws.root, ws.cfg, 'dev');
+      assert.equal(SN.refreshSnapshot(ws.root, ws.cfg, 'dev').status, 'published');
+      return ask(ws.root, ws.cfg, { question: 'What runs when Shipment__c is updated?', limit: 30 });
+    } finally { cleanup(ws); }
+  };
+  const whole = ask2(SMALL);
+  assert.deepEqual([whole.status, whole.gaps.filter((g) => /Whether it runs is not known/.test(g))], ['ANSWERED', []], 'control: every component on the object states its status');
+  const a = ask2({ ...SMALL, ...bare });
+  assert.equal(a.status, 'PARTIAL');
+  assert.ok(!a.facts.some((f) => f.subject === 'ApexTrigger:ShipmentBareTrigger'), 'it is in no fact: not as running, not as switched off');
+  assert.deepEqual(a.gaps.filter((g) => /Whether it runs is not known/.test(g)), ['ApexTrigger:ShipmentBareTrigger is configured for this save (step 4, Before triggers), and the status of the trigger was not read: its -meta.xml file is not in the source. Whether it runs is not known: it is not listed as running.']);
+  assert.deepEqual(subjects(a), subjects(whole), 'what runs is the same list as without it');
 });
 
 test('routing: a request to change something is refused, and a question about several projects or orgs asks which one', () => {

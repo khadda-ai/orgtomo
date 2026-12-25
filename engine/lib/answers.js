@@ -319,20 +319,29 @@ function runFacts(root, orgName, objectName, event, { head }) {
   const r = G.runsOn(root, orgName, objectName, event, { snapshot: head?.id });
   const facts = [];
   const gaps = [];
-  if (!r.known_object) return { facts, gaps: [`${objectName} is not an object in the map of ${orgName}.`], conflict: false };
+  if (!r.known_object) return { facts, gaps: [`${objectName} is not an object in the map of ${orgName}.`], conflict: false, unsure: false };
+  const source = [{ type: head ? 'org' : 'file', ref: head ? `snapshot ${head.id} of ${orgName}` : `the local map of ${orgName}, built ${r.built_at}` }];
   let n = 0;
+  // what runs: the steps hold only components that are active
   for (const step of r.steps || []) {
     for (const it of step.items || []) {
       n += 1;
-      facts.push({ id: fid('runs', `${step.step}|${it.ref}`), kind: 'configuration', subject: it.ref, order: n, text: `Step ${step.step} (${step.title}): ${it.ref}${it.status ? `, ${it.status}` : ''}${it.order_known ? `, trigger order ${it.order}` : ''}${it.entry ? `, when ${it.entry}` : ''}${it.writes?.length ? `; writes ${it.writes.join(', ')}` : ''}.`,
-        // a flow that is not active is in the configuration and does not run
-        runs: !it.status || it.status === 'Active', state: it.status && it.status !== 'Active' ? 'not-running' : head ? 'verified' : 'local-only', sources: [{ type: head ? 'org' : 'file', ref: head ? `snapshot ${head.id} of ${orgName}` : `the local map of ${orgName}, built ${r.built_at}` }] });
+      facts.push({ id: fid('runs', `${step.step}|${it.ref}`), kind: 'configuration', subject: it.ref, order: n, text: `Step ${step.step} (${step.title}): ${it.ref}${it.status ? `, ${it.status}` : ''}${it.order_known && it.order ? `, trigger order ${it.order}` : ''}${it.entry ? `, when ${it.entry}` : ''}${it.writes?.length ? `; writes ${it.writes.join(', ')}` : ''}.`,
+        runs: true, state: head ? 'verified' : 'local-only', sources: source });
     }
     if (step.note && (step.items || []).length > 1) gaps.push(`Step ${step.step}: ${step.note}`);
   }
+  // what is configured for this save and switched off: said apart, after what runs, and never counted as running
+  for (const it of r.does_not_run || []) {
+    n += 1;
+    facts.push({ id: fid('runs', `off|${it.ref}`), kind: 'configuration', subject: it.ref, order: 10_000 + n, runs: false, state: 'not-running', sources: source,
+      text: `${it.step ? `Step ${it.step} (${it.step_title}): ` : ''}${it.ref} is configured here and does not run: ${it.why}.` });
+  }
+  // a status nobody stated: the component is named, and whether it runs is left open
+  for (const it of r.not_known || []) gaps.push(`${it.ref} is configured for this save${it.step ? ` (step ${it.step}, ${it.step_title})` : ''}, and ${it.why}. Whether it runs is not known: it is not listed as running.`);
   if (!head) gaps.push(`There is no snapshot of ${orgName}: which flow version is active in the org is not known here, only what the local files say.`);
   gaps.push('What really ran for one record is only known from a recorded run. This is what the configuration says would run.');
-  return { facts, gaps, conflict: false };
+  return { facts, gaps, conflict: false, unsure: (r.not_known || []).length > 0 };
 }
 
 function platformFacts(text, apiVersion) {
@@ -480,7 +489,7 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
       const said = EVENT_WORDS.find(([, re]) => re.test(text))?.[0] || null;
       const objectName = type === 'CustomField' ? name.split('.')[0] : name;
       const r = runFacts(root, o.name, objectName, said || 'update', { head });
-      all.push(...r.facts); gaps.push(...r.gaps);
+      all.push(...r.facts); gaps.push(...r.gaps); limited = limited || r.unsure;
       // "saved" is a new record or an old one. The answer is for one of the two, and says which.
       if (!said) gaps.push(`The question does not say whether the record is new. This is what runs when an existing ${objectName} record is updated. For a new record, ask: what runs when ${objectName} is created?`);
     } else {

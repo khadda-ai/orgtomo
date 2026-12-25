@@ -32,15 +32,62 @@ const NOT_COVERED = [
 ];
 const FLOW_EVENTS = { insert: ['Create', 'CreateAndUpdate'], update: ['Update', 'CreateAndUpdate'], delete: ['Delete'] };
 
-/** Sort flows the way Salesforce documents it. Returns [{...flow, order_known}] */
+/**
+ * Does a component that is configured on an object run when a record is saved?
+ *
+ * Only a status that is stated is taken, by the file or by the org: "Active" runs, any other stated status does
+ * not, and a status nobody stated is not known. Nothing is guessed, in either direction.
+ *   Flow          status: Active | Draft | Obsolete | InvalidDraft (a flow of a snapshot: whether the org named an active version)
+ *   ApexTrigger   status of its -meta.xml: Active | Inactive | Deleted
+ *   ValidationRule, DuplicateRule, EntitlementProcess   their "active" flag
+ *   Workflow, AssignmentRules, AutoResponseRules, EscalationRules   whether one of their rules is active
+ * (the values are the ones of the Metadata API types: FlowVersionStatus, ApexCodeUnitStatus, and the boolean "active")
+ * @param {{type: string, flags?: string[], facts?: object}} n a node of the map
+ * @returns {{runs: 'yes'|'no'|'unknown', status: string|null, why?: string, semantic?: string}}
+ *   semantic: the label of a link of a component that does not run (DRAFT_ONLY, INACTIVE) or whose status is not known (UNKNOWN)
+ */
+export function runState(n) {
+  const f = n.facts || {};
+  const flags = n.flags || [];
+  const yes = (status = 'Active') => ({ runs: 'yes', status });
+  const no = (status, why, semantic) => ({ runs: 'no', status, why, semantic });
+  const unknown = (why) => ({ runs: 'unknown', status: null, why, semantic: S.UNKNOWN });
+  const flag = (v) => (v === undefined || v === null || v === '' ? null : String(v) === 'true');
+  switch (n.type) {
+    case 'FlowVersion': return no(f.status || null, `a version that is not active (${f.status || 'status not known'})`, S.DRAFT_ONLY);
+    case 'Flow':
+      // a flow of a snapshot: the org itself said whether a version is active
+      if (flags.includes('inactive')) return no(f.status || null, `the flow has no active version${f.status ? ` (its latest version is ${f.status})` : ''}`, S.INACTIVE);
+      if (f.active_version_id) return yes();
+      if (!f.status) return unknown('the flow file names no status');
+      return f.status === 'Active' ? yes() : no(f.status, `its status is ${f.status}`, S.DRAFT_ONLY);
+    case 'ApexTrigger':
+      if (!f.status) return unknown('the status of the trigger was not read: its -meta.xml file is not in the source');
+      return f.status === 'Active' ? yes() : no(f.status, `its status is ${f.status}`, S.INACTIVE);
+    case 'ValidationRule': case 'DuplicateRule': case 'EntitlementProcess': {
+      const on = flag(f.active);
+      if (on === null) return unknown('its file does not say whether it is active');
+      return on ? yes() : no('Inactive', 'it is not active', S.INACTIVE);
+    }
+    case 'Workflow': case 'AssignmentRules': case 'AutoResponseRules': case 'EscalationRules': {
+      if (f.rules === undefined) return unknown('its rules were not read for this map');
+      if (Number(f.active_rules) > 0) return yes();
+      if (Number(f.rules_without_flag) > 0) return unknown(`${f.rules_without_flag} of its ${f.rules} rule(s) do not say whether they are active`);
+      return no('Inactive', `none of its ${f.rules} rule(s) is active`, S.INACTIVE);
+    }
+    // anything else placed in a step has no status of its own (a parent object with roll-up fields)
+    default: return yes(null);
+  }
+}
+
+/** Sort flows the way Salesforce documents it. Only flows that run are handed in. Returns [{...flow, order_known}] */
 function orderFlows(flows) {
   const num = (f) => { const n = Number(f.facts.trigger_order); return Number.isFinite(n) && n > 0 ? n : null; };
   const low = flows.filter((f) => num(f) !== null && num(f) <= 1000).sort((a, b) => num(a) - num(b) || a.name.localeCompare(b.name));
   const none = flows.filter((f) => num(f) === null).sort((a, b) => a.name.localeCompare(b.name));
-  // only flows that run can be out of order with each other
-  const running = none.filter((f) => !f.facts.status || f.facts.status === 'Active').length;
   const high = flows.filter((f) => num(f) !== null && num(f) > 1000).sort((a, b) => num(a) - num(b) || a.name.localeCompare(b.name));
-  return [...low.map((f) => ({ ...f, order_known: true })), ...none.map((f) => ({ ...f, order_known: running <= 1 || (f.facts.status && f.facts.status !== 'Active') })), ...high.map((f) => ({ ...f, order_known: true }))];
+  // two flows with no value can be out of order with each other; one alone cannot
+  return [...low.map((f) => ({ ...f, order_known: true })), ...none.map((f) => ({ ...f, order_known: none.length <= 1 })), ...high.map((f) => ({ ...f, order_known: true }))];
 }
 
 /**
@@ -50,11 +97,16 @@ function orderFlows(flows) {
  */
 function tiesOf(flows) {
   const by = new Map();
-  for (const f of flows) { const n = Number(f.facts.trigger_order); if (Number.isFinite(n) && n > 0 && (!f.facts.status || f.facts.status === 'Active')) by.set(n, [...(by.get(n) || []), f.name]); }
+  for (const f of flows) { const n = Number(f.facts.trigger_order); if (Number.isFinite(n) && n > 0) by.set(n, [...(by.get(n) || []), f.name]); }
   return [...by].filter(([, names]) => names.length > 1).sort((a, b) => a[0] - b[0]).map(([order, names]) => { const sorted = [...names].sort((a, b) => a.localeCompare(b)); return { order, flows: sorted, first: sorted[0], rule: 'the same trigger order value: by API name', semantic: S.NAME_ORDER, label: firstLabel(sorted[0]) }; });
 }
 
 /**
+ * What is configured on an object for one event, in three lists that are never mixed:
+ *   steps          what runs: only components that are active, placed in the steps of a save
+ *   does_not_run   what is configured for this event and is switched off (a draft, an obsolete or invalid flow, an
+ *                  inactive rule or trigger, a flow version that is not active), each with its step and the reason
+ *   not_known      what is configured for this event and has no stated status: it is not said to run and not said not to
  * @param {object} g  an open graph (see store.js)
  * @param {string} object  API name, any letter case
  * @param {string} event   insert | update | delete
@@ -98,7 +150,7 @@ export function runsOnData(g, object, event = 'update') {
     }
     return {
       ref: n.ref, type: n.type, name: n.name,
-      status: n.facts.status || (n.facts.active !== undefined ? (String(n.facts.active) === 'true' ? 'Active' : 'Inactive') : null),
+      status: runState(n).status,
       order: n.facts.trigger_order ? Number(n.facts.trigger_order) : null,
       order_known: n.order_known,
       entry: n.facts.entry || null, requires_change: n.facts.requires_change || false,
@@ -109,18 +161,18 @@ export function runsOnData(g, object, event = 'update') {
   };
 
   const flows = onObject.filter((n) => n.type === 'Flow');
-  const flowsFor = (when) => orderFlows(flows.filter((f) => f.facts.trigger_type === when && (FLOW_EVENTS[ev] || []).includes(f.facts.record_trigger || 'CreateAndUpdate')));
+  const flowsFor = (when) => flows.filter((f) => f.facts.trigger_type === when && (FLOW_EVENTS[ev] || []).includes(f.facts.record_trigger || 'CreateAndUpdate'));
   const triggers = (when) => onObject.filter((n) => n.type === 'ApexTrigger' && (n.facts.events || []).includes(`${when} ${ev}`));
   const typed = (type) => onObject.filter((n) => n.type === type);
   const groups = {
-    before_flows: ev === 'delete' ? orderFlows(flows.filter((f) => f.facts.trigger_type === 'RecordBeforeDelete')) : flowsFor('RecordBeforeSave'),
+    before_flows: ev === 'delete' ? flows.filter((f) => f.facts.trigger_type === 'RecordBeforeDelete') : flowsFor('RecordBeforeSave'),
     before_triggers: triggers('before'),
     validation: ev === 'delete' ? [] : typed('ValidationRule'),
     duplicate: ev === 'delete' ? [] : typed('DuplicateRule'),
     after_triggers: triggers('after'),
     assignment: ev === 'delete' ? [] : typed('AssignmentRules'),
     autoresponse: ev === 'insert' ? typed('AutoResponseRules') : [],
-    workflow: ev === 'delete' ? [] : typed('Workflow').filter((w) => Number(w.facts.active_rules) > 0 || w.facts.rules === undefined),
+    workflow: ev === 'delete' ? [] : typed('Workflow'),
     escalation: ev === 'delete' ? [] : typed('EscalationRules'),
     processes: ev === 'delete' ? [] : flows.filter((f) => f.facts.trigger_type === 'ProcessBuilder' && (ev === 'insert' || f.facts.record_trigger !== 'Create')),
     after_flows: ev === 'delete' ? [] : flowsFor('RecordAfterSave'),
@@ -133,16 +185,26 @@ export function runsOnData(g, object, event = 'update') {
     })(),
   };
   const steps = [];
+  const doesNotRun = [];
+  const notKnown = [];
   const queued = new Map();
   for (const s of STEPS) {
     if (s.key === 'after_commit') continue;
-    const items = (groups[s.key] || []).map((n) => {
+    // what is configured for this step, split by whether it runs. Only what runs is placed, ordered and counted.
+    const running = [];
+    for (const n of [...(groups[s.key] || [])].sort((a, b) => a.name.localeCompare(b.name))) {
+      const state = n.rollupParent ? { runs: 'yes', status: null } : runState(n);
+      if (state.runs === 'yes') { running.push(n); continue; }
+      (state.runs === 'no' ? doesNotRun : notKnown).push({ ref: n.ref, type: n.type, name: n.name, step: s.step, step_title: s.title, status: state.status, why: state.why, semantic: state.semantic });
+    }
+    const placed = s.ordered ? orderFlows(running) : running;
+    const items = placed.map((n) => {
       const d = n.rollupParent ? { ref: n.ref, type: n.type, name: n.name, status: null, order: null, entry: null, flags: [], reads: [], writes: n.rollupFields || [], reads_total: 0, writes_total: (n.rollupFields || []).length, hops: [{ object: n.rollupParent, op: 'update (roll-up summary)', via: null }], queued: [] } : describe(n);
       for (const q of d.queued) queued.set(q, n.name);
       if ((d.flags || []).includes('async_path')) queued.set(n.ref, n.name);
       return d;
     });
-    const ties = s.ordered ? tiesOf(groups[s.key] || []) : [];
+    const ties = s.ordered ? tiesOf(running) : [];
     if (items.length) steps.push({ step: s.step, title: s.title, order_matters: s.order_matters !== false, ordered: s.ordered && items.every((i) => i.order_known !== false), note: s.ordered && items.some((i) => i.order_known === false) ? `${s.note} Two or more flows here have no trigger order value; they run by activation date, which is not in the source.` : s.note, ...(ties.length ? { ties } : {}), items });
   }
   if (queued.size) {
@@ -156,7 +218,13 @@ export function runsOnData(g, object, event = 'update') {
   // an active flow whose body the org did not hand out can run on any object: say so instead of leaving it out silently
   const unknownFlows = g.all(`SELECT name FROM nodes WHERE type = 'Flow' AND flags LIKE '%"active_body_unknown"%' ORDER BY name`).map((r) => r.name);
   if (unknownFlows.length) notCovered.unshift(`${unknownFlows.length} active flow(s) run a version whose body is not known (${unknownFlows.slice(0, 6).join(', ')}). They may run on this object; the steps below cannot place them.`);
-  return { object: obj, event: ev, known_object: Boolean(node), steps, not_covered: notCovered, ...(unknownFlows.length ? { unknown_flows: unknownFlows } : {}), source: 'Apex Developer Guide, "Triggers and Order of Execution"' };
+  // versions of a flow that are not active (a snapshot keeps them as components of their own): on the object, and they do not run
+  for (const v of g.all("SELECT ref, type, name, flags, facts FROM nodes WHERE type = 'FlowVersion' AND lower(ifnull(object, '')) = lower(?) ORDER BY name", obj).map(parseNode)) {
+    const state = runState(v);
+    doesNotRun.push({ ref: v.ref, type: v.type, name: v.name, step: null, step_title: null, status: state.status, why: state.why, semantic: state.semantic });
+  }
+  if (notKnown.length) notCovered.unshift(`${notKnown.length} component(s) on this object have no stated status (${notKnown.slice(0, 6).map((i) => i.name).join(', ')}). Whether they run is not known; they are listed under not_known and are not in the steps.`);
+  return { object: obj, event: ev, known_object: Boolean(node), steps, does_not_run: doesNotRun, not_known: notKnown, not_covered: notCovered, ...(unknownFlows.length ? { unknown_flows: unknownFlows } : {}), source: 'Apex Developer Guide, "Triggers and Order of Execution"' };
 }
 
 /** Objects that have automation, with a count per kind, busiest first. */

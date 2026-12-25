@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { makeWorkspace, cleanup, HERE } from './helpers.mjs';
-import { FREIGHT, writeTree, lineIn, flow, customObject, field, apex, permissionSet, fieldPermission, objectPermission } from './fixtures/graph-cases/freight.mjs';
+import { FREIGHT, writeTree, lineIn, flow, customObject, field, apex, rule, permissionSet, fieldPermission, objectPermission } from './fixtures/graph-cases/freight.mjs';
 import * as B from '../engine/lib/brain.js';
 import * as G from '../engine/lib/graph/query.js';
 import { explain, consumers, consumersAll, trace, sameName } from '../engine/lib/graph/explain.js';
@@ -20,6 +20,7 @@ import { analyzeApex } from '../engine/lib/graph/apex.js';
 import { parseXml } from '../engine/lib/xml.js';
 import { analyzeFlow, flowTreeFromMetadata } from '../engine/lib/graph/flow.js';
 import { verifyGraph } from '../engine/lib/graph/verify.js';
+import { lanesSvg } from '../engine/lib/graph/svg.js';
 import { S, SEMANTICS, DEFINITE_WRITES, isSemantic, firstLabel, defaultSemantic } from '../engine/lib/graph/semantics.js';
 
 const SRC = 'source/dev/force-app/main/default';
@@ -953,6 +954,60 @@ test('limit: a component loaded by a name built at run time is unknown', () => {
 });
 
 // ------------------------------------------------------------------ one situation per test: order and access
+
+test('order: only what is active is listed as running; what is switched off is listed apart with the reason, and a status nobody stated is not known', () => {
+  const recFlow = (name, { status = 'Active', when = 'RecordBeforeSave' } = {}) => Object.values(flow(name, `    <processType>AutoLaunchedFlow</processType>\n    <start>\n        <object>Parcel__c</object>\n        <recordTriggerType>CreateAndUpdate</recordTriggerType>\n        <triggerType>${when}</triggerType>\n    </start>\n${status === null ? '' : `    <status>${status}</status>\n`}`))[0];
+  const offTrigger = apex('ParcelOffTrigger', 'trigger ParcelOffTrigger on Parcel__c (before insert) {\n}', { trigger: true });
+  const offMeta = Object.keys(offTrigger).find((f) => f.endsWith('-meta.xml'));
+  // a trigger whose -meta.xml file is not in the source: nothing states its status
+  const bareTrigger = Object.fromEntries(Object.entries(apex('ParcelBareTrigger', 'trigger ParcelBareTrigger on Parcel__c (before insert) {\n}', { trigger: true })).filter(([f]) => !f.endsWith('-meta.xml')));
+  smallOrg({
+    ...customObject('Parcel__c'), ...field('Parcel__c', 'Weight__c', '    <type>Number</type>\n    <precision>10</precision>\n    <scale>2</scale>'),
+    'flows/F_Active.flow-meta.xml': recFlow('F_Active'), 'flows/F_Draft.flow-meta.xml': recFlow('F_Draft', { status: 'Draft' }), 'flows/F_InvalidDraft.flow-meta.xml': recFlow('F_InvalidDraft', { status: 'InvalidDraft' }),
+    'flows/F_Obsolete.flow-meta.xml': recFlow('F_Obsolete', { status: 'Obsolete' }), 'flows/F_NoStatus.flow-meta.xml': recFlow('F_NoStatus', { status: null }), 'flows/After_Active.flow-meta.xml': recFlow('After_Active', { when: 'RecordAfterSave' }),
+    ...rule('Parcel__c', 'Weight_Is_Set', 'ISBLANK(Weight__c)', true), ...rule('Parcel__c', 'Old_Rule', 'Weight__c < 0', false),
+    ...apex('ParcelTrigger', 'trigger ParcelTrigger on Parcel__c (before insert, before update) {\n  for (Parcel__c p : Trigger.new) { p.Weight__c = 1; }\n}', { trigger: true }),
+    ...offTrigger, [offMeta]: offTrigger[offMeta].replace('<status>Active</status>', '<status>Inactive</status>'),
+    ...bareTrigger,
+  }, ({ root, cfg }) => {
+    const r = G.runsOn(root, 'dev', 'Parcel__c', 'insert');
+    const names = (n) => (r.steps.find((s) => s.step === n)?.items || []).map((i) => i.name);
+    // the steps hold what runs, and nothing else
+    assert.deepEqual([names('3'), names('4'), names('5'), names('14')], [['F_Active'], ['ParcelTrigger'], ['Parcel__c.Weight_Is_Set'], ['After_Active']]);
+    assert.ok(r.steps.every((s) => s.items.every((i) => i.status === 'Active')), 'every item of a step is active');
+    assert.equal(r.steps.find((s) => s.step === '3').ordered, true, 'one flow runs in this step: there is no order to doubt');
+    // the count counts what runs
+    assert.deepEqual([r.components, r.not_running, r.status_not_known], [4, 5, 2]);
+    assert.equal(r.components, r.steps.reduce((n, s) => n + s.items.length, 0));
+    // what is on the object and does not run: each with its place in the save and the reason
+    assert.deepEqual(r.does_not_run.map((i) => [i.ref, i.step, i.status, i.why]), [
+      ['Flow:F_Draft', '3', 'Draft', 'its status is Draft'], ['Flow:F_InvalidDraft', '3', 'InvalidDraft', 'its status is InvalidDraft'], ['Flow:F_Obsolete', '3', 'Obsolete', 'its status is Obsolete'],
+      ['ApexTrigger:ParcelOffTrigger', '4', 'Inactive', 'its status is Inactive'], ['ValidationRule:Parcel__c.Old_Rule', '5', 'Inactive', 'it is not active'],
+    ]);
+    // a status that no file states is not known: it is neither "runs" nor "does not run"
+    assert.deepEqual(r.not_known.map((i) => [i.ref, i.step, i.status, i.why]), [['Flow:F_NoStatus', '3', null, 'the flow file names no status'], ['ApexTrigger:ParcelBareTrigger', '4', null, 'the status of the trigger was not read: its -meta.xml file is not in the source']]);
+    // on an update, a trigger that is written for insert only is in none of the lists
+    const up = G.runsOn(root, 'dev', 'Parcel__c', 'update');
+    assert.ok(![...up.does_not_run, ...up.not_known].some((i) => /ParcelOffTrigger|ParcelBareTrigger/.test(i.ref)));
+    // "what is touched by a change": every one of them is listed, and none that does not run is labelled as running
+    const im = Object.fromEntries(G.impact(root, 'dev', 'CustomObject:Parcel__c').levels.flat().map((x) => [x.ref, x]));
+    assert.deepEqual([im['Flow:F_Active'].semantic, im['Flow:F_Active'].not_running, im['ValidationRule:Parcel__c.Weight_Is_Set'].semantic], [S.RUNS_ON, undefined, S.RUNS_ON]);
+    for (const name of ['F_Draft', 'F_InvalidDraft', 'F_Obsolete']) assert.deepEqual([im[`Flow:${name}`].semantic, im[`Flow:${name}`].not_running, im[`Flow:${name}`].would_be, /its status is/.test(im[`Flow:${name}`].why)], [S.DRAFT_ONLY, true, S.RUNS_ON, true], name);
+    assert.deepEqual([im['ValidationRule:Parcel__c.Old_Rule'].semantic, im['ValidationRule:Parcel__c.Old_Rule'].not_running, im['ApexTrigger:ParcelOffTrigger'].semantic, im['ApexTrigger:ParcelOffTrigger'].not_running], [S.INACTIVE, true, S.INACTIVE, true]);
+    assert.deepEqual([im['Flow:F_NoStatus'].semantic, im['Flow:F_NoStatus'].not_running, im['Flow:F_NoStatus'].status_not_known, im['Flow:F_NoStatus'].would_be], [S.UNKNOWN, undefined, true, S.RUNS_ON]);
+    // the three lists of a save say the same
+    const b = behaviour(root, cfg, 'dev', { object: 'Parcel__c', event: 'insert' });
+    assert.deepEqual(b.may_run.map((m) => m.ref), ['Flow:F_Active', 'ApexTrigger:ParcelTrigger', 'ValidationRule:Parcel__c.Weight_Is_Set', 'Flow:After_Active']);
+    assert.deepEqual(b.does_not_run.map((m) => m.ref), r.does_not_run.map((i) => i.ref));
+    assert.deepEqual(b.unknown.map((m) => [m.ref, m.why]), [['Flow:F_NoStatus', 'the flow file names no status; it may run here'], ['ApexTrigger:ParcelBareTrigger', 'the status of the trigger was not read: its -meta.xml file is not in the source; it may run here']]);
+    // the picture shows what does not run in a row of its own
+    const svg = lanesSvg(r);
+    assert.match(svg, /Configured here, does not run/);
+    assert.match(svg, /Status not known/);
+  });
+  // the labels say what they mean
+  assert.match(SEMANTICS.INACTIVE.means, /validation rule/);
+});
 
 test('order: two flows with the same trigger order value run in the order of their API names', () => {
   // two flows called B and A on one object, both with trigger order 5; the file of B is written first

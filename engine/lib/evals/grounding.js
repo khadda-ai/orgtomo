@@ -112,7 +112,8 @@ function graphMethod(root, cfg, orgName, c) {
   if (c.type === 'runs') {
     const { name, type } = parseRef(c.subject);
     const r = G.runsOn(root, orgName, type === 'CustomField' ? name.split('.')[0] : name, 'update');
-    const items = (r.steps || []).flatMap((s) => s.items || []).filter((i) => !i.status || i.status === 'Active');
+    // the steps hold what runs; what is switched off or has no stated status is in lists of its own
+    const items = (r.steps || []).flatMap((s) => s.items || []);
     return { paths: [...new Set(items.map((i) => i.ref))].sort(), abstained: false, refused: false, said_unknown: false, cited: items.length, chars: JSON.stringify(r).length };
   }
   if (c.type === 'access') {
