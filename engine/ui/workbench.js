@@ -142,7 +142,10 @@ const SCREENS = {
 export async function screen(name, pidArg, ...rest) {
   const pid = await selectFor(pidArg);
   if (!pid) return [failure(new Error('This machine has no Orgtomo project the panel can read.'))];
-  return (await SCREENS[name](pid, ...rest)).filter(Boolean);
+  // the name comes from the address of the page: only a screen that exists is called, never another property of the object
+  const draw = Object.prototype.hasOwnProperty.call(SCREENS, name) && typeof SCREENS[name] === 'function' ? SCREENS[name] : null;
+  if (!draw) return [failure(new Error('The panel has no such screen.'))];
+  return (await draw(pid, ...rest)).filter(Boolean);
 }
 export const isWorkbench = (name) => Object.prototype.hasOwnProperty.call(SCREENS, name);
 export const loadingNode = () => build(loadingBox(currentWords()), dispatch)[0];

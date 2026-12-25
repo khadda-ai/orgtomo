@@ -48,6 +48,7 @@ import { consoleScreen } from '../engine/ui/console.js';
 import { explorerScreen, pictureOf, tableOf, rowWords, rowName, countsText } from '../engine/ui/explorer.js';
 import { welcomeScreen, answersFrom } from '../engine/ui/welcome.js';
 import { askScreen, answerNodes, ASK_STATUS } from '../engine/ui/ask.js';
+import { reEscape } from '../engine/lib/util.js';
 
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
 const UI_DIR = path.join(HERE, '..', 'engine', 'ui');
@@ -1032,7 +1033,7 @@ test('console: a support lead sees the reason a release waits and its owner, rea
     const tree = consoleScreen(view, EN);
     const why = textOf(find(tree, (n) => /card hold/.test(n.attrs.class || ''))[0]);
     assert.match(why, /^Why it waits Waiting for you held: the target org is not ready the target org does not run the build yet parity_hold/);
-    assert.match(why, new RegExp(`Target org demo-uat Owner ${DEMO_PEOPLE.release.replace(/[()]/g, '\\$&')} Since .* UTC Evidence ${view.hold.evidence}`));
+    assert.match(why, new RegExp(`Target org demo-uat Owner ${reEscape(DEMO_PEOPLE.release)} Since .* UTC Evidence ${view.hold.evidence}`));
     assert.match(why, /What blocks it Flow Case_AfterSave_Notify_Owner: version 3 arrived in demo-uat and is Draft; version 2 is the one that is active\..*Nothing is wrong with the build\. No repair is used and nothing is rebuilt\. The owner corrects the target org, then the deploy is confirmed again\./);
 
     // ---- the evidence on the same screen
@@ -1084,7 +1085,7 @@ test('console: a support lead sees the reason a release waits and its owner, rea
     const next = humans.find((a) => a.action.verb === 'deployed');
     assert.equal(next.name, 'demo-uat is corrected: confirm the deploy of DEMO-2 again');
     assert.deepEqual([next.action.org, next.action.seen], ['demo-uat', view.seen]);
-    assert.match(textOf(find(tree, (n) => /card act/.test(n.attrs.class || ''))[0]), new RegExp(`First ${DEMO_PEOPLE.release.replace(/[()]/g, '\\$&')} corrects demo-uat as written above\\. Then confirm the deploy again\\.`));
+    assert.match(textOf(find(tree, (n) => /card act/.test(n.attrs.class || ''))[0]), new RegExp(`First ${reEscape(DEMO_PEOPLE.release)} corrects demo-uat as written above\\. Then confirm the deploy again\\.`));
     const res = await s.act(pid, { verb: next.action.verb, key: next.action.key, seen: next.action.seen, org: next.action.org, reference: 'version 3 was activated in demo-uat' });
     assert.equal(res.status, 200, JSON.stringify(res.json));
     assert.match(res.json.result.next, /orgtomo handoff parity DEMO-2/);
@@ -1255,6 +1256,13 @@ test('page: the panel loads on Today, opens a ticket and sends a decision with w
     assert.equal(globalThis.location.hash, '#/today', 'the token is taken out of the address');
     assert.deepEqual([...page.storage.keys()], ['orgtomo-token']);
     assert.equal(page.document.documentElement.lang, 'en');
+    // a name from the address that is a built-in word of the language is not a screen: nothing is called, and the panel says so
+    for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty', 'no-such-screen']) {
+      assert.equal(wb.isWorkbench(name), false, name);
+      const drawn = await wb.screen(name, pid);
+      assert.ok(Array.isArray(drawn) && drawn.length === 1, `${name} gives one message and no screen`);
+      assert.match(drawn[0].textContent ?? textOf(drawn[0]), /The panel has no such screen\./);
+    }
     assert.match(page.text(), /^DEMO This is a demo project\. Its orgs are simulated\..*Today.*Waiting for you.*DEMO-3.*Blocked.*DEMO-4/s);
     assert.deepEqual(page.find('#project-pick option').map((o) => o.value).sort(), [pid, pid2].sort());
     assert.deepEqual(page.find('#language-pick option').map((o) => [o.value, o.getAttribute('lang')]), [['en', 'en'], ['hi', 'hi'], ['hinglish', 'hi-Latn']]);

@@ -105,7 +105,7 @@ test('reviewed facts: the pin files, the reviewed facts and the role mapping agr
   const mine = fs.readFileSync(path.join(HERE, 'v040-hosts.test.mjs'), 'utf8');
   const data = loadCandidate();
   assert.equal(data.verdict, 'not qualified');
-  for (const c of data.changes) { assert.ok(c.orgtomo && c.upstream && Array.isArray(c.unqualified), c.id); for (const title of c.checks) assert.ok(mine.includes(`test(${JSON.stringify(title)}`) || mine.includes(`test('${title.replace(/'/g, "\\'")}'`), `"${title}" is a test here (${c.id})`); }
+  for (const c of data.changes) { assert.ok(c.orgtomo && c.upstream && Array.isArray(c.unqualified), c.id); for (const title of c.checks) assert.ok(mine.includes(`test(${JSON.stringify(title)}`) || mine.includes(`test('${title.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`), `"${title}" is a test here (${c.id})`); }
 });
 
 // ------------------------------------------------------------------ inventory

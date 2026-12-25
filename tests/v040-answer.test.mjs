@@ -21,6 +21,7 @@ import { checkBash } from '../engine/lib/guards/policy.js';
 import { readSfJournal } from './fixtures/sim.mjs';
 import { loadConfig } from '../engine/lib/config.js';
 import { stringify } from '../engine/lib/yaml.js';
+import { reEscape } from '../engine/lib/util.js';
 
 const SRC = 'source/dev/force-app/main/default';
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
@@ -330,7 +331,7 @@ test('ranking: a list that is longer than one read of the map is read to its end
     const cut = ask(root, cfg, { question: q, limit: 30, maxLinks: 2 });
     assert.deepEqual([cut.status, cut.complete, cut.coverage.truncated], ['PARTIAL', false, false]);
     assert.ok(cut.facts.length < whole.facts.length);
-    const said = new RegExp(`\\d+ link\\(s\\) point at ${FIELD.replace(/[.]/g, '\\.')} in the map of dev; this answer read the first 2\\. The rest: orgtomo brain consumers dev ${FIELD.replace(/[.]/g, '\\.')} --limit 1000`);
+    const said = new RegExp(`\\d+ link\\(s\\) point at ${reEscape(FIELD)} in the map of dev; this answer read the first 2\\. The rest: orgtomo brain consumers dev ${reEscape(FIELD)} --limit 1000`);
     assert.match(cut.gaps.join(' | '), said);
     // the two links that were read hold no writer: "what writes it" is then unknown, with the same sentence, and never an empty ANSWERED
     const writers = ask(root, cfg, { question: 'What writes Shipment__c.Status__c?', limit: 30, maxLinks: 2 });
@@ -383,7 +384,7 @@ test('validation: the local files and the org are two statements, each with its 
     assert.equal(a.status, 'CONFLICT');
     const closer = a.facts.find((f) => f.subject === 'ApexClass:ShipmentCloser');
     assert.equal(closer.state, 'local-only');
-    assert.match(closer.text, new RegExp(`in your local files\\. The org, as it was read at ${a.scope.read_at.replace(/[.+]/g, '\\$&')}, does not show this`));
+    assert.match(closer.text, new RegExp(`in your local files\\. The org, as it was read at ${reEscape(a.scope.read_at)}, does not show this`));
     assert.match(a.gaps[0], /The local files and dev, as it was read at .*, do not say the same\. Both statements are given/);
     assert.equal(a.next_safe_action, 'orgtomo snapshot refresh dev');
 

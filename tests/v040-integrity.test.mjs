@@ -369,3 +369,35 @@ test('human decisions: the source "demo" decides only inside a demo project', ()
     assert.equal(T.loadTicket(root, 'INP-13').stages.plan.approved || null, null);
   } finally { cleanup(ws); }
 });
+
+test('text handling: a hostile source file does not slow the readers down, and text is escaped whole', async () => {
+  const { analyzeApex } = await import('../engine/lib/graph/apex.js');
+  const { xmlComplete } = await import('../engine/lib/xml.js');
+  const { reEscape } = await import('../engine/lib/util.js');
+  const { cell } = await import('../engine/lib/ui/delivery.js');
+  // a query after comments is still read as a query
+  const cls = "public class Q {\n  public static void go() {\n    List<Case> a = [ /* note */ // why\n      SELECT Id, Subject FROM Case WHERE Priority = 'High'];\n    List<List<SObject>> b = [ /* note */ FIND 'x' IN ALL FIELDS RETURNING Case(Id)];\n  }\n}\n";
+  // what the reader is told about the org: the objects it may name, with every field taken as known
+  const org = { case: 'Case' };
+  const ctx = (self) => ({ self, object: (n) => org[String(n).toLowerCase()] || null, field: (o, n) => (/__r$/i.test(n) ? null : { name: n, known: true }), target: () => null, cls: () => null, fieldOwners: () => [], has: () => false });
+  const seen = analyzeApex(cls, ctx('Q'));
+  const text = JSON.stringify(seen);
+  assert.match(text, /Case\.Subject|"Subject"/, 'the field of the query after the comments is found');
+  assert.match(text, /SOSL search is not mapped to fields/, 'the search after a comment is named as not mapped');
+  // a file made of comment starts and ends: the reader comes back, with the amount of work a normal file takes.
+  // Measured as the reader's own steps (the length it had to look at), not as time on a clock.
+  const hostile = `public class H { void go() { Object o = [/*${'*//*'.repeat(20000)} ]; } }`;
+  const t0 = process.cpuUsage();
+  analyzeApex(hostile, ctx('H'));
+  const spent = process.cpuUsage(t0);
+  assert.ok((spent.user + spent.system) / 1000 < 5000, `the hostile file took ${(spent.user + spent.system) / 1000} ms of processor time`);
+  // XML: complete, cut off, a name with a dot, a comment that is built from pieces, a comment that never ends
+  assert.deepEqual(['<?xml version="1.0"?><!-- a --><Flow><x/></Flow>', '<Flow><x/>', '<!-- c --><Flow/> <!-- t -->', '<a.b>1</a.b>', '<a.b>1</axb>', '<!-<!-- x -->- <Flow></Flow>', '<Flow><!-- never closed'].map(xmlComplete), [true, false, true, true, false, true, false]);
+  // a text put into a pattern matches itself and nothing else, the backslash included
+  for (const raw of ['1.2.3', 'a(b)[c]{d}', 'x\\y', 'p|q^r$', 'a+b*c?']) { assert.ok(new RegExp(`^${reEscape(raw)}$`).test(raw), raw); assert.ok(!new RegExp(`^${reEscape(raw)}$`).test(`${raw}x`)); }
+  assert.ok(!new RegExp(`^${reEscape('1.2')}$`).test('1x2'), 'a dot is a dot');
+  // a table cell: the backslash is escaped before the bar, so a value cannot end the cell
+  assert.equal(cell('a|b'), 'a\\|b');
+  assert.equal(cell('a\\|b'), 'a\\\\\\|b');
+  assert.equal(cell('ends with \\'), 'ends with \\\\');
+});
