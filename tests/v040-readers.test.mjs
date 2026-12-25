@@ -274,6 +274,33 @@ test('apex: records handed over by a before trigger upgrade one parameter of one
   });
 });
 
+test('apex: a cast does not change which record it is: a value set through a cast of the records of a before trigger may be written', () => {
+  const trig = (events, body) => analyzeApex(`trigger T on Case (${events}) {\n${body}\n}`, { ...ctxOf(CASES), self: 'T' });
+  const writes = (r) => r.edges.filter((e) => e.kind === 'writes').map(short).sort();
+  // one entry, the whole list, an entry of the map, a list variable and a loop over the cast list: all of them are the records being saved
+  const before = trig('before insert, before update', [
+    "  Trigger.new[0].Status = 'a';",
+    "  ((Case) Trigger.new[0]).Reason = 'b';",
+    "  ((Case) Trigger.newMap.get(Trigger.new[0].Id)).Subject = 'c';",
+    "  for (Case c : (List<Case>) Trigger.new) { c.Origin = 'd'; }",
+    "  List<Case> rows = (List<Case>) Trigger.new;",
+    "  rows[0].Priority = 'e';",
+    "  ((Case) rows[0]).Type = 'f';",
+  ].join('\n'));
+  assert.deepEqual(writes(before), ['writes Case.Origin MAY_WRITE', 'writes Case.Priority MAY_WRITE', 'writes Case.Reason MAY_WRITE', 'writes Case.Status MAY_WRITE', 'writes Case.Subject MAY_WRITE', 'writes Case.Type MAY_WRITE']);
+  assert.ok(before.edges.filter((e) => e.kind === 'writes').every((e) => /the record a before trigger is saving/.test(e.detail || '')), 'each says why it counts as written');
+  // the same lines in an after trigger save nothing: the records are read-only there
+  const after = trig('after insert, after update', "  ((Case) Trigger.new[0]).Reason = 'b';\n  for (Case c : (List<Case>) Trigger.new) { c.Origin = 'd'; }");
+  assert.deepEqual(writes(after), ['writes Case.Origin ASSIGNS', 'writes Case.Reason ASSIGNS']);
+  // the old values are never what is saved, cast or not
+  assert.deepEqual(writes(trig('before update', "  ((Case) Trigger.old[0]).Reason = 'b';")), ['writes Case.Reason ASSIGNS']);
+  // outside a trigger: a cast of a record keeps its tie to the save that follows, and without a save it is an assignment
+  assert.deepEqual(of(read(inClass("  void f(SObject s, Case c) {\n    ((Case) c).Reason = 'x';\n    update c;\n  }")), 'writes'), ['writes Case.Reason MAY_WRITE']);
+  assert.deepEqual(of(read(inClass("  void f(Case c) {\n    ((Case) c).Reason = 'x';\n  }")), 'writes'), ['writes Case.Reason ASSIGNS']);
+  // a cast of something the reader does not follow (the result of a call) is still only an assignment
+  assert.deepEqual(of(read(inClass("  void f() {\n    ((Case) fetch()).Reason = 'x';\n  }\n  SObject fetch() { return null; }")), 'writes'), ['writes Case.Reason ASSIGNS']);
+});
+
 // ------------------------------------------------------------------ Apex
 
 test('apex: every link says in which method it was seen, and a local name hides a field only inside its own block', () => {

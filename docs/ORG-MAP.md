@@ -68,7 +68,7 @@ A label never says more than a reader could see. Reading files finds what **may*
 | `READS_PARENT` | Reads a field of another record, reached through a relationship (`Depot__r.Region__c`) |
 | `QUERIES`, `QUERIES_CHILD` | Selects records or a field in a query; through a child relationship inside the query |
 | `ASSIGNS` | Sets a value in memory. No save of that record was seen, so nothing is known to reach the database |
-| `MAY_WRITE` | Sets a value that can reach the database: a save of the same record follows later in the same method (in a flow: a save element that can be reached from the assignment), or the record is the one being saved (a before-save flow, a before trigger, the parameter of a method that the before trigger hands its records to) |
+| `MAY_WRITE` | Sets a value that can reach the database: a save of the same record follows later in the same method (in a flow: a save element that can be reached from the assignment), or the record is the one being saved (a before-save flow, a before trigger, the parameter of a method that the before trigger hands its records to). A cast does not change which record it is: `((Case) Trigger.new[0]).Reason = ...` in a before trigger is `MAY_WRITE` like `Trigger.new[0].Reason = ...`, and a value set through a cast of a record variable is written when a save of that variable follows |
 | `MAY_PERSIST`, `MAY_DELETE` | Saves or deletes records of an object. Whether the branch runs is not known from the source |
 | `CALLS`, `CALL_CANDIDATE` | Runs another component; one of several classes a call through an interface can reach |
 | `SCHEDULES` | Starts work that runs later: a queueable, a batch, a scheduled job, a future method, a platform event |
