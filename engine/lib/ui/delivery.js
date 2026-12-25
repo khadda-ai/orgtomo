@@ -210,7 +210,8 @@ export function deliveryView(root, key) {
   };
 }
 
-const cell = (v) => String(v ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
+// a backslash first, then the bar: otherwise a value that ends in a backslash would un-escape the bar after it and break the row
+export const cell = (v) => String(v ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim();
 const showValue = (v) => (v === null || v === undefined ? '(empty)' : typeof v === 'string' ? v : JSON.stringify(v));
 
 /**

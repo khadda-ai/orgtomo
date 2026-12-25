@@ -1,3 +1,4 @@
+import { reEscape } from './util.js';
 // Minimal XML reader for Salesforce metadata files. It handles elements, text
 // and entities, which is everything metadata XML uses. Not a general parser.
 
@@ -50,9 +51,32 @@ export function findAll(node, name, out = []) {
  * a full disk) still parses up to the cut; a reader must not take what it got for the whole file.
  */
 export function xmlComplete(text) {
-  const root = /<([A-Za-z_][\w:.-]*)[\s/>]/.exec(String(text || '').replace(/<\?[\s\S]*?\?>|<!--[\s\S]*?-->/g, ''))?.[1];
+  const bare = withoutComments(text);
+  const root = /<([A-Za-z_][\w:.-]*)[\s/>]/.exec(bare)?.[1];
   if (!root) return false;
-  const name = root.replace(/[.]/g, '\\.');
+  const name = reEscape(root);
   // closed by its end tag, or a root that is empty and closes itself
-  return new RegExp(`</${name}\\s*>\\s*$`).test(text) || new RegExp(`^\\s*<${name}\\b[^<>]*/>\\s*$`).test(String(text).replace(/<\?[\s\S]*?\?>|<!--[\s\S]*?-->/g, ''));
+  return new RegExp(`</${name}\\s*>\\s*$`).test(text) || new RegExp(`^\\s*<${name}\\b[^<>]*/>\\s*$`).test(bare);
+}
+
+/**
+ * The text without processing instructions and comments. A scan from left to right, and every piece that is taken out
+ * leaves a space: what stays can never join into the start of a new comment. A comment that is never closed ends the text.
+ */
+function withoutComments(text) {
+  const s = String(text || '');
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const lt = s.indexOf('<', i);
+    if (lt < 0) { out += s.slice(i); break; }
+    out += s.slice(i, lt);
+    const close = s.startsWith('<!--', lt) ? '-->' : s.startsWith('<?', lt) ? '?>' : null;
+    if (!close) { out += '<'; i = lt + 1; continue; }
+    const end = s.indexOf(close, lt + 2);
+    if (end < 0) break;
+    out += ' ';
+    i = end + close.length;
+  }
+  return out;
 }

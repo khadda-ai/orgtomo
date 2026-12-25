@@ -64,6 +64,22 @@ const SWITCH_READS = new Set(['getinstance', 'getorgdefaults', 'getvalues', 'get
  * Split Apex source into tokens: { t: 'id' | 'num' | 'str' | 'op' | 'soql', v, line }.
  * A bracketed query ([SELECT ...] or [FIND ...]) becomes one 'soql' token.
  */
+/**
+ * The text after leading white space and comments (block comments and line comments).
+ * Written as a scan on purpose. A regular expression with a repetition of comments inside a repetition can take
+ * very long on a file that was made to hit it, and this reader runs on source that comes from an org.
+ * A comment that is never closed leaves nothing.
+ */
+function afterComments(text) {
+  let i = 0;
+  for (;;) {
+    while (i < text.length && /\s/.test(text[i])) i += 1;
+    if (text.startsWith('/*', i)) { const end = text.indexOf('*/', i + 2); if (end < 0) return ''; i = end + 2; continue; }
+    if (text.startsWith('//', i)) { const end = text.indexOf('\n', i + 2); if (end < 0) return ''; i = end + 1; continue; }
+    return text.slice(i);
+  }
+}
+
 export function lexApex(src) {
   const out = [];
   let i = 0;
@@ -96,7 +112,7 @@ export function lexApex(src) {
       i = j + 1;
       continue;
     }
-    if (c === '[' && /^\[\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*(select|find)\s/i.test(src.slice(i, i + 400))) {
+    if (c === '[' && /^(select|find)\s/i.test(afterComments(src.slice(i + 1, i + 400)))) {
       let j = i + 1;
       let depth = 1;
       const at = line;
@@ -623,7 +639,7 @@ export function analyzeApex(src, ctx) {
 
   /** Read a SOQL query: the object it selects from and every field it names, each with its own line. */
   function soql(text, line) {
-    if (/^\s*(?:\/\*[\s\S]*?\*\/\s*|\/\/[^\n]*\n\s*)*find\s/i.test(text)) { unknown('sosl', 'A SOSL search is not mapped to fields.', line); return; }
+    if (/^find\s/i.test(afterComments(text))) { unknown('sosl', 'A SOSL search is not mapped to fields.', line); return; }
     const lineAt = (pos) => line + (text.slice(0, pos).match(/\n/g) || []).length;
     // A bind (":name", ":rec.Field__c", ":new Set<Id>(ids)") is Apex inside the query. It is taken out first, so that no
     // word of it is read as a field of the queried object.
