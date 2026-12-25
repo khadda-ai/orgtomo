@@ -1,6 +1,5 @@
 // orgtomo effects list | show | reconcile
-import { listEffects, getEffect, reconcile, markInterrupted } from '../effects.js';
-import { verifyReceipt } from '../evidence.js';
+import { listEffects, getEffect, reconcile, markInterrupted, lookStanding } from '../effects.js';
 import { fail } from '../util.js';
 
 const text = (v) => (v === undefined || v === true ? undefined : String(v));
@@ -14,8 +13,10 @@ export default function effects({ root, sub, pos, opt, actor, need }) {
     if (actor === 'builder') fail('Whoever started the action does not decide how it ended. The Lead, the Tester or a human looks at the target and records it.', 'WRONG_ACTOR');
     const e = getEffect(root, need(pos[0], 'effect id')) || fail(`No effect ${pos[0]}.`, 'NO_EFFECT');
     const evidence = need(text(opt.evidence), '--evidence <E###>');
-    if (e.ticket) { const v = verifyReceipt(root, e.ticket, evidence); if (!v.ok) fail(`${evidence} cannot show what happened: ${v.reason}.`, 'BAD_RECONCILE'); if (v.receipt.at <= e.created_at) fail(`${evidence} is older than the action. Look at the target again, now.`, 'BAD_RECONCILE'); }
-    return reconcile(root, e.id, { observed: need(text(opt.observed), '--observed committed|absent'), evidence });
+    const observed = need(text(opt.observed), '--observed committed|absent');
+    // The receipt has to be a look at the org of the action, made after it. Any other receipt settles nothing, and nothing is repeated on it.
+    if (['intended', 'uncertain'].includes(e.state)) { const look = lookStanding(root, e, evidence); if (!look.ok) fail(`${look.why}.`, 'BAD_RECONCILE'); }
+    return reconcile(root, e.id, { observed, evidence });
   }
   return fail('Use: orgtomo effects list [--ticket <KEY>] [--open] | show <id> | interrupted | reconcile <id> --observed committed|absent --evidence <E###>');
 }

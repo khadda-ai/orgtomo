@@ -148,7 +148,8 @@ Every operator except `is_null`, `not_null`, `changed` and `unchanged` needs `--
 Before the engine deploys, runs or clicks something that cannot be taken back, it writes the action down; afterwards it writes down how it ended.  
 `orgtomo effects list [--ticket <KEY>] [--open]` shows the actions and their state: `intended`, `committed`, `failed`, `uncertain`, `absent`. `orgtomo effects show <id>` shows one.  
 `orgtomo effects interrupted` marks actions that were cut off (still `intended` after a restart) as `uncertain`.  
-`orgtomo effects reconcile <id> --observed committed|absent --evidence <E###>` records what a look at the target showed. The evidence must be newer than the action. Only `absent` allows the action to be tried again. An action whose end is not known is never repeated without that look.
+`orgtomo effects reconcile <id> --observed committed|absent --evidence <E###>` records what a look at the target showed. Only `absent` allows the action to be tried again. An action whose end is not known is never repeated without that look.  
+The evidence has to be that look: a receipt of a read of the org the action was sent to (a record read, a query, a journey with its read-back, a flow version, the status of a deploy job, a retrieve, a describe, a parity check), which succeeded, was not made by the Builder, still has its saved result unchanged, and is newer than the action. When the action was tried a second time, a look from before that attempt does not count. A note, a picture, a test run, a failed read or a read of another org is refused (`BAD_RECONCILE`), and so is every receipt for an action that belongs to no ticket.
 
 ### Deploy to the build org (0.4)
 
