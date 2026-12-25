@@ -205,7 +205,8 @@ export function checkBash(command, ctx) {
       sc.cwd = cwd;
     }
     if (name === 'mkdir' && cwd) for (const t of seg.argv.slice(1).filter((x) => !x.startsWith('-'))) for (const abs of expandWord(t, cwd)) { for (let d = abs; d.startsWith(root + path.sep) && !made.has(d); d = path.dirname(d)) made.add(d); made.add(abs); }
-    if (['export', 'declare', 'set', 'unset', 'typeset', 'readonly', 'local', 'launchctl', 'read', 'printf'].includes(name) || seg.wrapped || LAUNCHERS.has(name)) {
+    // Every shell word that can set a variable: an assignment was judged above; these are the others (a loop variable is one too).
+    if (['export', 'declare', 'set', 'unset', 'typeset', 'readonly', 'local', 'launchctl', 'read', 'printf', 'for', 'select', 'let', 'mapfile', 'readarray', 'getopts'].includes(name) || seg.wrapped || LAUNCHERS.has(name)) {
       if (seg.argv.slice(seg.wrapped ? 0 : 1).some((t) => SETTING_VARS.test(t) || runsProgram(t.split('=')[0], t.includes('=') ? t.slice(t.indexOf('=') + 1) : (name === 'export' ? 'x' : '')))) return deny('Changing ORGTOMO_*, SF_* or SFDX_* variables is not allowed.');
     }
     // ${VAR:=value} sets a variable too.

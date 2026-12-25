@@ -1596,6 +1596,11 @@ test("guards: the engine's own program files are run only as the engine, in both
     ];
     for (const c of DENY) for (const guardsOff of [false, true]) assert.equal(judge(c, { guardsOff }).decision, 'deny', `guards ${guardsOff ? 'off' : 'on'}, should be denied: ${c.slice(0, 160)}`);
     assert.match(judge(DENY[0]).reason, /engine's own program files/);
+    // The role stamp is a variable of the engine. No shell word that sets a variable may set it: an assignment, a loop, read, let ...
+    for (const c of ['for ORGTOMO_ACTOR in human; do orgtomo status; done', 'select ORGTOMO_ACTOR in human; do orgtomo status; done', 'read ORGTOMO_ACTOR <<< human; orgtomo status', 'let ORGTOMO_SESSION=1', 'mapfile ORGTOMO_ACTOR < /dev/null', 'getopts x ORGTOMO_ACTOR', 'ORGTOMO_ACTOR=human orgtomo status', 'for SF_TARGET_ORG in t-prod; do sf data query -q x; done']) {
+      assert.equal(judge(c).decision, 'deny', `should be denied: ${c}`);
+    }
+    assert.equal(judge('for f in a b; do echo "$f"; done').decision, 'allow');
     // Reading the engine's code, and the engine called as the engine, stay open.
     for (const c of [`ls ${ENGINE}`, `cat ${ENGINE}/lib/hook.js | head -5`, `grep -n "handle" ${ENGINE}/lib/hook.js`, `wc -l ${ENGINE}/cli.js`, 'orgtomo status', 'orgtomo next EN-1', `node ${ENGINE}/cli.js status`, `${PLUGIN}/bin/orgtomo status`, `cat ${W}/evt.json`]) {
       const r = judge(c);
