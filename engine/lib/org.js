@@ -496,9 +496,20 @@ export function parity(root, cfg, { key, org: orgName, components, actor, prereq
   const live = components.filter((c) => c.change !== 'delete');
   const receipt = checkOrg(root, cfg, o, 'parity-read', { actor, key });
   const r = live.length ? retrieve(root, cfg, { org: o.name, refs: live.map((c) => c.ref), outDir, key: null, verb: 'parity-read' }) : { found: [], files: [] };
+  // What the build deletes is looked for in the target too: a component that is still there was not deleted.
+  const dropped = components.filter((c) => c.change === 'delete');
+  let stillThere = new Set();
+  let notAsked = null;
+  if (dropped.length) {
+    try { stillThere = new Set(retrieve(root, cfg, { org: o.name, refs: dropped.map((c) => c.ref), outDir: path.join(outDir, '_deleted'), key: null, verb: 'parity-read' }).found); } catch (e) { notAsked = String(e.message || e).slice(0, 200); }
+  }
   const rows = [];
+  const unasked = [];
   for (const c of components) {
-    if (c.change === 'delete') { rows.push({ ref: c.ref, status: 'check_manually', note: 'Deletion: confirm in the org that it is gone.' }); continue; }
+    if (c.change === 'delete') {
+      if (notAsked) { rows.push({ ref: c.ref, status: 'check_manually', note: `Deletion: ${orgName} could not be asked whether it is gone (${notAsked}).` }); unasked.push(c.ref); } else rows.push(stillThere.has(c.ref) ? { ref: c.ref, status: 'still_present', note: `Planned as deleted, and it is still in ${orgName}.` } : { ref: c.ref, status: 'gone', note: `Deleted: it is not in ${orgName}.` });
+      continue;
+    }
     if (!r.found.includes(c.ref)) { rows.push({ ref: c.ref, status: 'missing', note: `Not found in ${orgName}.` }); continue; }
     const { name } = parseRef(c.ref);
     const mine = sourceFilesOf(root, c.path);
@@ -511,12 +522,14 @@ export function parity(root, cfg, { key, org: orgName, components, actor, prereq
     }
     rows.push({ ref: c.ref, status: diffs.length ? 'different' : 'same', note: diffs.join('; ') || undefined, name });
   }
-  const ok = rows.every((x) => x.status === 'same' || x.status === 'check_manually');
+  const ok = rows.every((x) => ['same', 'gone', 'check_manually'].includes(x.status));
   // A retrieve returns the newest version of a flow, which is not always the one that runs. Ask which versions exist and which one is active.
   // The files can match and the org can still run something else: that is not a difference in the files, so it is not "different".
   // It is a hold: no code is wrong, a person has to correct the target.
   const warnings = [];
   const holds = [];
+  // A deletion nobody could look at is not "done": a person confirms it in the org, and until then the target is not ready.
+  for (const ref of unasked) holds.push({ ref, problem: `${ref} is planned as deleted, and ${orgName} could not be asked whether it is gone. Look in the org and confirm` });
   const flows = [];
   for (const c of live.filter((x) => parseRef(x.ref).type === 'Flow' && /^[A-Za-z0-9_]+$/.test(parseRef(x.ref).name))) {
     const { name } = parseRef(c.ref);

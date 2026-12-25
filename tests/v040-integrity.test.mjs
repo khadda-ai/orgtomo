@@ -308,3 +308,34 @@ test('apex run: the run is on record before it is sent; when its end is not know
     assert.throws(() => O.apexRun(root, cfg, { org: 'dev', file, actor: 'reproducer' }), (e) => e.code === 'NO_TICKET');
   } finally { cleanup(ws); }
 });
+
+test('parity: what the build deletes is looked for in the target; still there is a difference, gone is a match, not askable is a hold', async () => {
+  const { fakeState } = await import('./helpers.mjs');
+  const ws = makeWorkspace();
+  try {
+    const { root, cfg } = ws;
+    const key = 'INP-11';
+    T.openTicket(root, cfg, { key });
+    const comps = [{ ref: 'ApexClass:CaseService', path: CLS, change: 'modify' }, { ref: 'ApexTrigger:CaseTrigger', path: TRG, change: 'delete' }];
+    // the trigger is still in the target org
+    assert.ok(fs.existsSync(path.join(ws.orgDirs['t-uat'], 'triggers', 'CaseTrigger.trigger')));
+    let p = O.parity(root, cfg, { key, org: 'uat', components: comps, actor: 'lead' });
+    assert.equal(p.ok, false);
+    assert.deepEqual(p.rows.map((r) => `${r.ref} ${r.status}`), ['ApexClass:CaseService same', 'ApexTrigger:CaseTrigger still_present']);
+    assert.match(p.rows[1].note, /Planned as deleted, and it is still in uat/);
+    // a person deletes it in the target: now the org matches
+    fs.rmSync(path.join(ws.orgDirs['t-uat'], 'triggers', 'CaseTrigger.trigger'));
+    fs.rmSync(path.join(ws.orgDirs['t-uat'], 'triggers', 'CaseTrigger.trigger-meta.xml'), { force: true });
+    p = O.parity(root, cfg, { key, org: 'uat', components: comps, actor: 'lead' });
+    assert.deepEqual([p.ok, p.rows[1].status, p.holds], [true, 'gone', []]);
+    // the org cannot be asked about the trigger: not a match, a hold for a person
+    // the first retrieve of a parity check reads what the build changed; the second one asks for what it deletes
+    fs.rmSync(`${ws.stateFile}.faults.json`, { force: true });
+    fakeState(ws, { faults: [{ op: 'project retrieve start', org: 't-uat', skip: 1, times: 1, message: 'INSUFFICIENT_ACCESS: the user may not read ApexTrigger' }] });
+    p = O.parity(root, cfg, { key, org: 'uat', components: comps, actor: 'lead' });
+    assert.equal(p.rows[1].status, 'check_manually');
+    assert.match(p.rows[1].note, /uat could not be asked whether it is gone/);
+    assert.equal(p.holds.length, 1, 'a deletion nobody could look at keeps the target from being called ready');
+    assert.match(p.holds[0].problem, /ApexTrigger:CaseTrigger is planned as deleted, and uat could not be asked whether it is gone\. Look in the org and confirm/);
+  } finally { cleanup(ws); }
+});

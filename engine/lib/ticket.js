@@ -582,7 +582,7 @@ export function recordParity(root, cfg, key, result) {
   if (target.status !== 'deployed') fail(`The human has not confirmed the deploy to ${target.org} yet.`);
   if (!result.ok) {
     t.status = 'awaiting_human';
-    t.await = { kind: 'deploy', org: target.org, problem: result.rows.filter((r) => !['same', 'check_manually'].includes(r.status)).map((r) => `${r.ref} ${r.status}`).join(', '), since: nowIso() };
+    t.await = { kind: 'deploy', org: target.org, problem: result.rows.filter((r) => !['same', 'gone', 'check_manually'].includes(r.status)).map((r) => `${r.ref} ${r.status === 'still_present' ? 'is still there (planned as deleted)' : r.status}`).join(', '), since: nowIso() };
     target.status = 'pack_ready';
     observe(root, { ticket: key, stage: 'handoff', agent: 'lead', kind: 'mistake', source: 'engine', signature: `parity:${target.tool}`, fact: `After the human deploy, ${target.org} did not match the build: ${t.await.problem}`, evidence: [result.evidence] });
     save(root, t, { event: 'parity_failed', org: target.org });
