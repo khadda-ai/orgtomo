@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeWorkspace, writeOut, copyDir, cleanup, intakeOf, SELF_REVIEW } from './helpers.mjs';
+import { makeWorkspace, writeOut, copyDir, cleanup, intakeOf, SELF_REVIEW, coverMatrix, recheckRepro, claimReproFailure } from './helpers.mjs';
 import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
 import * as B from '../engine/lib/brain.js';
@@ -25,18 +25,18 @@ test('a bug ticket runs from open to done', () => {
     T.openTicket(root, cfg, { key: KEY });
     T.importTicket(root, cfg, KEY, {
       title: 'Escalated cases get reason Auto even for Medium priority', type: 'bug',
-      description: 'Reported by jane.roe@client.org: medium cases are stamped Auto.',
+      description: 'Reported by jane.roe@client.example: medium cases are stamped Auto.',
       acceptance_criteria: [{ id: 'AC1', text: 'Only High priority cases get reason Auto.' }],
       source: { tool: 'mcp__atlassian__getJiraIssue', fetched_at: '2026-11-19T10:00:00Z' },
     }, { actor: 'lead' });
     const stored = fs.readFileSync(path.join(ws.L.ticketDir(KEY), '00-ticket.json'), 'utf8');
-    assert.ok(!stored.includes('jane.roe@client.org'), 'address redacted');
+    assert.ok(!stored.includes('jane.roe@client.example'), 'address redacted');
     assert.equal(T.next(root, cfg, KEY).do[0].who, 'analyst');
     B.contextPack(root, cfg, KEY, { terms: ['Escalation', 'Case'] });
 
     // understand
     const e1 = O.query(root, cfg, { org: 'dev', soql: 'SELECT Id, Subject, SuppliedEmail FROM Case LIMIT 5', key: KEY, actor: 'analyst' });
-    assert.ok(!JSON.stringify(e1.records).includes('real.person@client.org'), 'sandbox read is masked');
+    assert.ok(!JSON.stringify(e1.records).includes('real.person@client.example'), 'sandbox read is masked');
     const understanding = {
       key: KEY, summary_plain: 'Cases that are not urgent are being marked as automatically escalated. Only urgent cases should be.',
       summary_technical: 'CaseService.applyEscalation sets Escalation_Reason__c to Auto; the condition must be limited to Priority High.',
@@ -59,8 +59,9 @@ test('a bug ticket runs from open to done', () => {
     fs.writeFileSync(path.join(ws.L.ticketDir(KEY), 'work', 'repro.apex'), "insert new Case(Subject = 'Orgtomo repro medium case', Priority = 'Medium');\n");
     const run = O.apexRun(root, cfg, { org: 'dev', file: `vault/tickets/${KEY}/work/repro.apex`, key: KEY, actor: 'reproducer' });
     const q2 = O.query(root, cfg, { org: 'dev', soql: "SELECT Id, Escalation_Reason__c FROM Case WHERE Subject = 'Orgtomo repro medium case' LIMIT 1", key: KEY, actor: 'reproducer' });
+    // since 0.4 a bug counts as reproduced when the engine's own check of the expected behaviour says FAIL, twice
     writeOut(ws, KEY, '02-repro', {
-      key: KEY, mode: 'bug', reproduced: true, org: 'dev',
+      key: KEY, mode: 'bug', reproduced: true, org: 'dev', checks: claimReproFailure(ws, KEY).checks,
       steps: [{ n: 1, action: 'Insert a Medium priority case', expected: 'Reason stays empty', actual: 'Reason is Auto', proof: [run.evidence, q2.evidence] }],
       data_used: [{ object: 'Case', created_by_ticket: true }],
       before_state: { text: 'Medium priority case is stamped with reason Auto on insert.', proof: [q2.evidence] },
@@ -117,13 +118,18 @@ test('a bug ticket runs from open to done', () => {
     // test
     const tr = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key: KEY, actor: 'tester' });
     const rr = O.query(root, cfg, { org: 'dev', soql: "SELECT Id, Escalation_Reason__c FROM Case WHERE Subject = 'Orgtomo retest medium case' LIMIT 1", key: KEY, actor: 'tester' });
-    const qa = (org, proof, rerun) => ({
-      key: KEY, org, results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof }],
+    // since 0.4 the engine checks each acceptance criterion itself; the result names that check
+    // ... and every case of the engine's test matrix has its own check (matrix)
+    const qa = (org, proof, rerun, cov = coverMatrix(ws, KEY, { org })) => ({
+      key: KEY, org, matrix: cov.matrix, results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof, checks: cov.checks }],
       regression: [{ name: 'CaseServiceTest.appliesEscalationInBulk', outcome: 'pass', evidence: proof[0] }],
       repro_rerun: { outcome: 'fixed', proof: rerun }, bulk: { tested: true, records: 200, proof }, verdict: 'pass', failures: [],
       claims: [{ id: 'C1', text: 'CaseServiceTest passes in the org after the change.', proof }],
     });
-    writeOut(ws, KEY, '05-qa', qa('dev', [tr.evidence], [rr.evidence]));
+    // what the reproduction showed failing is read again on the new build and passes now
+    const devQa = qa('dev', [tr.evidence], [rr.evidence]);
+    devQa.results[0].checks.push(...recheckRepro(ws, KEY));
+    writeOut(ws, KEY, '05-qa', devQa);
     r = T.submit(root, cfg, KEY, 'test', { actor: 'tester' });
     assert.equal(r.passed, true, JSON.stringify(r.failed));
     const lead5 = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key: KEY, actor: 'lead' });

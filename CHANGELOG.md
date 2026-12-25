@@ -4,6 +4,93 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
+The engine now checks claims itself instead of reading reports, knows which org it is talking to before every call, keeps what it knows about an org as dated snapshots, and holds the hand-over to a target org to the same standard as the work in the build org. A workspace of 0.3 has to be upgraded once (`orgtomo migrate plan`, then `apply`); see [docs/MIGRATION.md](docs/MIGRATION.md).
+
+Everything in this release was tested offline, against stand-ins for the Salesforce CLI, the browser and the hosts. The tests used no real org, no real browser, no host client and no outside service. Some things were read for reference while it was built, and nothing was run against them: vendor documentation, the upstream plugin repository through the GitHub API, the files of the installed Salesforce CLI, and one install record of Claude Code. What that means for each part is listed in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+
+### Added
+
+- **A workspace store and an upgrade** (`engine/lib/store.js`, `migrate.js`). Ticket state, evidence, claims, decisions and effects live in one local database per workspace. `orgtomo migrate plan | apply | status | rollback` upgrades a 0.3 workspace with a backup and one switch at the end, and takes it back.
+- **The engine knows the org before every call** (`binding.js`, `sfcli.js`, `prodread.js`, `leases.js`). An org name is bound to the org id and user the org itself answers with; a changed org stops work until a human confirms it. Optional login folders per project and org (`credentials.isolation: per-org`). One writer per org at a time. `orgtomo scope`, `orgtomo project`, `orgtomo jobs`.
+- **Actions are written down before they are taken** (`effects.js`, `orgtomo effects`). An action whose end is not known is never repeated without a look at the org.
+- **Claims the engine checks itself** (`claims.js`, `orgtomo claim assert | list | show`). A claim names a subject, a field, an expectation and a receipt; the engine reads the value from the stored result and answers PASS, FAIL or HOLD. A claim rests on the build, the requirement and the org it was made for and is withdrawn when one of them changes. Gate `claim-proof`.
+- **Routes** (`routes.js`): a question is answered and closed (`ask` stage); a bug must be reproduced with a failing check of the engine; a feature or a configuration change records today's behaviour. `orgtomo human reroute`, `new-line`.
+- **One repair count per ticket** (`repair.js`, `orgtomo repair status`): at most two repairs, shared by the test stage, the review and the retest in a target org. A failure that is not a failed expectation is a hold and costs nothing.
+- **A changed requirement** ends the approvals and withdraws the checks that rested on the old text (`acceptance.js`, `decisions.js`). An approval is bound to the text it was given for.
+- **The build is compared with what was approved** (`behavior.js`, gate `behavior-scope`, `orgtomo human accept-change`): an added e-mail, callout, deletion, grant, or a weakened test needs a decision. Positive rules of the project (`conventions.js`, gate `conventions-check`) and platform rules by API version (`sfchecks.js`, gates `platform-checks`, `plan-platform`, `review-findings`).
+- **A guarded deploy to the build org** (`org.js`): unchanged backups, a check-only run, a job, status until it ended, then a read-back compared with what was sent.
+- **A test matrix from the ticket** (`qamatrix.js`, `orgtomo qa matrix | coverage | delta | jest`, gates `qa-matrix`, `false-green`): one check of the engine per case, the kind of probe each kind of change needs, a second look at what the reproduction showed failing, every planned test reported. `orgtomo human settle-flake`. Component (Jest) tests run through the engine (`localtests.js`).
+- **The hand-over** (`deploypack.js`, `orgtomo handoff status`): a pack is made only from work that still stands and carries a manifest with file hashes, the source commit and what a person must look at. A human's deploy is recorded with who, the reference of their tool and the pack digest. After it the engine reads the target, including which version of each flow is active; a target that is not ready gives `PARITY_HOLD`. `orgtomo human confirm-delivery`.
+- **Org map: labelled links, exact answers, access and snapshots** (`engine/lib/graph/`, `snapshots.js`, [docs/ORG-MAP.md](docs/ORG-MAP.md)). Every link says what was really seen. `orgtomo brain explain | consumers | trace | access | behaviour | semantics | versions | freshness | timeline`. What the org said is kept as generations with a change inbox (`orgtomo snapshot ...`, `orgtomo human changed | checked`).
+- **Questions without a ticket** (`answers.js`, `orgtomo ask`, MCP tool `orgtomo_ask`, [docs/ANSWERS.md](docs/ANSWERS.md)): facts with their sources, candidates when a name fits several components, UNKNOWN where the map cannot see, a refusal for a request to change something.
+- **Browser journeys** (`engine/lib/browser/`, `orgtomo journey ...`, [docs/BROWSER.md](docs/BROWSER.md)): one browser identity per project, org and user; pinned journeys with role-and-name locators; a read of the saved record as the proof; recovery from a lost answer without a second click; a filter that keeps login links and cookies out of every file.
+- **Salesforce skills and hosts** (`skills*.js`, `engine/lib/hosts/`, [docs/HOSTS.md](docs/HOSTS.md)): an inventory of the Salesforce plugins that are really installed, eight typed read tools on the MCP server, a strict MCP mode, a fixture per host, and recorded levels of how far a host was really tried (`orgtomo hosts conformance`, `orgtomo human host-verified`). More shell guards.
+- **Sources, decisions, readers and rules** (`connectors/`, `intent.js`, `views.js`, `i18n/`, `learning.js`, [docs/KNOWLEDGE.md](docs/KNOWLEDGE.md)): read-only source adapters with bindings and removal; decisions from meeting notes that only the owner adopts; one result shown per reader in English, Hindi and Hinglish; rules that are tried, approved by a person, versioned and taken back (gates `lesson-rules`, `adopted-criteria`).
+- **Measuring, cost and the end of a project** (`usage.js`, `budget.js`, `retention.js`, `export.js`, `engine/lib/evals/`, [docs/OPERATIONS.md](docs/OPERATIONS.md)): usage counters, a budget per ticket that never buys a weaker check, `orgtomo eval journeys | hosts | release | rank | grounding`, retention, `orgtomo project export | verify-export | orphans`, and human actions to revoke access and delete the data of a project.
+- **The control panel workbench** (`orgtomo ui`, `engine/ui/`, `engine/lib/ui/`, [docs/UI.md](docs/UI.md)): a first-run wizard, a Today view per project (what waits for you, what is blocked, what is stale, what was counted as cost), an explorer for one component of the org map (who reads it, who writes it, who may see it, from which file and line), a delivery console that says why a release waits and who owns it, and an Ask box that uses the question service. Several projects are kept apart in one panel. The new screens speak English, Hindi and Hinglish; ids, API names and numbers are never translated. The screens of 0.3 stay English.
+- **A demo project** (`orgtomo demo <folder>`, `engine/demo/`): a workspace with two simulated orgs and four tickets that the real engine ran. It uses no org, no login and no network, every screen and every receipt says DEMO, and the simulation answers only inside a demo project.
+- `npm run preflight`: checks a branch before it is pushed for review. Release tests for versions, package contents and a tarball run outside the checkout.
+
+### Changed
+
+- **A workspace of 0.3 must be upgraded once.** Until then `orgtomo status`, `orgtomo evidence list`, the pages and the org map work as before. Any command that would change a ticket, evidence or an org answers `MIGRATION_NEEDED` and changes none of them. A command that only writes generated files again (`orgtomo sync`, `orgtomo story`) still runs.
+- **Production is not connected by default** (`safety.production.access: disconnected`). 0.3 read it masked. Set `read-parity` or `masked-read` to allow reads again. It is never written, in any mode. The agent and skill texts name this setting next to every read of production and say that a refused read is correct. `orgtomo brain drift <base> <production org>` has nothing to compare until a read is allowed.
+- The loop limit is at most 2 whatever `loop.max` says.
+- **A resume no longer resets the repair count.** In 0.3 a resume with a direction set the count back to zero. Now the count belongs to the ticket. After the limit a resume with a direction is refused (`REPAIR_LIMIT`): you take the ticket over, or, when the requirement changed and the change was adopted, you open a new line of work with `orgtomo human new-line <KEY> <what changed>`.
+- **`brain.witness: true` no longer asks the org for its dependency data.** The 0.3 setting is still read, and now means normal discovery only: active flow versions, component counts and record totals. A dependency query is sent only with `brain.dependency_witness: true` in `pipeline.yaml` or with `--dependencies` on the command. Without it no link is `confirmed`; links are `proven` or `inferred` ([docs/ORG-MAP.md](docs/ORG-MAP.md)).
+- **A lesson the Coach words from your feedback waits for your approval.** 0.3 applied it at once. So does a lesson about safety or policy, a lesson that makes less of something, and a lesson backed only by what agents or notes reported. A rule you state yourself (`/orgtomo:rule`) still applies at once ([docs/KNOWLEDGE.md](docs/KNOWLEDGE.md)).
+- **The hook also judges the `Skill` and `PowerShell` tools of Claude Code.** A role may use only the Salesforce plugin skills on its list (`capabilities.yaml`, `sf_skills`). A PowerShell command that names the Salesforce CLI, the engine or protected files is refused. When the installed Salesforce plugins are not the pinned pair, their tools stay closed. This is tested offline with made-up hook calls and was not seen in a real session.
+- Contracts: a passing QA report names the engine's checks (`checks`) and maps the test matrix (`matrix`); a reproduction of a bug names its failing checks; a plan for automation says how the platform rules are met and plans a bulk test.
+- A flow whose newest version is not the active one in a target org now holds the ticket. 0.3 reported it as a warning.
+- `/orgtomo:deployed` takes the reference of your deploy tool and is refused for a pack that changed or whose approvals no longer stand.
+- An agent command that sets any `ORGTOMO_*` variable is refused (0.3 refused four of them).
+- The CI job has 30 minutes.
+- **Checks and claims ask for more.** A comparison names the value it expects (`--expected`). `changed` and `unchanged` need a receipt with two readings. A count names what was counted (`--subject query:<Object>`, with `--where` when the query has a filter), holds when the result reached its LIMIT, and needs a control query (`--control`) for zero rows. A bare `--subject query` is refused.
+- **A reproduction check belongs to a criterion.** A failing check that names no acceptance criterion of the ticket (`--ac`) does not reproduce the bug.
+- **Regression tests are judged from the engine's own runs.** A test that passed before the change counts when a test run of the engine, in that org and since the build that is there now, holds it as passed. What the report writes about it does not count.
+- **An Apex run needs a ticket** (`orgtomo org apex-run ... --ticket <KEY>`) and is written down before it is sent. When nobody knows how a run ended, the same code is refused until someone looked at the org (`orgtomo effects reconcile`).
+- **`orgtomo effects reconcile` takes only a look at the org**: a read of the target, from the org of the action, made after the action, by someone other than the builder.
+- **A read for a ticket asks the org which org it is** (one more query per read). A name that answers as another org stops there.
+- **Raw `sf` writes, Apex runs and test runs from an agent's shell pass the engine's live check of the org first.** The engine's own commands stay the way the agent texts describe.
+- **An approval or a rejection is recorded only from a person's own channel** (a terminal, the panel, the slash command). The panel sends a decision with what the screen showed; its older action route takes no decision.
+- **"What runs on a save" lists only what is active.** Draft, invalid and obsolete flows, inactive rules and triggers are listed apart with the reason, and a component whose status nobody stated is "not known".
+- **An answer calls a definition `local-only`** when only the local files hold it (it was `verified`), and reads a long list of grants or users to its end or says that it is a part.
+- In a reader's view, object names of the test data stand between backticks.
+- A stop between the new store and its pointer during an upgrade is no longer finished by the next `migrate apply`. It is refused, and `orgtomo migrate status` says what to write back.
+
+### Removed
+
+- `baseline.max_test_classes` from the default `pipeline.yaml` and from the configuration page. No part of the engine ever read it, in 0.3 or in 0.4, so it limited nothing. A workspace that still has the key loses nothing.
+
+### Fixed
+
+- `orgtomo hosts`, `orgtomo doctor`, the README and [docs/HOSTS.md](docs/HOSTS.md) no longer say that Claude Code was run on the real host. 0.3 said so. No real session is on record: the files for Claude Code are generated and tested offline, and what was observed on a real install is listed with its date in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+- The contract check no longer accepts an unknown field that is named like a built-in (`constructor`, `toString`).
+- The package holds `SECURITY.md` and `CONTRIBUTING.md`. The README and the safety page link to them, and after an install those links led nowhere.
+- A store file that is not a database and a configuration file that cannot be read are reported in words, not as an internal error.
+
+### Found by an independent review and fixed before release
+
+Four reviewers who had not written the code tried to break it. Each point below now has a test that fails when the repair is taken out.
+
+- **A green result without proof.** The regression gate believed the report. A plan, a reproduction or a build file could be changed or removed after it was approved, and later stages read the changed file. A check kept counting after the saved result behind it was edited or deleted. `unchanged` passed on one reading, a count of zero passed on any query, and a test run that returned only part of its tests passed a whole class. The Lead's own check accepted a failed run.
+- **A failure that could be set aside.** After a failed retest in a target org the pack could be made again and the failure was gone, with no repair counted. A retest report could be handed in without end. A ticket held for missing data could not go on after a person resumed it.
+- **A side effect made wider inside approved files.** An e-mail that went to another recipient, lost its guard, or sat in a flow that now starts on every update was "no change" for the scope check. It is now a fact of the kind `recipient-change` or `effect-condition` that the approved plan has to list.
+- **Actions that were not on record.** Anonymous Apex was never written down as an action, so a run whose answer was lost could be sent again. A second deploy could be sent while the first had no known end. `effects reconcile` accepted any receipt as "the look at the org".
+- **The wrong org.** A read after an org name began to answer as another org went through and was stored as evidence under the old org id. An org name that was a path reached the Org Brain of another project. A session of one workspace could run the engine in another one.
+- **The guards.** An agent could record a human approval by starting the hook entry itself. A CLI call that the shell puts together (`{sf,}`, `${HOME:+sf}`), a command line given as text to `trap`, `tmux`, `crontab` and others, and the body of `function name { }` were not judged. With Claude in Chrome switched on, page scripts, uploads and typing were open.
+- **What left the engine.** The text of a failed CLI call was stored and shown as it came. The login user name was shown unmasked to an MCP caller.
+- **The map and the answers.** Draft and obsolete flows were listed as running. A stored answer was handed out after its subject was marked out of date. A fact could be stated without a source. A long list was cut without a word.
+- **The documents.** A workspace that kept its own stage machine from 0.3 ran without the new gates and nobody said so; the upgrade plan and `doctor` now name the missing gates. After the last repair the engine told the person to resume, which it always refuses. The pack never named a new component that travels without access.
+
+Limits that remain are in [docs/SAFETY.md](docs/SAFETY.md) and [docs/VERIFICATION.md](docs/VERIFICATION.md). The three that matter most: whether a prompt really came from a person is checked by the stamp of the hook and by the shell guard, because how a real host starts its hook process was not observed; the shell guard knows the common ways to run a command given as text, not every program that can; the login user name is still in full in the stored receipt files and in an export.
+
+### Not changed
+
+- The pinned Salesforce plugins (`sf-skills.lock`). A newer pair was read and compared and is described next to the pin; it is not in force.
+
 ## [0.3.0] - 2026-12-22
 
 The org is read into a typed map before any ticket is touched, every stage result becomes a page a person can read, and the same team can be set up on four more hosts. The agents, the stages and the rule that a human deploys are unchanged.
@@ -126,7 +213,8 @@ First version.
 - Local control panel (`orgtomo ui`), doctor and setup wizard.
 - Offline test suite with a stand-in Salesforce CLI, a complete ticket and adversarial guard cases.
 
-[Unreleased]: https://github.com/khadda-ai/orgtomo/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/khadda-ai/orgtomo/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/khadda-ai/orgtomo/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/khadda-ai/orgtomo/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/khadda-ai/orgtomo/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/khadda-ai/orgtomo/releases/tag/v0.1.0

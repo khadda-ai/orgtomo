@@ -3,19 +3,27 @@
 // defaults because your orgs are yours alone.
 import path from 'node:path';
 import { parse, parseDocument } from './yaml.js';
-import { exists, readText, writeText, merge, fail } from './util.js';
+import { exists, readText, writeText, merge, fail, OrgtomoError } from './util.js';
 import { SPEC_DIR, layout } from './paths.js';
 import { shippedCatalogue, resolveModel, effortsFor } from './models.js';
-import { hostListProblems } from './hosts/index.js';
+import { hostListProblems, MCP_MODES } from './hosts/index.js';
+import { ruleProblems } from './conventions.js';
+import { budgetProblems, retentionProblems } from './evals/settings.js';
 
 export const CONFIG_FILES = ['orgs', 'pipeline', 'safety', 'agents', 'features', 'conventions', 'capabilities'];
 export const MODELS = ['sonnet', 'opus', 'haiku', 'fable', 'inherit'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const ROLES = ['build', 'test', 'reference', 'production'];
 export const DEPLOY_TOOLS = ['blue-canvas', 'change-set', 'git-cli', 'generic'];
-export const LOOP_HARD_CAP = 3;
+export const LOOP_HARD_CAP = 2;
+export const PRODUCTION_ACCESS = ['disconnected', 'read-parity', 'masked-read'];
+export const CREDENTIAL_ISOLATION = ['shared', 'per-org'];
 
-const readYaml = (file) => (exists(file) ? parse(readText(file)) || {} : undefined);
+/** Read one YAML file. A file that cannot be read as YAML is a configuration problem a person can fix, and is said as one. */
+const readYaml = (file) => {
+  if (!exists(file)) return undefined;
+  try { return parse(readText(file)) || {}; } catch (e) { if (e instanceof OrgtomoError) throw e; return fail(`${path.basename(file)} cannot be read as YAML (${String(e.message).split('\n')[0]}). Correct the file; nothing was changed.`, 'BAD_CONFIG'); }
+};
 export const loadDefault = (name) => readYaml(path.join(SPEC_DIR, 'defaults', `${name}.yaml`));
 
 /**
@@ -40,12 +48,15 @@ export function loadSpec(root, name) {
 
 export const orgNames = (cfg) => Object.keys(cfg.orgs.orgs || {});
 export const org = (cfg, name) => {
-  const o = cfg.orgs.orgs?.[name];
+  // own entries only: "constructor" and the like are not orgs
+  const o = Object.hasOwn(cfg.orgs.orgs || {}, String(name)) ? cfg.orgs.orgs[name] : null;
   return o ? { name, ...o } : fail(`Unknown org "${name}". Known orgs: ${orgNames(cfg).join(', ') || '(none)'}.`, 'UNKNOWN_ORG');
 };
+/** The org an alias or an org name means. An alias that two orgs share means nothing: the caller gets an error, not the first match. */
 export const orgByAlias = (cfg, alias) => {
-  const name = orgNames(cfg).find((n) => cfg.orgs.orgs[n].alias === alias || n === alias);
-  return name ? org(cfg, name) : null;
+  const names = orgNames(cfg).filter((n) => cfg.orgs.orgs[n].alias === alias || n === alias);
+  if (names.length > 1) fail(`"${alias}" could mean ${names.join(' or ')}. Give every org its own alias in orgs.yaml.`, 'AMBIGUOUS_ALIAS');
+  return names.length ? org(cfg, names[0]) : null;
 };
 export const buildOrg = (cfg) => org(cfg, cfg.pipeline.build_org);
 export const isProduction = (o) => o.role === 'production';
@@ -55,7 +66,7 @@ export const canWriteData = (o) => !isProduction(o) && (o.role === 'build' || o.
 export const canWriteMetadata = (o) => o.role === 'build';
 
 /** Loop limit after applying the hard cap. */
-export const loopMax = (cfg) => Math.max(0, Math.min(Number(cfg.pipeline.loop?.max ?? 2), LOOP_HARD_CAP));
+export const loopMax = (cfg) => Math.max(0, Math.min(...[cfg.pipeline.loop?.max, cfg.pipeline.repair?.max].filter((v) => v !== undefined && v !== null && v !== '').map(Number).filter(Number.isFinite), LOOP_HARD_CAP));
 /** Stages that need a human approval. Review is always included. */
 export const approvalStages = (cfg) => [...new Set([...(cfg.pipeline.approvals?.[cfg.pipeline.autonomy] || []), 'review'])];
 
@@ -83,6 +94,11 @@ export function validateConfig(cfg) {
     }
     if (o.role !== 'build' && o.metadata_write === true) errors.push(`orgs.yaml: ${name}: only the build org accepts metadata from agents; other orgs are deployed by a human.`);
   }
+  // One alias, one org. Two org names on one alias would let the rules of the weaker one apply to the other.
+  const byAlias = new Map();
+  for (const [name, o] of Object.entries(orgs)) if (o.alias) byAlias.set(o.alias, [...(byAlias.get(o.alias) || []), name]);
+  for (const [alias, names] of byAlias) if (names.length > 1) errors.push(`orgs.yaml: the alias "${alias}" is used by ${names.join(' and ')}. Every org needs its own alias.`);
+  for (const [name, o] of Object.entries(orgs)) if (o.alias && orgs[o.alias] && o.alias !== name) errors.push(`orgs.yaml: the alias of ${name} ("${o.alias}") is also the name of another org. Rename one of them.`);
   const p = cfg.pipeline;
   if (!orgs[p.build_org]) errors.push(`pipeline.yaml: build_org "${p.build_org}" is not in orgs.yaml.`);
   else if (orgs[p.build_org].role !== 'build') errors.push(`pipeline.yaml: build_org "${p.build_org}" must have role build.`);
@@ -92,8 +108,18 @@ export function validateConfig(cfg) {
     if (!DEPLOY_TOOLS.includes(t.tool)) errors.push(`pipeline.yaml: target ${t.org}: tool must be one of ${DEPLOY_TOOLS.join(', ')}.`);
     if (orgs[t.org]?.role === 'production' && t.retest) warnings.push(`pipeline.yaml: target ${t.org} is production; retest is ignored there (read-only parity check only).`);
   }
-  if (Number(p.loop?.max) > LOOP_HARD_CAP) warnings.push(`pipeline.yaml: loop.max ${p.loop.max} is above the hard cap; ${LOOP_HARD_CAP} is used.`);
+  if (Number(p.loop?.max) > LOOP_HARD_CAP) warnings.push(`pipeline.yaml: loop.max ${p.loop.max} is above the hard cap; ${LOOP_HARD_CAP} is used. A ticket gets at most ${LOOP_HARD_CAP} repairs, whatever is configured.`);
+  if (p.repair?.max !== undefined && (!Number.isInteger(Number(p.repair.max)) || Number(p.repair.max) < 0 || Number(p.repair.max) > LOOP_HARD_CAP)) errors.push(`pipeline.yaml: repair.max must be 0, 1 or ${LOOP_HARD_CAP}. A project may allow fewer repairs, never more.`);
   if (!['low', 'medium', 'high'].includes(p.autonomy)) errors.push('pipeline.yaml: autonomy must be low, medium or high.');
+  // the org map and its snapshots
+  const br0 = p.brain || {};
+  for (const k of ['flow_versions', 'dependency_witness', 'witness']) if (br0[k] !== undefined && typeof br0[k] !== 'boolean') errors.push(`pipeline.yaml: brain.${k} must be true or false.`);
+  if (br0.exclude_folders !== undefined && (!Array.isArray(br0.exclude_folders) || br0.exclude_folders.some((f) => typeof f !== 'string' || !f.trim()))) errors.push('pipeline.yaml: brain.exclude_folders must be a list of folder names or patterns.');
+  const sn = br0.snapshots || {};
+  if (sn.keep !== undefined && !(Number.isInteger(sn.keep) && sn.keep >= 2)) errors.push('pipeline.yaml: brain.snapshots.keep must be a whole number, 2 or more (the current snapshot and the one before it are always kept).');
+  if (sn.race_retries !== undefined && !(Number.isInteger(sn.race_retries) && sn.race_retries >= 0 && sn.race_retries <= 5)) errors.push('pipeline.yaml: brain.snapshots.race_retries must be a whole number from 0 to 5.');
+  if (sn.backoff_minutes !== undefined && !(Number(sn.backoff_minutes) >= 1)) errors.push('pipeline.yaml: brain.snapshots.backoff_minutes must be 1 or more.');
+  if (br0.dependency_witness === true && (br0.flow_versions === false || (br0.flow_versions === undefined && br0.witness === false))) warnings.push('pipeline.yaml: brain.dependency_witness is on, but asking the org is switched off (brain.flow_versions or brain.witness is false). No dependency query will be sent.');
 
   const s = cfg.safety;
   if (!['blocked', 'allowlist_only'].includes(s.email_mode)) errors.push('safety.yaml: email_mode must be blocked or allowlist_only.');
@@ -116,19 +142,45 @@ export function validateConfig(cfg) {
     const known = (cat.models || []).some((m) => m.id === resolveModel(cat, def.model));
     if (known && !effortsFor(cat, def.model).includes(def.effort)) warnings.push(`agents.yaml: ${name} uses effort "${def.effort}", which ${resolveModel(cat, def.model)} does not offer (it offers ${effortsFor(cat, def.model).join(', ')}).`);
   }
+  if (s.production?.access !== undefined && !PRODUCTION_ACCESS.includes(s.production.access)) errors.push(`safety.yaml: production.access must be one of ${PRODUCTION_ACCESS.join(', ')}.`);
+  if (s.credentials?.isolation !== undefined && !CREDENTIAL_ISOLATION.includes(s.credentials.isolation)) errors.push(`safety.yaml: credentials.isolation must be one of ${CREDENTIAL_ISOLATION.join(', ')}.`);
   const br = s.browser || {};
   if (br.provider && !['playwright', 'playwright-extension', 'none'].includes(br.provider)) errors.push('safety.yaml: browser.provider must be playwright, playwright-extension or none.');
   if (br.login && !['frontdoor', 'manual'].includes(br.login)) errors.push('safety.yaml: browser.login must be frontdoor or manual.');
+  // Browser journeys run by the engine (docs/BROWSER.md).
+  const bj = br.journeys || {};
+  if (bj.driver !== undefined && bj.driver !== 'playwright' && !/\.m?js$/.test(String(bj.driver))) errors.push('safety.yaml: browser.journeys.driver must be "playwright" or the path of a driver module (.js or .mjs).');
+  for (const k of ['step_timeout_seconds', 'lease_minutes', 'async_wait_seconds']) if (bj[k] !== undefined && !(Number(bj[k]) > 0)) errors.push(`safety.yaml: browser.journeys.${k} must be a number above 0.`);
+  if (bj.headless !== undefined && typeof bj.headless !== 'boolean') errors.push('safety.yaml: browser.journeys.headless must be true or false.');
+  for (const [k, v] of Object.entries(br.artifacts || {})) {
+    if (!['screenshots', 'trace', 'har', 'video'].includes(k)) errors.push(`safety.yaml: browser.artifacts.${k} is not a kind of raw browser output (screenshots, trace, har, video).`);
+    else if (typeof v !== 'boolean') errors.push(`safety.yaml: browser.artifacts.${k} must be true or false.`);
+  }
   for (const [kind, pattern] of Object.entries(flatPatterns(cfg.conventions.naming || {}))) {
     try { new RegExp(pattern); } catch { errors.push(`conventions.yaml: naming.${kind} is not a valid pattern.`); }
   }
   for (const f of cfg.conventions.forbidden || []) {
     try { new RegExp(f.pattern); } catch { errors.push(`conventions.yaml: forbidden.${f.id} is not a valid pattern.`); }
   }
+  errors.push(...ruleProblems(cfg.conventions || {}));
   const m = cfg.features.meetings || {};
   if (m.enabled && !['granola', 'zoom', 'google-meet', 'file'].includes(m.provider)) errors.push('features.yaml: meetings.provider must be granola, zoom, google-meet or file.');
+  // Learning: what applies without a person. A count below 2 never approves anything; 0 switches self-applying off.
+  const sl = cfg.features.self_learning || {};
+  if (sl.auto_apply_min_observations !== undefined && !(Number.isInteger(sl.auto_apply_min_observations) && sl.auto_apply_min_observations >= 0)) errors.push('features.yaml: self_learning.auto_apply_min_observations must be a whole number: 0 (never) or 2 and more.');
+  else if (sl.auto_apply_min_observations === 1) warnings.push('features.yaml: self_learning.auto_apply_min_observations is 1. One record is never enough for a lesson to apply itself; it is read as 2.');
+  if (sl.false_positive_limit !== undefined && !(Number.isInteger(sl.false_positive_limit) && sl.false_positive_limit >= 1)) errors.push('features.yaml: self_learning.false_positive_limit must be a whole number of 1 or more.');
+  // Source adapters: both periods are whole numbers above zero. A period of zero or "forever" is not a setting.
+  const cn = cfg.features.connectors || {};
+  for (const k of ['ephemeral_minutes', 'max_retention_days']) if (cn[k] !== undefined && !(Number.isInteger(cn[k]) && cn[k] >= 1)) errors.push(`features.yaml: connectors.${k} must be a whole number of 1 or more.`);
+  if (cn.enabled !== undefined && typeof cn.enabled !== 'boolean') errors.push('features.yaml: connectors.enabled must be true or false.');
+  if (cfg.features.language?.default !== undefined && !['en', 'hi', 'hinglish'].includes(cfg.features.language.default)) errors.push('features.yaml: language.default must be en, hi or hinglish.');
   // Hosts: the coding tools whose files sync writes. A workspace without the key gets the default (Claude Code only).
   for (const p of hostListProblems(cfg.features.hosts)) errors.push(`features.yaml: ${p}`);
+  // How the engine's MCP server treats its callers. A workspace without the key gets "compatible", as in 0.3.
+  if (cfg.features.mcp?.mode !== undefined && !MCP_MODES.includes(cfg.features.mcp.mode)) errors.push(`features.yaml: mcp.mode must be one of ${MCP_MODES.join(', ')}.`);
+  // Cost and retention (docs/OPERATIONS.md). A missing limit is "no limit"; a value of the wrong kind is an error, never a guess.
+  errors.push(...budgetProblems(cfg), ...retentionProblems(cfg));
   return { errors, warnings };
 }
 

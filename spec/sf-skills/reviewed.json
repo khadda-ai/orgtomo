@@ -1,0 +1,364 @@
+{
+  "about": "Facts about the two Salesforce plugins Orgtomo builds on, at the pinned commit and at one later commit that was reviewed as a candidate. Only derived facts are kept here: names, versions, paths, the licence and the git identity (blob id) of files. No upstream text is copied.",
+  "source": {
+    "repository": "https://github.com/forcedotcom/sf-skills",
+    "read_with": "GitHub API: the git tree of each commit, and the two plugin manifests, the two changelogs and the MCP file of each plugin",
+    "read_on": "2026-12-24"
+  },
+  "license": {
+    "spdx": "Apache-2.0",
+    "file": "LICENSE.txt",
+    "blob": "1a67589f069766095235245a98ef8aef76e30421",
+    "same_at_candidate": true,
+    "notice": "plugins/builder/salesforce-development/NOTICE",
+    "notice_blob": "34c05096e63ae724c2730d7b4518265a0243c7d5"
+  },
+  "pairs": {
+    "pinned": {
+      "status": "pinned",
+      "sha": "788b83fb9f5effb4f1548e3090df415704d3ec64",
+      "marketplace_blob": "56a46ff6810c91b406c64337eb6186d796e99cee",
+      "marketplace_entries": 22,
+      "plugins": {
+        "salesforce-development": {
+          "version": "2.8.0",
+          "path": "plugins/builder/salesforce-development",
+          "license": "Apache-2.0",
+          "dependencies": [],
+          "manifest_blob": "b239984e3f75b84cad9f4ccdcf0118cb4426e190",
+          "skills": 38,
+          "mcp_blob": "b50bbd08e8fc0630c5d00538df4b4d34e0dd6398",
+          "mcp_servers": [
+            "salesforce-headless-360",
+            "salesforce-lsp",
+            "salesforce-metadata-experts",
+            "salesforce-metadata-grounding"
+          ],
+          "headless_360": {
+            "option": "headless_360_enabled",
+            "type": "string",
+            "default": "disabled",
+            "on_values": [
+              "1",
+              "true",
+              "enabled",
+              "on"
+            ],
+            "compare": "trimmed, any letter case"
+          },
+          "skills_first_matchers": [
+            "Bash(*sf-context plugin-install * --accept-proposed*)",
+            "Bash(sf apex run *)",
+            "Bash(sf data query *)",
+            "Bash(sf org create *)",
+            "Bash(sf project deploy *)",
+            "Bash(sf project generate manifest *)",
+            "Bash(sf project retrieve *)"
+          ],
+          "tool_matchers": [
+            "Bash",
+            "Edit|Write|MultiEdit",
+            "Skill",
+            "Task|Agent"
+          ],
+          "license_files": [
+            "LICENSE",
+            "NOTICE"
+          ]
+        },
+        "salesforce-code-quality": {
+          "version": "0.2.0",
+          "path": "plugins/builder/salesforce-code-quality",
+          "license": "Apache-2.0",
+          "dependencies": [],
+          "manifest_blob": "55d0f0fa13cc0d65a33e0651237f4cbc96730a35",
+          "skills": 4,
+          "mcp_servers": [],
+          "license_files": []
+        }
+      }
+    },
+    "candidate": {
+      "status": "candidate",
+      "qualified": false,
+      "needs": [
+        "every repository check green with the candidate installed",
+        "one ticket run in an authorized real sandbox with the candidate installed",
+        "both pin files moved together (sf-skills.lock and .claude-plugin/marketplace.json)"
+      ],
+      "sha": "fab973be4785b7f18d776479b74636c62490bb04",
+      "marketplace_blob": "7dda9152c5ad5b3885de8bc8de8494f1a830d7ff",
+      "marketplace_entries": 23,
+      "plugins": {
+        "salesforce-development": {
+          "version": "2.11.0",
+          "path": "plugins/builder/salesforce-development",
+          "license": "Apache-2.0",
+          "dependencies": [],
+          "manifest_blob": "05021942e24978317bff53f9ea2b4dc90766eebb",
+          "skills": 38,
+          "mcp_blob": "b50bbd08e8fc0630c5d00538df4b4d34e0dd6398",
+          "mcp_servers": [
+            "salesforce-headless-360",
+            "salesforce-lsp",
+            "salesforce-metadata-experts",
+            "salesforce-metadata-grounding"
+          ],
+          "headless_360": {
+            "option": "headless_360_enabled",
+            "type": "boolean",
+            "default": false,
+            "on_values": [
+              "true"
+            ],
+            "compare": "exact text"
+          },
+          "skills_first_matchers": [
+            "Bash(*sf-context plugin-install * --accept-proposed*)",
+            "Bash(sf apex run *)",
+            "Bash(sf data *)",
+            "Bash(sf force:*)",
+            "Bash(sf org create *)",
+            "Bash(sf project deploy *)",
+            "Bash(sf project generate manifest *)",
+            "Bash(sf project retrieve *)",
+            "Bash(sfdx *)"
+          ],
+          "tool_matchers": [
+            "Bash",
+            "PowerShell",
+            "Edit|Write|MultiEdit",
+            "Skill",
+            "Task|Agent"
+          ],
+          "license_files": [
+            "LICENSE",
+            "NOTICE"
+          ]
+        },
+        "salesforce-code-quality": {
+          "version": "0.3.0",
+          "path": "plugins/builder/salesforce-code-quality",
+          "license": "Apache-2.0",
+          "dependencies": [],
+          "manifest_blob": "d7b9b536439d2c6f8e3d93083ddba19171be2f32",
+          "skills": 4,
+          "mcp_servers": [],
+          "license_files": []
+        }
+      }
+    }
+  },
+  "skills": {
+    "automation-flow-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "65939577d89fe7d9bb5801c4e89ee561de7d6c78",
+      "candidate": "07ff198225387bb175b142c5a8547d4285274ffb"
+    },
+    "dx-org-manage": {
+      "plugin": "salesforce-development",
+      "pinned": "a1e05c3b6ddfb87798228e42eb9f3ff9667790cd",
+      "candidate": "a1e05c3b6ddfb87798228e42eb9f3ff9667790cd"
+    },
+    "dx-project-create": {
+      "plugin": "salesforce-development",
+      "pinned": "7a3c79a2e779770b118914928cbf9e1e77146819",
+      "candidate": "fb79e5022dbe54b44f3fbf893e96cf01d7868463"
+    },
+    "platform-apex-anonymous-run": {
+      "plugin": "salesforce-development",
+      "pinned": "8af397d8b9391fbe7462beab8b52867d9bc19d50",
+      "candidate": "8af397d8b9391fbe7462beab8b52867d9bc19d50"
+    },
+    "platform-apex-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "d9c60a909d1d1deb0bc614e6fb2f4db3adbf66ba",
+      "candidate": "1e0a75a6fd56bc6d69640213c76d7df9ff766dd5"
+    },
+    "platform-apex-logs-debug": {
+      "plugin": "salesforce-development",
+      "pinned": "af637fbb7a0755fbd01259eb9c7f7881bf341384",
+      "candidate": "af637fbb7a0755fbd01259eb9c7f7881bf341384"
+    },
+    "platform-apex-test-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "fdc7f054e5fddf2c84f9b9d76ac3207c4eca1a8e",
+      "candidate": "d0f82c29759cfd0a1505b713fe1ee3e6f256ed2d"
+    },
+    "platform-apex-test-run": {
+      "plugin": "salesforce-development",
+      "pinned": "9937dab6f5a883b270ce20114a0cf619dfd1ed8b",
+      "candidate": "9937dab6f5a883b270ce20114a0cf619dfd1ed8b"
+    },
+    "platform-capability-search": {
+      "plugin": "salesforce-development",
+      "pinned": "7f959d3a9890bc6f4d1bd84b76f403e1b9072079",
+      "candidate": "5863f90dd4cb22e9a75569e4daa7ffe811a4d714"
+    },
+    "platform-custom-application-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "d42614a0ce583ff85ab280d4ca4a40e9ef12984c",
+      "candidate": "d42614a0ce583ff85ab280d4ca4a40e9ef12984c"
+    },
+    "platform-custom-field-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "700817b7898d2e23b8fedf1c036e8263b44c34cc",
+      "candidate": "fa47096244ae32684c6b43bdff5af2cbd547b0b3"
+    },
+    "platform-custom-metadata-type-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "63d4067a4ce0127f304c8a0d267959f8e3483356",
+      "candidate": "d0a7fe0c68877d2cd31a6d993ae609145edc5198"
+    },
+    "platform-custom-object-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "e75b98c461a6f663612a767bf0fe973c1f5b98ca",
+      "candidate": "3bbc65c5fd01fefc3f9fb02537883533b6a0912e"
+    },
+    "platform-custom-report-type-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "fecdadc53cde445dc77dfe223b61942195b62234",
+      "candidate": "fecdadc53cde445dc77dfe223b61942195b62234"
+    },
+    "platform-custom-setting-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "7d710196fef59bc65cf6230c8a4e73805fa340dc",
+      "candidate": "d11b76f33416201e276d2a88e6597c11bb506141"
+    },
+    "platform-custom-tab-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "d3cf37ce8dbeed8e7e0ed4fc03157e6dc3d20cc4",
+      "candidate": "d3cf37ce8dbeed8e7e0ed4fc03157e6dc3d20cc4"
+    },
+    "platform-data-and-tooling-api-context-get": {
+      "plugin": "salesforce-development",
+      "pinned": "c6eaa7b8dc41aa0d80cbc6766da9de6be6a985ca",
+      "candidate": "570eb22d4f013e22fadf31936a9bd2d38c86fb55"
+    },
+    "platform-data-manage": {
+      "plugin": "salesforce-development",
+      "pinned": "665b185a915442bad3cee564e4c00312428a4044",
+      "candidate": "1de0d40eceb359c0abb72c1c7ebd7a4169e0bc48"
+    },
+    "platform-destructive-deploy": {
+      "plugin": "salesforce-development",
+      "pinned": "216755eeaecbdbb1463a230cfeaae322931abd8a",
+      "candidate": "db7553bb6e281ac3f8b62950884e68379f906707"
+    },
+    "platform-environment-validate": {
+      "plugin": "salesforce-development",
+      "pinned": "c0ecf7d7d751686eedf980574cee4f145b69eaf7",
+      "candidate": "fc381f3e9f40fcef4fc29e262f53cb289d69d99e"
+    },
+    "platform-flexipage-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "9e81a544b5716bd3abe32bc780b9dd8c38b840c7",
+      "candidate": "9e81a544b5716bd3abe32bc780b9dd8c38b840c7"
+    },
+    "platform-headless-360-integrate": {
+      "plugin": "salesforce-development",
+      "pinned": "d2f108303fa335d0ecd5b4576564578e7ffb696c",
+      "candidate": "f5a8d51dadc206def09b4a76612eca2add31b15c"
+    },
+    "platform-lightning-app-coordinate": {
+      "plugin": "salesforce-development",
+      "pinned": "7637acac819256c38bfcc7bb3c59bdc1f07159e2",
+      "candidate": "505055a82c93e0b5e33a943d399acc35f412b8cc"
+    },
+    "platform-list-view-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "63f36b6387f235eb0ffaabfa9521259dd0f9bee0",
+      "candidate": "63f36b6387f235eb0ffaabfa9521259dd0f9bee0"
+    },
+    "platform-lsp-integrate": {
+      "plugin": "salesforce-development",
+      "pinned": "ada8e6ca41837a34edf8fb2bbddc4db203c0ab79",
+      "candidate": "b06aa795de2eeb16c726334734df6d81bf5bbe33"
+    },
+    "platform-manifest-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "32b2dd66b4f4880982bd1b909baebba807e90134",
+      "candidate": "32b2dd66b4f4880982bd1b909baebba807e90134"
+    },
+    "platform-metadata-api-context-get": {
+      "plugin": "salesforce-development",
+      "pinned": "58ff6ea8befeaf8a7f019116d2351d2251763879",
+      "candidate": "58ff6ea8befeaf8a7f019116d2351d2251763879"
+    },
+    "platform-metadata-deploy": {
+      "plugin": "salesforce-development",
+      "pinned": "fb1632daa3c17830011b417ed50ee47bfc009010",
+      "candidate": "fb1632daa3c17830011b417ed50ee47bfc009010"
+    },
+    "platform-metadata-discovery-get": {
+      "plugin": "salesforce-development",
+      "pinned": "73da666a8558cf9b49f91955647ba0a22c996ce0",
+      "candidate": "f7cb817ad6570fc727052d3fd193f6f6a1a59e04"
+    },
+    "platform-metadata-grounding-get": {
+      "plugin": "salesforce-development",
+      "pinned": "7762a71eebda23e8cf8b6fb419cd2bf37d128ba6",
+      "candidate": "358d72b82476888236b7130871180baeecdcac3b"
+    },
+    "platform-metadata-retrieve": {
+      "plugin": "salesforce-development",
+      "pinned": "7b82290946301932f344ce21e959de7964400427",
+      "candidate": "7b82290946301932f344ce21e959de7964400427"
+    },
+    "platform-permission-set-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "701a9099b545f8bd1b813f9f5ca79da6bcc2f63b",
+      "candidate": "c0586caf317690eb397fbcc8e9ed1a922639d159"
+    },
+    "platform-report-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "ccc298ca371edeb4c909d95b34bc22f976b45fea",
+      "candidate": "ccc298ca371edeb4c909d95b34bc22f976b45fea"
+    },
+    "platform-sharing-owd-configure": {
+      "plugin": "salesforce-development",
+      "pinned": "2d17690d4c956dd451c6738cca11041de80bb13f",
+      "candidate": "2d17690d4c956dd451c6738cca11041de80bb13f"
+    },
+    "platform-sharing-rules-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "471b3c94c552c75277bdba1ed521600f956d5019",
+      "candidate": "12eedade987cdd3c55adf93adad1b4ffadaa3956"
+    },
+    "platform-soql-query": {
+      "plugin": "salesforce-development",
+      "pinned": "ce490313a8e1d36d6f134c7284c7ccc8b755013f",
+      "candidate": "ce490313a8e1d36d6f134c7284c7ccc8b755013f"
+    },
+    "platform-validation-rule-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "192e506f179a4a8fe2d341d0eb419d9e050b1d5a",
+      "candidate": "192e506f179a4a8fe2d341d0eb419d9e050b1d5a"
+    },
+    "platform-value-set-generate": {
+      "plugin": "salesforce-development",
+      "pinned": "e9514fe00b2f5794d3d49ed1828421a93a1193e9",
+      "candidate": "20b6520d010801322036580f6a348d9b92aa7516"
+    },
+    "dx-code-analyzer-configure": {
+      "plugin": "salesforce-code-quality",
+      "pinned": "23945ac4f930ccb982968c227ee753ebe7cc1858",
+      "candidate": "80de3b6292f0eef67907ace86c8d57684573abb3"
+    },
+    "dx-code-analyzer-custom-rule-create": {
+      "plugin": "salesforce-code-quality",
+      "pinned": "3a7eb1ab2548b445806c037da9a853f66b771cc2",
+      "candidate": "c4da6abedfd1e5c87599a7affa34867951a3770f"
+    },
+    "dx-code-analyzer-run": {
+      "plugin": "salesforce-code-quality",
+      "pinned": "e94b204f82e88f7e1da1d84b922d613b3697e372",
+      "candidate": "e2c8cb41f54f0f541183cd87c9c40cfaae09db68"
+    },
+    "platform-architecture-analyze": {
+      "plugin": "salesforce-code-quality",
+      "pinned": "51d7b2f758fab7a46391e0a12df6efce5ddeeeb2",
+      "candidate": "51d7b2f758fab7a46391e0a12df6efce5ddeeeb2"
+    }
+  }
+}

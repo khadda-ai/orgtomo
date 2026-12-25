@@ -62,7 +62,12 @@ export function nowLine(t) {
     case 'done': return { text: 'The ticket is done.', action: '', tone: 'good' };
     case 'hold': return { text: 'The ticket is on hold. Nothing runs until you resume it.', action: `/orgtomo:resume ${key}`, tone: 'warn' };
     case 'blocked': return { text: `Blocked at ${label(t.stage)}: ${a.reason || 'no reason recorded'}`, action: `/orgtomo:resume ${key} <what you fixed>`, tone: 'bad' };
-    case 'escalated': return { text: `The team stopped at ${label(t.stage)} and needs your direction. ${a.reason || ''}`.trim(), action: `/orgtomo:resume ${key} <what to do differently>`, tone: 'bad' };
+    case 'escalated': {
+      // After the last repair a resume with a direction is refused by the engine, so the page does not offer it.
+      const spent = Number(t.repair?.used ?? t.loops ?? 0) >= Number(t.repair?.limit ?? Infinity) && ['plan', 'build', 'test', 'review', 'handoff'].includes(t.stage);
+      if (spent) return { text: `The team stopped at ${label(t.stage)}: the ticket has used its ${t.repair.limit} repair(s) and is not built again by the team. ${a.reason || ''}`.trim(), action: `Take the ticket over yourself. Only if the requirement changed: /orgtomo:do new-line ${key} <what changed>`, tone: 'bad' };
+      return { text: `The team stopped at ${label(t.stage)} and needs your direction. ${a.reason || ''}`.trim(), action: `/orgtomo:resume ${key} <what to do differently>`, tone: 'bad' };
+    }
     case 'awaiting_human':
       if (a.kind === 'approval') return { text: `${label(a.stage)} passed its checks and waits for your approval.`, action: `/orgtomo:approve ${key}   or   /orgtomo:reject ${key} <reason>`, tone: 'warn' };
       if (a.kind === 'deploy') return { text: a.problem ? `After your deploy, ${a.org} does not match the build: ${a.problem}. Deploy again, then confirm.` : `The deploy pack for ${a.org} is ready. You deploy, then you confirm.`, action: `/orgtomo:deployed ${a.org} ${key}`, tone: 'warn' };

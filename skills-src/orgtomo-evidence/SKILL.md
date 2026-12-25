@@ -34,3 +34,23 @@ Evidence is created only by the engine when it runs something for you. Each item
 - Browser captures support a claim; they do not replace a query when the fact is data.
 - Failed evidence (a failed deploy, a failing test) may be cited only for a claim that says it failed.
 - Query results are masked. Masked values (`j***@c***.com`) are expected; do not try to unmask them.
+
+## Claims: the engine checks, you do not declare (0.4)
+
+A sentence in your report is not a result. For an acceptance criterion the engine wants a claim it checked itself:
+
+1. Observe: `orgtomo org read ...`, a test run, or a browser journey that ends with a read-back. This gives an evidence id.
+2. Assert: `orgtomo claim assert <KEY> --ac <id> --subject ... --field ... --op ... --expected ... --evidence <E###>`.
+3. The engine opens the evidence, reads the actual value and compares.
+
+Three things the engine will not take on trust: a comparison without `--expected`; "unchanged" on one reading (read the record before and after, the second time with `--before <E###>`); a count that does not say what was counted (`--subject query:<Object>`, `--where` for the filter, and for zero rows a control query with `--control <E###>`). A check counts only while the saved result of its evidence is still as it was recorded.
+
+| Answer | Meaning | What you do |
+|---|---|---|
+| `PASS` | The evidence fits the claim and the value is as expected | Name the claim id under `checks` |
+| `FAIL` | The evidence fits, the value is another one | Report the failure with the actual value. Never search for evidence that agrees |
+| `HOLD` | The evidence cannot stand behind this claim | Read the reason. Observe again, correctly |
+
+Reasons for `HOLD` you will meet: the evidence is about another record, another org or another user; it is older than the current build or the human deploy; it was produced by the Builder; it is a file or a screenshot and not a read of saved state; its saved result is missing or was changed; the tool run itself failed.
+
+A claim is withdrawn by the engine when something it rests on changes (a flow gets another active version, a new build replaces the old one). A withdrawn claim stays in the list with its old answer and backs nothing. Observe and assert again.

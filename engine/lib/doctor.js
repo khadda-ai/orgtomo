@@ -6,16 +6,20 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { PLUGIN_ROOT, layout } from './paths.js';
-import { loadConfig, validateConfig, orgNames, org as getOrg, canWriteData, isProduction, loopMax, approvalStages, sameModel } from './config.js';
+import { loadConfig, validateConfig, orgNames, org as getOrg, canWriteData, isProduction, loopMax, approvalStages, sameModel, LOOP_HARD_CAP } from './config.js';
 import { renderAgent, agentFileName } from './sync.js';
 import { brainStatus, scanSource } from './brain.js';
 import { readCanary } from './canary.js';
 import { verifyOrg, retrieve } from './org.js';
+import { productionAccess } from './binding.js';
+import { credentialIsolation, cliFor } from './sfcli.js';
+import { lockService } from './leases.js';
 import { allowedBrowserHosts, sfDefaultOrg } from './guards/mcp.js';
 import { discoverState } from './discover.js';
 import { loadCatalogue } from './models.js';
 import { obsidianStatus } from './obsidian.js';
 import { hostChecks } from './hosts/index.js';
+import { stageGaps } from './migrate.js';
 import { exists, readText, readJson } from './util.js';
 
 const claudeHome = () => process.env.ORGTOMO_CLAUDE_HOME || path.join(os.homedir(), '.claude');
@@ -51,10 +55,24 @@ export function doctor(root, { orgs = false } = {}) {
   if (errors.length) { for (const e of errors) add('config', 'fail', e, 'Edit the file under orgtomo.config/ or use the UI.'); return { ok: false, checks }; }
   add('config', 'ok', `Configuration is valid: ${orgNames(cfg).length} org(s), build org "${cfg.pipeline.build_org}", Brain base "${cfg.pipeline.brain_base}".`);
   for (const w of warnings) add('config', 'warn', w);
-  add('rules', 'info', `Loop limit ${loopMax(cfg)} (hard cap 3). Human approval after: ${approvalStages(cfg).join(', ')}. E-mail mode: ${cfg.safety.email_mode}. Test addresses allowed: ${(cfg.safety.allowed_emails || []).length}, test phone numbers allowed: ${(cfg.safety.allowed_phones || []).length}.`);
+  add('rules', 'info', `Loop limit ${loopMax(cfg)} (hard cap ${LOOP_HARD_CAP}). Human approval after: ${approvalStages(cfg).join(', ')}. E-mail mode: ${cfg.safety.email_mode}. Test addresses allowed: ${(cfg.safety.allowed_emails || []).length}, test phone numbers allowed: ${(cfg.safety.allowed_phones || []).length}.`);
 
-  const sf = spawnSync(process.env.ORGTOMO_SF_BIN || 'sf', ['--version'], { encoding: 'utf8' });
-  add('sf-cli', sf.status === 0 ? 'ok' : 'fail', sf.status === 0 ? `Salesforce CLI: ${sf.stdout.trim().split('\n')[0]}` : 'Salesforce CLI (sf) not found.', sf.status === 0 ? undefined : 'Install the Salesforce CLI and log in to each org with its alias.');
+  let tool = null;
+  try { tool = cliFor(root); } catch (e) { add('sf-cli', 'fail', e.message, 'Unset ORGTOMO_SF_BIN, or use this command inside the demo project.'); }
+  if (tool && Object.keys(tool.env).length) add('sf-cli', 'ok', 'Demo project: the two orgs are simulated. No Salesforce CLI, no login and no network is used here.');
+  else if (tool) {
+    const sf = spawnSync(tool.bin, ['--version'], { encoding: 'utf8' });
+    add('sf-cli', sf.status === 0 ? 'ok' : 'fail', sf.status === 0 ? `Salesforce CLI: ${sf.stdout.trim().split('\n')[0]}` : 'Salesforce CLI (sf) not found.', sf.status === 0 ? undefined : 'Install the Salesforce CLI and log in to each org with its alias.');
+  }
+
+  // A workspace's own stages.yaml replaces the shipped stage machine as a whole. What it leaves out is named, stage by stage.
+  try {
+    const gaps = stageGaps(root);
+    const fix = 'Add the gate(s) to the stage in orgtomo.config/stages.yaml (compare with the shipped spec/stages.yaml), or remove your copy to use the shipped stage machine.';
+    if (gaps.own && !gaps.lines.length) add('stages', 'ok', 'Your own stages.yaml runs every gate that the shipped stage machine runs.');
+    for (const x of gaps.stages) add(`stages:${x.stage}`, 'warn', `Your own stages.yaml: stage "${x.stage}" does not run the gate(s) ${x.missing.join(', ')}. This version runs them in that stage; their checks do not apply to your tickets.`, fix);
+    for (const x of gaps.absent) add(`stages:${x.stage}`, 'warn', `Your own stages.yaml has no stage "${x.stage}". This version has it, with the gate(s) ${x.gates.join(', ')}.`, fix);
+  } catch (e) { add('stages', 'fail', `Your own stages.yaml cannot be read: ${e.message}`, 'Correct orgtomo.config/stages.yaml, or remove it to use the shipped stage machine.'); }
 
   const stale = [];
   for (const [name, def] of Object.entries(cfg.agents.agents)) {
@@ -76,7 +94,7 @@ export function doctor(root, { orgs = false } = {}) {
   const canary = readCanary(root);
   for (const name of orgNames(cfg)) {
     const o = getOrg(cfg, name);
-    if (isProduction(o)) { add(`org:${name}`, 'info', `${name}: production. Read-only, masked, never written.`); continue; }
+    if (isProduction(o)) { add(`org:${name}`, 'info', productionAccess(cfg) === 'disconnected' ? `${name}: production, not connected. Orgtomo never contacts it; after your deploy you check it by hand.` : `${name}: production, read service open (${productionAccess(cfg)}). Read-only, masked, never written.`); continue; }
     if (canWriteData(o) && cfg.safety.email_mode === 'blocked') {
       const c = canary[name];
       add(`canary:${name}`, c?.status === 'blocked' ? 'ok' : 'warn', c ? `${name}: e-mail canary says "${c.status}" (${c.source}, ${c.at.slice(0, 16)}).` : `${name}: no e-mail canary yet; agents cannot write test data there.`, c?.status === 'blocked' ? undefined : `Run: orgtomo org canary ${name}`);
@@ -86,10 +104,17 @@ export function doctor(root, { orgs = false } = {}) {
       catch (e) { add(`org:${name}`, 'fail', e.message, e.code === 'ORG_CHANGED' ? `If this is expected, confirm it: orgtomo human org-changed ${name}` : `Check the login of alias "${o.alias}": sf org list`); }
     }
   }
-  if (orgs) for (const name of orgNames(cfg).filter((n) => isProduction(getOrg(cfg, n)))) {
+  if (orgs && productionAccess(cfg) !== 'disconnected') for (const name of orgNames(cfg).filter((n) => isProduction(getOrg(cfg, n)))) {
     try { const v = verifyOrg(root, cfg, name); add(`org:${name}`, 'ok', `${name}: reachable (read-only), IsSandbox = ${v.is_sandbox}.`); } catch (e) { add(`org:${name}`, 'warn', e.message); }
   }
   if (orgs) retrieveProbe(root, cfg, add);
+  const iso = credentialIsolation(cfg);
+  add('credentials', iso === 'per-org' ? 'ok' : 'info', iso === 'per-org'
+    ? 'Salesforce logins: one login folder per org of this project (credentials.isolation: per-org).'
+    : 'Salesforce logins: the logins of your own user profile are used (credentials.isolation: shared). Any login in that profile, also one to production, can be reached by every process that runs as you. Orgtomo itself never uses a production login for a write; for a hard separation use per-org logins or a separate operating-system user.',
+    iso === 'per-org' ? undefined : 'To keep the logins of this project apart: set credentials.isolation: per-org in safety.yaml, then: orgtomo org login <org>');
+  const svc = lockService();
+  add('org-locks', svc.available ? 'ok' : 'fail', svc.available ? 'One writer per org: the lock folder of this machine is usable.' : `One writer per org cannot be guaranteed: ${svc.why}. Nothing is written to an org until this is fixed.`);
 
   if (cfg.features.sf_skills?.flow_generator) {
     const want = getOrg(cfg, cfg.pipeline.build_org).alias;

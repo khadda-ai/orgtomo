@@ -11,6 +11,9 @@
     "prefers": { "type": "array", "items": { "type": "string", "minLength": 3 } },
     "avoid": { "type": "array", "items": { "type": "string", "minLength": 3 } },
     "language": { "type": "string" },
+    "view_role": { "enum": ["ba", "developer", "qa", "lead", "manager"] },
+    "glossary": { "type": "array", "items": { "type": "object", "required": ["term", "say"], "additionalProperties": false,
+      "properties": { "term": { "type": "string", "minLength": 2 }, "say": { "type": "string", "minLength": 2 } } } },
     "channels": { "type": "array", "items": { "enum": ["tracker", "chat", "email"] } },
     "aliases": { "type": "array", "items": { "type": "string" } }
   }

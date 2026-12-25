@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Flow xmlns="http://soap.sforce.com/2006/04/metadata">
+    <apiVersion>62.0</apiVersion>
+    <description>Marks a case for its owner when a follow-up reason is set. DEMO metadata.</description>
+    <label>Case After Save Notify Owner</label>
+    <processType>AutoLaunchedFlow</processType>
+    <status>Active</status>
+    <decisions>
+        <name>Is_Follow_Up_Set</name>
+        <label>Is Follow Up Set</label>
+        <rules>
+            <name>Has_Reason</name>
+            <conditionLogic>and</conditionLogic>
+            <conditions>
+                <leftValueReference>$Record.Follow_Up_Reason__c</leftValueReference>
+                <operator>IsNull</operator>
+                <rightValue><booleanValue>false</booleanValue></rightValue>
+            </conditions>
+            <connector><targetReference>Update_Case_Owner_Note</targetReference></connector>
+            <label>Has Reason</label>
+        </rules>
+    </decisions>
+    <recordUpdates>
+        <name>Update_Case_Owner_Note</name>
+        <label>Update Case Owner Note</label>
+        <inputAssignments>
+            <field>Owner_Note__c</field>
+            <value><elementReference>$Record.Follow_Up_Reason__c</elementReference></value>
+        </inputAssignments>
+        <inputReference>$Record</inputReference>
+    </recordUpdates>
+    <start>
+        <object>Case</object>
+        <recordTriggerType>CreateAndUpdate</recordTriggerType>
+        <triggerType>RecordAfterSave</triggerType>
+        <connector><targetReference>Is_Follow_Up_Set</targetReference></connector>
+    </start>
+</Flow>

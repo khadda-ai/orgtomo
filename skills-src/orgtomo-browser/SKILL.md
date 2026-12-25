@@ -39,6 +39,18 @@ Take a screenshot at the moment that shows the behaviour, then record it:
 
 Cite that id together with a query that shows the data result. A screenshot alone does not prove what was saved.
 
+## Journeys: when the screen result is proof (0.4)
+
+To prove what a user gets on the real page, run a journey. A journey is a pinned list of steps the engine replays itself in its own checked browser session; it ends with a read of the saved record, and that read is the proof.
+
+1. `orgtomo journey validate <file>` checks the journey file and names every problem. Locators are a role and a visible name, never an id, CSS or a position.
+2. `orgtomo journey run <file or id> --ticket <KEY> --org <org> [--as <test user>] --param name=value`. The answer is `PASS`, `FAIL` (the org holds another value), `HOLD` (nothing was observed; the reason says why) or `PAUSED`.
+3. Check the result: `orgtomo claim assert <KEY> ... --receipt <the E### of the run>`. A claim can only use what the journey read back.
+
+- On `HOLD`: read the reason. Never redo the step by hand in the agent browser, and never click Save a second time: the engine looks up whether the first save arrived.
+- On `PAUSED`: `orgtomo journey resume <run id>`. When it says a person is needed (a sign-in step), tell the human; they finish it and confirm.
+- A change to a Lightning component needs a journey with a read-back in the QA report. Jest alone does not show what a save does on the page.
+
 ## Claude in Chrome
 
 Off unless the human turned it on. It is the human's own Chrome, in a separate profile, already signed in; use it when the agent browser cannot do the job. The same fence applies: sandboxes only. Nothing seen there counts as evidence by itself: back it with a query.

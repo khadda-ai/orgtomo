@@ -7,12 +7,15 @@
 #   safety    data, e-mail and posting rules
 #   diff      two things are compared (plan vs build, org vs org, before vs after)
 # impl is the function name in engine/lib/gates.js.
+# A gate is run by a stage (spec/stages.yaml). A gate that is run by a command instead names the file in used_by;
+# a gate that nothing runs fails the repository self-check.
 version: 1
 gates:
   contract:              { type: schema,   impl: contract,             why: "Output matches its contract and the human-readable file exists." }
   evidence:              { type: evidence, impl: evidence,             why: "Every claim cites evidence recorded by the engine. No hedging words. A result of zero rows needs a control." }
   intake-check:          { type: evidence, impl: intakeCheck,          why: "The ticket was checked against the system: every name it uses exists, and the assumption it rests on was tested." }
   self-review:           { type: lint,     impl: selfReview,           why: "The author tried to break the result before handing it over, and recorded what was checked and what was dropped." }
+  answer-grounded:       { type: evidence, impl: answerGrounded,       why: "An answer to a question separates configuration facts, observed runs, candidates and suggestions; each fact except a suggestion has proof; nothing in an org was changed." }
   no-blocking-questions: { type: lint,     impl: noBlockingQuestions,  why: "Open questions marked blocking go to the human instead of being guessed." }
   repro-proof:           { type: org-check, impl: reproProof,          why: "A bug is reproduced with data proof from a non-production org, never from reading code." }
   data-safe:             { type: safety,   impl: dataSafe,             why: "No e-mail address or phone number outside the allow list appears in outputs or changed files." }
@@ -20,6 +23,13 @@ gates:
   plan-coverage:         { type: lint,     impl: planCoverage,         why: "Every acceptance criterion is covered by at least one planned test." }
   naming-plan:           { type: lint,     impl: namingPlan,           why: "New component names in the plan follow conventions.yaml." }
   scope-check:           { type: diff,     impl: scopeCheck,           why: "Built components equal planned components; anything else is a declared deviation." }
+  behavior-scope:        { type: diff,     impl: behaviorScope,        why: "The built files are compared with the version from before the ticket: every changed file belongs to a declared component, and a change of behaviour of a sensitive kind (an e-mail, a recipient, a grant, an elevation, a removal ...) is an effect the approved plan lists or a human accepted." }
+  conventions-check:     { type: lint,     impl: conventionsCheck,     why: "The positive rules of the project hold: what must be there (logging through the project's logger, one write of the log at the edge, the correlation id, errors passed on) is there." }
+  platform-checks:       { type: lint,     impl: platformChecks,       why: "Salesforce rules read from the files with the API version of each class: object, field and record access, queries and DML in loops, partial results, fault paths in flows, error handling in components." }
+  plan-platform:         { type: lint,     impl: planPlatform,         why: "A plan that changes automation says how access, 200 records in one save and failures are handled, and plans a bulk test." }
+  review-findings:       { type: lint,     impl: reviewFindings,       why: "Every point the engine left for the Reviewer is answered in the review." }
+  lesson-rules:          { type: lint,     impl: lessonRules,          why: "An approved rule of this project found the omission it was made for." }
+  adopted-criteria:      { type: diff,     impl: adoptedCriteria,      why: "The criteria are worded as the decisions a person adopted." }
   backup-check:          { type: org-check, impl: backupCheck,         why: "Every modified or deleted component was backed up before the change." }
   naming-lint:           { type: lint,     impl: namingLint,           why: "Component and element names follow conventions.yaml." }
   comment-lint:          { type: lint,     impl: commentLint,          why: "Headers, change lines and Flow descriptions follow conventions.yaml." }
@@ -27,10 +37,13 @@ gates:
   forbidden-lint:        { type: lint,     impl: forbiddenLint,        why: "Forbidden patterns such as hard-coded record ids are absent." }
   deploy-check:          { type: org-check, impl: deployCheck,         why: "The change was deployed to the build org by the engine and the deploy succeeded." }
   assertion-referee:     { type: evidence, impl: assertionReferee,     why: "Every acceptance criterion has a passing result with proof; the verdict matches the results." }
+  claim-proof:           { type: evidence, impl: claimProof,           why: "Each acceptance criterion is checked by the engine: it reads the actual value from a receipt of this org, this build and an independent observer. A missing or unfit receipt is a hold, never a pass." }
+  qa-matrix:             { type: evidence, impl: qaMatrix,             why: "The cases this change needs (positive, negative, boundary, denied, repeat, rollback, bulk, preserved) are derived by the engine; each is covered by its own check on this build, or set aside with a reason. The kind of probe fits the kind of change." }
+  false-green:           { type: rerun,    impl: falseGreen,           why: "What failed in the reproduction is checked again the same way and passes now; a check that failed and passed on one build is not a pass; no planned test is dropped or left blocked." }
   rerun:                 { type: rerun,    impl: rerun,                why: "The reproduction scenario was executed again after the build." }
   no-regression:         { type: diff,     impl: noRegression,         why: "Tests that passed in the baseline still pass." }
   test-quality:          { type: lint,     impl: testQuality,          why: "Apex tests assert, avoid SeeAllData and cover bulk when automation changed." }
   review-rubric:         { type: lint,     impl: reviewRubric,         why: "Every rubric item is answered; a failed item or blocker forces the verdict to changes." }
   reviewer-independence: { type: lint,     impl: reviewerIndependence, why: "Reviewer runs on a different model from the Builder unless the rule is turned off." }
   comms-safe:            { type: safety,   impl: commsSafe,            why: "Messages are drafts only and contain no address outside the allow list." }
-  lessons-evidence:      { type: evidence, impl: lessonsEvidence,      why: "Every proposed lesson cites at least one recorded observation." }
+  lessons-evidence:      { type: evidence, impl: lessonsEvidence,      used_by: engine/cli.js, why: "Every proposed lesson cites at least one recorded observation." }

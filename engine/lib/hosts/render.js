@@ -80,7 +80,7 @@ The engine holds the rules. The roles do the work and prove every claim.
 ## How to call the engine
 
 - Shell: \`orgtomo <command>\`. The list is in \`orgtomo help\`.
-- MCP server \`${MCP_NAME}\`, when your tool lists it: \`orgtomo_next\`, \`orgtomo_brain\`, \`orgtomo_org_query\`, \`orgtomo_cli\`. Pass your role as \`actor\`.
+- MCP server \`${MCP_NAME}\`, when your tool lists it: \`orgtomo_next\` says what to do. To read, use the typed tools \`orgtomo_status\`, \`orgtomo_work_queue\`, \`orgtomo_evidence\`, \`orgtomo_claims\`, \`orgtomo_scope_health\`, \`orgtomo_graph\`, \`orgtomo_impact\`, \`orgtomo_ask\`. For the rest: \`orgtomo_org_query\`, \`orgtomo_brain\`, \`orgtomo_cli\`; pass your role as \`actor\` there. The engine may decide the role itself and refuse another one.
 
 ## Orgs
 
@@ -117,9 +117,11 @@ Playbooks, loaded when needed. Folder: ${skillDirs.join(' or ')}. Start with \`o
 // ------------------------------------------------------------------ MCP servers per host
 
 const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null));
-const cursorServer = (s) => (s.command ? clean({ command: s.command, args: s.args, env: s.env }) : clean({ url: s.url, headers: s.headers }));
-const antigravityServer = (s, name) => (s.command ? clean({ command: s.command, args: s.args, env: s.env, timeoutSeconds: name === MCP_NAME ? TOOL_TIMEOUT_SEC : undefined }) : clean({ serverUrl: s.url, headers: s.headers }));
-const codexServer = (s, name) => (s.command ? clean({ command: s.command, args: s.args, env: s.env, tool_timeout_sec: name === MCP_NAME ? TOOL_TIMEOUT_SEC : undefined }) : clean({ url: s.url, http_headers: s.headers }));
+/** The engine's own server is told which host it works for. It uses that only to look up how far the host was verified (hosts/conformance.js). */
+export const forHost = (id, s, name) => (name === MCP_NAME && s.env ? { ...s.env, ORGTOMO_HOST: id } : s.env);
+const cursorServer = (s, name) => (s.command ? clean({ command: s.command, args: s.args, env: forHost('cursor', s, name) }) : clean({ url: s.url, headers: s.headers }));
+const antigravityServer = (s, name) => (s.command ? clean({ command: s.command, args: s.args, env: forHost('antigravity', s, name), timeoutSeconds: name === MCP_NAME ? TOOL_TIMEOUT_SEC : undefined }) : clean({ serverUrl: s.url, headers: s.headers }));
+const codexServer = (s, name) => (s.command ? clean({ command: s.command, args: s.args, env: forHost('codex', s, name), tool_timeout_sec: name === MCP_NAME ? TOOL_TIMEOUT_SEC : undefined }) : clean({ url: s.url, http_headers: s.headers }));
 
 /**
  * True when TOML text defines the MCP server `name` itself, in any of the ways TOML allows:

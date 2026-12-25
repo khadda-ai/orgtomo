@@ -8,6 +8,8 @@ import { stringify } from './yaml.js';
 import { initVault } from './brain.js';
 import { sync } from './sync.js';
 import { exists, readText, writeText, writeJson } from './util.js';
+import { readLayout, initStore } from './store.js';
+import { registerProject } from './scope.js';
 
 /**
  * Create orgtomo.config/, the vault and the source folders.
@@ -36,6 +38,10 @@ export function setup(root, { answers } = {}) {
     }
   }
   initVault(root, cfg);
+  // A new workspace gets its store and its identity now. A workspace of Orgtomo 0.3 is left as it is: "orgtomo migrate" upgrades it.
+  const lay = readLayout(root);
+  if (lay.layout === 0) initStore(root);
+  const project = readLayout(root).layout === 4 ? registerProject(root, { label: cfg.orgs.company || '' }) : null;
   const gi = path.join(root, '.gitignore');
   if (!exists(gi)) writeText(gi, '# Orgtomo workspace: keep org data and engine state out of git\n.orgtomo/\n.orgtomo-tmp/\n.sf/\n.sfdx/\nnode_modules/\n');
   const { errors, warnings } = validateConfig(cfg);
@@ -49,7 +55,7 @@ export function setup(root, { answers } = {}) {
     'claude plugin install orgtomo@orgtomo --scope project   (in this folder, so the plugins load here and nowhere else; see docs/SETUP.md)',
     'orgtomo obsidian status               optional: a nicer way to browse the vault',
   ];
-  return { workspace: root, created, errors, warnings, synced: synced ? synced.written.length : 0, next };
+  return { workspace: root, project: project?.projectId || null, ...(lay.layout === 3 ? { migration: 'This workspace was made by Orgtomo 0.3. See the upgrade plan: orgtomo migrate plan' } : {}), created, errors, warnings, synced: synced ? synced.written.length : 0, next };
 }
 
 /** Ask the questions a first-time user needs, in the terminal. */

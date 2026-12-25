@@ -36,7 +36,7 @@ When the ticket is about existing records, count them: how many are affected rig
 
 - State the population in words: which object, which filter, which org.
 - A count of zero proves nothing by itself. Run the same query with a filter you know returns rows, and put that evidence id in `size.control`.
-- A sandbox holds a sample. If only production has real volumes, ask for a masked read there, or say the count is from a sandbox.
+- A sandbox holds a sample. If only production has real volumes, a masked count there is possible only when this workspace allows it (`safety.production.access: masked-read`). Otherwise the engine refuses it, and that is correct: do not look for another way. Say that the count is from a sandbox.
 
 ## 5. Test the one assumption it all rests on
 

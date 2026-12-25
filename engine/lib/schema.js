@@ -58,9 +58,10 @@ export function validate(value, schema, { dir = SCHEMA_DIR, at = '$' } = {}) {
       if (s.items) v.forEach((item, i) => check(item, s.items, `${p}[${i}]`));
     }
     if (typeOf(v) === 'object') {
-      for (const key of s.required || []) if (v[key] === undefined) errors.push(`${p}.${key}: required`);
+      // own fields only: every object has a "constructor" and a "toString" it did not get from the contract
+      for (const key of s.required || []) if (!Object.hasOwn(v, key) || v[key] === undefined) errors.push(`${p}.${key}: required`);
       for (const [key, val] of Object.entries(v)) {
-        if (s.properties?.[key]) check(val, s.properties[key], `${p}.${key}`);
+        if (Object.hasOwn(s.properties || {}, key)) check(val, s.properties[key], `${p}.${key}`);
         else if (s.additionalProperties === false) errors.push(`${p}.${key}: unknown field`);
       }
     }

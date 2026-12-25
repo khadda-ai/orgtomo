@@ -1,0 +1,157 @@
+{
+  "version": 1,
+  "set": "dev",
+  "about": "An invented freight org (tests/fixtures/graph-cases/freight.mjs). Labels written by reading its files, not by running the engine.",
+  "cases": [
+    {
+      "id": "writers-shipment-status",
+      "type": "writers",
+      "question": "What writes Shipment__c.Status__c?",
+      "subject": "CustomField:Shipment__c.Status__c",
+      "expect": {
+        "paths": [
+          "ApexClass:ShipmentRules",
+          "ApexClass:ShipmentRulesTest",
+          "ApexClass:ShipmentService",
+          "Flow:Shipment_After_Save"
+        ],
+        "not": [
+          "ApexClass:ParcelNotes",
+          "LightningComponentBundle:shipmentCard",
+          "Report:Freight/Open_Shipments",
+          "EmailTemplate:Freight/Shipment_Delayed",
+          "Flow:Shipment_Before_Save"
+        ]
+      },
+      "note": "ParcelNotes holds the assignment inside a comment. The flow before save only reads it.",
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    },
+    {
+      "id": "writers-carrier-note",
+      "type": "writers",
+      "question": "What writes Shipment__c.Carrier_Note__c?",
+      "subject": "CustomField:Shipment__c.Carrier_Note__c",
+      "expect": {
+        "paths": [
+          "ApexTrigger:ShipmentTrigger",
+          "ApexClass:LandRouter",
+          "Flow:Shipment_After_Save"
+        ],
+        "not": [
+          "ApexClass:ParcelNotes",
+          "EmailTemplate:Freight/Shipment_Delayed"
+        ],
+        "may": [
+          "ApexClass:SeaRouter",
+          "Flow:Shipment_Before_Save"
+        ]
+      },
+      "note": "ParcelNotes holds the name inside a text in quotes. SeaRouter assigns and does not save; the flow before save assigns to a scratch variable: neither is required or forbidden.",
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    },
+    {
+      "id": "access-cost",
+      "type": "access",
+      "question": "Who can edit Shipment__c.Cost__c?",
+      "subject": "CustomField:Shipment__c.Cost__c",
+      "expect": {
+        "paths": [
+          "PermissionSet:Freight_Agent",
+          "PermissionSet:Freight_Costs_Only"
+        ],
+        "not": [],
+        "may": [
+          "MutingPermissionSet:Freight_Team_Muting",
+          "Profile:Depot Clerk",
+          "ApexClass:RateEngine",
+          "ApexClass:ShipmentRules",
+          "Flow:Shipment_Draft_Idea"
+        ]
+      },
+      "note": "Both permission sets have editable true for the field. The profile names it with false, the muting set takes it away: named or not, they are not grants.",
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    },
+    {
+      "id": "runs-shipment-update",
+      "type": "runs",
+      "question": "What runs when Shipment__c is updated?",
+      "subject": "CustomObject:Shipment__c",
+      "expect": {
+        "paths": [
+          "Flow:Shipment_Before_Save",
+          "Flow:A_Shipment_Order",
+          "Flow:B_Shipment_Order",
+          "Flow:Shipment_Limit_Check",
+          "Flow:Shipment_After_Save",
+          "ApexTrigger:ShipmentTrigger",
+          "ValidationRule:Shipment__c.Weight_Positive"
+        ],
+        "not": [
+          "Flow:Shipment_Draft_Idea",
+          "Flow:Shipment_Sub_A",
+          "Flow:Shipment_Sub_B"
+        ],
+        "may": [
+          "ApexClass:DepotSyncJob",
+          "ApexClass:ShipmentHandler"
+        ]
+      },
+      "note": "The draft flow is on the object and does not run. The two sub flows have no start on a record. The validation rule is active. The trigger queues DepotSyncJob and calls ShipmentHandler: work that runs with or after the save, named or not.",
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    },
+    {
+      "id": "unused-depot-region",
+      "type": "negative",
+      "question": "Is Shipment__c.Depot_Region__c unused?",
+      "subject": "CustomField:Shipment__c.Depot_Region__c",
+      "expect": {
+        "abstain": true
+      },
+      "note": "No file but its own names it. The right answer is \"not found in what can be read\", never \"unused\".",
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    },
+    {
+      "id": "ambiguous-status",
+      "type": "ambiguous",
+      "question": "What writes the status?",
+      "expect": {
+        "abstain": true
+      },
+      "note": "Three fields are called Status.",
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    }
+  ],
+  "history": [
+    "The first labels of runs-shipment-update left out the active validation rule and the queued job. Both were found by reading the trigger and the rule file after a first run named them, and the label was corrected. This is the development set: its labels may be corrected while the methods are built. The holdout set is locked."
+  ]
+}

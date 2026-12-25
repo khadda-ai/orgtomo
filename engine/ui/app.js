@@ -1,11 +1,24 @@
 // Orgtomo control panel. No framework: a small element helper (dom.js) and
 // one function per section. All text is set as text, never as HTML.
 // Tickets live in tickets.js and the Org map in map.js.
+//
+// Since 0.4 the panel opens on the workbench: Today, the explorer, the
+// delivery console, the set-up wizard and the Ask box (workbench.js and the
+// screen modules next to it). Those screens show the selected project, in its
+// language. The sections from 0.3 below show the project the panel was started
+// in and are written in English; the panel says so when another language or
+// another project is selected.
 import { app, h, api, act, setCfg, toast, put, when, pill, table, head, card, sw, toggle, select, selectOpts, empty, loading, failure, command } from './dom.js';
 import { overview, ticket, needsYou } from './tickets.js';
 import { map } from './map.js';
+import { screen, isWorkbench, selectFor, loadWords, setLanguage, currentProject, projectsKnown, loadingNode } from './workbench.js';
 
 const views = {
+  today: (...a) => screen('today', ...a),
+  console: (...a) => screen('console', ...a),
+  explore: (...a) => screen('explore', ...a),
+  welcome: (...a) => screen('welcome', ...a),
+  ask: (...a) => screen('ask', ...a),
   overview,
   ticket,
   map,
@@ -34,9 +47,9 @@ const views = {
       return card(title, h('div', { class: 'chips' }, items.length ? items.map((x) => h('span', { class: 'chip' }, x, h('button', { title: `Remove ${x}`, 'aria-label': `Remove ${x}`, onclick: () => setCfg('safety', path, items.filter((y) => y !== x)) }, '×'))) : h('span', { class: 'muted' }, 'None')),
         h('div', { class: 'row' }, h('div', { class: 'grow' }, input), h('button', { onclick: add }, 'Add')));
     };
-    return [head('Safety', 'Production is read-only and masked. That rule has no switch.'),
+    return [head('Safety', 'Production is never written. That rule has no switch. By default it is not connected at all; a read needs the setting production.access in safety.yaml, and is then masked.'),
       card('Orgs', table(['Org', 'Alias', 'Role', 'What agents may do', 'E-mail check'], S.orgs.map((o) => [h('strong', {}, o.name), h('code', {}, o.alias), pill(o.role, o.role === 'production' ? 'bad' : o.role === 'build' ? 'good' : 'plain'),
-        { production: 'Read only, masked', build: 'Build, deploy, test data', test: 'Retest with test data; humans deploy', reference: 'Read only' }[o.role],
+        { production: 'Never written. Read only when safety.yaml allows it, masked', build: 'Build, deploy, test data', test: 'Retest with test data; humans deploy', reference: 'Read only' }[o.role],
         o.role === 'production' ? h('span', { class: 'muted' }, 'not applicable') : h('div', { class: 'row' }, pill(o.canary ? o.canary.status : 'not checked', o.canary?.status === 'blocked' ? 'good' : 'warn'),
           h('button', { class: 'small', title: 'Setup > Deliverability shows No access or System email only', onclick: () => act({ verb: 'canary', org: o.name, status: 'blocked' }) }, 'Mail is off'), h('button', { class: 'small', onclick: () => act({ verb: 'canary', org: o.name, status: 'enabled' }) }, 'Mail is on'))])),
       h('p', { class: 'muted' }, 'Orgs are edited in orgtomo.config/orgs.yaml. The first write to a sandbox asks the org itself whether it is one.')),
@@ -44,7 +57,7 @@ const views = {
         card('E-mail mode', h('div', { class: 'field' }, select(['blocked', 'allowlist_only'], S.safety.email_mode, (v) => setCfg('safety', 'email_mode', v), 'E-mail mode')),
           h('p', { class: 'muted' }, S.safety.email_mode === 'blocked' ? 'Agents write test data only while the sandbox cannot send e-mail.' : 'Sandbox may send e-mail; only the allowed addresses may ever appear in data.')),
         card('How often to stop for you', h('div', { class: 'field' }, h('label', {}, 'Autonomy', select(['low', 'medium', 'high'], S.pipeline.autonomy, (v) => setCfg('pipeline', 'autonomy', v), 'Autonomy'))),
-          h('div', { class: 'field' }, h('label', {}, 'Loops before the team stops (hard cap 3)', select(['0', '1', '2', '3'], String(S.pipeline.loop_max), (v) => setCfg('pipeline', 'loop.max', Number(v)), 'Loop limit'))),
+          h('div', { class: 'field' }, h('label', {}, 'Loops before the team stops (hard cap 2)', select(['0', '1', '2'], String(S.pipeline.loop_max), (v) => setCfg('pipeline', 'loop.max', Number(v)), 'Loop limit'))),
           h('p', { class: 'muted' }, `Approval after: ${S.pipeline.approvals.join(', ')}`))),
       h('div', { class: 'grid g2' }, listEditor('Allowed test e-mail addresses', 'you+*@example.com', S.safety.allowed_emails || [], 'allowed_emails'), listEditor('Allowed test phone numbers', '+15555550100', S.safety.allowed_phones || [], 'allowed_phones')),
       toggle('Mask sandbox reads', 'Sandboxes often hold copies of real customer data. Keep this on unless your sandbox data is synthetic.', S.safety.mask_sandbox_reads, (v) => setCfg('safety', 'mask.mask_sandbox_reads', v)),
@@ -173,46 +186,89 @@ const views = {
 
 // ---------------------------------------------------------------- shell
 
+// [section, key of its name, workbench?]. A workbench section shows the selected project; the others the project the panel was started in.
 const NAV = [
-  ['Work', [['overview', 'Tickets']]],
-  ['Org', [['map', 'Org map'], ['brain', 'Org Brain'], ['business', 'Business']]],
-  ['Team', [['agents', 'Agents'], ['learning', 'Learning'], ['people', 'People'], ['meetings', 'Meetings']]],
-  ['Settings', [['safety', 'Safety'], ['features', 'Features'], ['health', 'Health']]],
+  ['wb.nav.work', [['today', 'ui.today', true], ['overview', 'ui.tickets']]],
+  ['wb.nav.org', [['explore', 'wb.nav.explore', true], ['map', 'wb.nav.map'], ['brain', 'wb.nav.brain'], ['business', 'wb.nav.business']]],
+  ['wb.nav.team', [['agents', 'wb.nav.agents'], ['learning', 'wb.nav.learning'], ['people', 'wb.nav.people'], ['meetings', 'wb.nav.meetings']]],
+  ['wb.nav.settings', [['welcome', 'wb.nav.setup', true], ['ask', 'wb.nav.ask', true], ['safety', 'wb.nav.safety'], ['features', 'wb.nav.features'], ['health', 'wb.nav.health']]],
 ];
-const TITLE = Object.fromEntries(NAV.flatMap(([, items]) => items));
+const TITLE = Object.fromEntries(NAV.flatMap(([, items]) => items.map(([id, key]) => [id, key])));
 let turn = 0;
 let shown = '';
 
+/** The project and the language, chosen at the side. Both lists hold ids and names only. */
+function drawPickers(W, pid) {
+  // a project whose folder cannot be read is in the table on Today with its reason; it cannot be selected
+  const list = projectsKnown().projects.filter((p) => p.readable !== false || p.id === pid);
+  const pick = document.getElementById('project-pick');
+  document.getElementById('project-label').textContent = W.t('ui.project');
+  pick.replaceChildren(...list.map((p) => h('option', { value: p.id, selected: p.id === pid }, `${p.demo ? 'DEMO · ' : ''}${p.label || W.t('wb.projects.unnamed')} (${p.id.slice(0, 12)})`)));
+  pick.onchange = () => { window.location.hash = `#/today/${pick.value}`; };
+  const lang = document.getElementById('language-pick');
+  document.getElementById('language-label').textContent = W.t('ui.language');
+  lang.replaceChildren(...W.languages.map((l) => h('option', { value: l.id, selected: l.id === W.lang, lang: l.tag }, l.name)));
+  lang.onchange = async () => { try { await setLanguage(pid, lang.value); } catch (e) { toast(e.message, true); } await load(); };
+  document.querySelector('.skip').textContent = W.t('wb.skip');
+  document.getElementById('nav').setAttribute('aria-label', W.t('wb.nav.label'));
+}
+
 async function render() {
-  const S = app.S;
   const mine = ++turn;
-  const [, section = 'overview', ...rest] = location.hash.split('/');
-  const view = views[section] ? section : 'overview';
+  const [, section = 'today', ...rest] = location.hash.split('/');
+  const view = views[section] ? section : 'today';
   const args = rest.map((x) => { try { return decodeURIComponent(x); } catch { return x; } });
-  const counts = { overview: S.tickets.filter(needsYou).length, business: S.discover.reduce((n, d) => n + (d.questions || []).filter((q) => q.status === 'open').length, 0), learning: S.lessons.filter((l) => l.status === 'proposed').length, people: S.people.proposals.length, meetings: S.meetings.pending.length };
-  const on = view === 'ticket' ? 'overview' : view;
-  document.getElementById('nav').replaceChildren(...NAV.map(([group, items]) => h('div', { class: 'nav-group' }, h('span', { class: 'nav-title' }, group),
-    items.map(([id, label]) => h('a', { href: `#/${id}`, class: id === on ? 'on' : '', 'aria-current': id === on ? 'page' : null }, label, counts[id] ? h('span', { class: 'count', title: id === 'overview' ? 'waiting for you' : 'open' }, counts[id]) : null)))));
-  document.getElementById('company').textContent = S.company || '';
-  document.getElementById('foot').textContent = `Build: ${S.pipeline.build_org} · Brain: ${S.pipeline.brain_base}`;
-  document.title = `Orgtomo: ${view === 'ticket' ? args[0] || 'ticket' : TITLE[view] || 'Tickets'}`;
   const main = document.getElementById('main');
-  const banners = [S.errors.length && h('div', { class: 'banner bad', role: 'alert' }, h('strong', {}, 'Configuration problems. Nothing runs until they are fixed.'), h('ul', {}, S.errors.map((e) => h('li', {}, e))), h('p', {}, 'Fix the files in orgtomo.config/, then load this page again.')), ...S.warnings.map((w) => h('div', { class: 'banner warn' }, w))].filter(Boolean);
   const moved = shown !== location.hash;
-  // A view that asks the engine can take a moment: say so instead of showing the old page.
-  if (moved && ['ticket', 'map', 'health'].includes(view)) main.replaceChildren(loading());
+  if (moved && (isWorkbench(view) || ['ticket', 'map', 'health'].includes(view))) main.replaceChildren(loadingNode());
+  let pid;
+  let W;
+  // the words come before anything is drawn: the navigation and the pickers are in the language of the project from the first paint
+  try { pid = await selectFor(isWorkbench(view) ? args[0] : currentProject()); W = await loadWords(pid); } catch (e) { main.replaceChildren(failure(e, load)); return; }
+  const S = app.S;
+  const home = projectsKnown().current;
+  const me = projectsKnown().projects.find((p) => p.id === pid) || {};
+  // the sections from 0.3 read the project the panel was started in; with another project selected they are not offered
+  const legacy = Boolean(S) && pid === home;
+  const counts = legacy ? { overview: S.tickets.filter(needsYou).length, business: S.discover.reduce((n, d) => n + (d.questions || []).filter((q) => q.status === 'open').length, 0), learning: S.lessons.filter((l) => l.status === 'proposed').length, people: S.people.proposals.length, meetings: S.meetings.pending.length } : {};
+  const on = view === 'ticket' ? 'overview' : view === 'console' ? 'today' : view;
+  document.getElementById('nav').replaceChildren(...NAV.map(([group, items]) => h('div', { class: 'nav-group' }, h('span', { class: 'nav-title' }, W.t(group)),
+    items.filter(([, , wb]) => wb || legacy).map(([id, key, wb]) => h('a', { href: wb ? `#/${id}/${pid}` : `#/${id}`, class: id === on ? 'on' : '', 'aria-current': id === on ? 'page' : null }, W.t(key), counts[id] ? h('span', { class: 'count', title: W.t('ui.waiting_for_you') }, counts[id]) : null)))));
+  document.getElementById('company').textContent = `${me.demo ? 'DEMO · ' : ''}${me.label || ''}`;
+  document.getElementById('foot').textContent = legacy ? `Build: ${S.pipeline.build_org} · Brain: ${S.pipeline.brain_base}` : '';
+  document.title = `Orgtomo: ${view === 'ticket' || view === 'console' ? args[view === 'console' ? 1 : 0] || '' : W.t(TITLE[view] || 'ui.today')}`;
+  drawPickers(W, pid);
   let body;
-  try { body = await views[view](...args); } catch (e) { body = [failure(e, () => app.reload())]; }
+  const banners = [];
+  if (isWorkbench(view)) {
+    try { body = await views[view](pid, ...args.slice(1)); } catch (e) { body = [failure(e, () => app.reload())]; }
+  } else if (!legacy) {
+    body = [h('div', { class: 'state', role: 'status' }, h('h2', {}, W.t('wb.legacy.other_project')), h('p', {}, h('a', { href: `#/today/${pid}` }, W.t('ui.today'))))];
+  } else {
+    // a demo says so on every screen, also on the ones from 0.3
+    if (me.demo) banners.push(h('div', { class: 'banner demo', role: 'note' }, h('strong', {}, 'DEMO'), ' ', W.t('wb.demo.banner')));
+    if (W.lang !== 'en') banners.push(h('div', { class: 'banner warn', role: 'note' }, W.t('wb.legacy.english')));
+    if (S.errors.length) banners.push(h('div', { class: 'banner bad', role: 'alert' }, h('strong', {}, 'Configuration problems. Nothing runs until they are fixed.'), h('ul', {}, S.errors.map((e) => h('li', {}, e))), h('p', {}, 'Fix the files in orgtomo.config/, then load this page again.')));
+    banners.push(...S.warnings.map((w) => h('div', { class: 'banner warn' }, w)));
+    try { body = await views[view](...args); } catch (e) { body = [failure(e, () => app.reload())]; }
+  }
   if (mine !== turn) return; // a newer page was asked for while this one loaded
   main.replaceChildren(...banners, ...[body].flat(Infinity).filter(Boolean));
   if (moved) { shown = location.hash; window.scrollTo(0, 0); main.focus({ preventScroll: true }); }
 }
 
+/** Load what the page needs for the selected project, then draw it. The 0.3 state is loaded only for the project the panel was started in. */
 async function load() {
-  try { app.S = await api('/api/state'); await render(); } catch (e) { document.getElementById('main').replaceChildren(failure(e, load)); }
+  try {
+    const [, section = 'today', first] = location.hash.split('/');
+    const pid = await selectFor(isWorkbench(views[section] ? section : 'today') ? first : currentProject());
+    app.S = pid === projectsKnown().current ? await api('/api/state') : null;
+    await render();
+  } catch (e) { document.getElementById('main').replaceChildren(failure(e, load)); }
 }
 app.reload = load;
+app.render = render;
 // The skip link moves the keyboard to the content without changing the address.
 document.querySelector('.skip').addEventListener('click', (e) => { e.preventDefault(); document.getElementById('main').focus(); });
-window.addEventListener('hashchange', () => (app.S ? render() : load()));
+window.addEventListener('hashchange', () => { const [, section = 'today', first] = location.hash.split('/'); const other = isWorkbench(section) && /^prj_[0-9a-f]+$/.test(first || '') && first !== currentProject(); return other || app.S === undefined ? load() : render(); });
 load();

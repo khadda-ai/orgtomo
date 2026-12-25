@@ -47,3 +47,8 @@ forbidden:
 #   - rule: "A renamed picklist value is replaced, not relabelled."
 #     why: "A relabel keeps the old stored value, and reports that read raw values go wrong."
 standards: []
+
+# Positive rules (0.4): what the code of this project must do. Nothing is set by default, because the logger
+# and its calls are yours. Example and all options: docs/CONFIGURATION.md, "Positive rules".
+logging: {}
+rules: []

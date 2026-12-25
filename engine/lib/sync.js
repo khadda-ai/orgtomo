@@ -10,16 +10,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PLUGIN_ROOT, layout } from './paths.js';
 import { orgNames, org as getOrg, loopMax, approvalStages } from './config.js';
+import { productionAccess } from './binding.js';
 import { grantedTools, allowedBrowserHosts, productionHosts } from './guards/mcp.js';
 import { lessonsFor } from './learning.js';
 import { parse as parseYaml } from './yaml.js';
 import { MCP_NAME, enabledHosts } from './hosts/index.js';
-import { syncHosts, engineServer } from './hosts/render.js';
+import { syncHosts, engineServer, forHost } from './hosts/render.js';
 import { exists, readText, writeText, readJson, writeJson, listFiles, getPath } from './util.js';
 
 const AGENTS_SRC = path.join(PLUGIN_ROOT, 'agents-src');
 const SKILLS_SRC = path.join(PLUGIN_ROOT, 'skills-src');
 export const agentFileName = (name) => (name === 'lead' ? 'tomo-lead' : name);
+/** Where the Salesforce CLI keeps what logs in to an org (~/.sfdx with key.json, ~/.sf), and Orgtomo's own per-org login folders. */
+export const LOGIN_DENY = ['Read(~/.sfdx/**)', 'Read(~/.sf/**)', 'Read(~/.orgtomo/auth/**)'];
 
 function splitTemplate(text) {
   const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
@@ -28,7 +31,9 @@ function splitTemplate(text) {
 
 /** Values available to agent templates as {{name}}. */
 export function templateVars(cfg, agent) {
-  const orgRows = orgNames(cfg).map((n) => { const o = getOrg(cfg, n); return `| ${n} | ${o.alias} | ${o.role} | ${o.role === 'production' ? 'read-only, masked' : o.role === 'build' ? 'agents build and test here' : o.role === 'test' ? 'humans deploy; agents retest' : 'read-only'} |`; });
+  // What an agent is told about production follows the setting: a read is named only where the engine allows one.
+  const production = { disconnected: 'not connected: nothing is read or written here, and a refused read is correct', 'read-parity': 'never written; metadata is read only where the engine allows it, and a refused read is correct', 'masked-read': 'never written; read-only and masked, through the engine' }[productionAccess(cfg)];
+  const orgRows = orgNames(cfg).map((n) => { const o = getOrg(cfg, n); return `| ${n} | ${o.alias} | ${o.role} | ${o.role === 'production' ? production : o.role === 'build' ? 'agents build and test here' : o.role === 'test' ? 'humans deploy; agents retest' : 'read-only'} |`; });
   const s = cfg.safety;
   return {
     company: cfg.orgs.company || 'this company',
@@ -208,7 +213,10 @@ export function sync(root, cfg) {
   if (sfs.telemetry) { delete env.DO_NOT_TRACK; delete env.SF_DISABLE_TELEMETRY; } else { env.DO_NOT_TRACK = 'true'; env.SF_DISABLE_TELEMETRY = 'true'; }
   env.SF_PLUGIN_SKILLS_FIRST = sfs.skills_first || 'enforce';
   delete env.SFDX_AUTO_DEPLOY;
-  const nextSettings = JSON.stringify({ ...settings, env }, null, 2) + '\n';
+  // The file tools of Claude Code never read the Salesforce CLI logins. The shell guard covers Bash; these rules cover Read, Grep and Glob,
+  // which no hook of ours sees. Your own rules stay; ours are added once. (Rule form: code.claude.com/docs, permissions, "Read and Edit".)
+  const deny = [...new Set([...(Array.isArray(settings.permissions?.deny) ? settings.permissions.deny : []), ...LOGIN_DENY])];
+  const nextSettings = JSON.stringify({ ...settings, env, permissions: { ...(settings.permissions || {}), deny } }, null, 2) + '\n';
   if (!exists(settingsFile) || readText(settingsFile) !== nextSettings) { writeText(settingsFile, nextSettings); written.push('.claude/settings.json'); }
 
   // .mcp.json is read by Claude Code and by Copilot. Claude Code agents call the engine through Bash,
@@ -218,7 +226,7 @@ export function sync(root, cfg) {
   const current = readJson(mcpFile, { mcpServers: {} });
   const mine = renderMcp(root, cfg).mcpServers;
   const servers = { [MCP_NAME]: engineServer(root), ...structuredClone(mine) };
-  if (hosts.includes('copilot')) { mine[MCP_NAME] = { type: 'stdio', ...engineServer(root) }; for (const s of Object.values(mine)) if (s.command && !s.type) s.type = 'stdio'; }
+  if (hosts.includes('copilot')) { const own = engineServer(root); mine[MCP_NAME] = { type: 'stdio', ...own, env: forHost('copilot', own, MCP_NAME) }; for (const s of Object.values(mine)) if (s.command && !s.type) s.type = 'stdio'; }
   const managed = [...Object.keys(cfg.capabilities.mcp_servers || {}), MCP_NAME];
   const merged = { ...Object.fromEntries(Object.entries(current.mcpServers || {}).filter(([k]) => !managed.includes(k))), ...mine };
   const nextMcp = JSON.stringify({ ...current, mcpServers: merged }, null, 2) + '\n';

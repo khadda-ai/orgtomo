@@ -1,0 +1,11 @@
+{
+  "recorded_at_commit": "f5fd118b799a3973e15355d09bdf344b86d177e5",
+  "scope": "the ten test files of 0.3.0, offline, stand-in Salesforce CLI",
+  "command": "npm test",
+  "exit": 0,
+  "node": "22.23.4",
+  "tests": 82,
+  "pass": 82,
+  "fail": 0,
+  "failing": []
+}

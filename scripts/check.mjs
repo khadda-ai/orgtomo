@@ -8,6 +8,10 @@ import { parse } from '../engine/lib/yaml.js';
 import { GATES } from '../engine/lib/gates.js';
 import { loadDefault, validateConfig, CONFIG_FILES } from '../engine/lib/config.js';
 import { listFiles, readText } from '../engine/lib/util.js';
+import { COMMANDS } from '../engine/lib/commands/index.js';
+import { discoverTests, strayTests } from './tests-list.mjs';
+import { orphanGates, commandProblems, testSetProblems, humanActionProblems } from './xref.mjs';
+import { HUMAN_ACTIONS } from '../engine/lib/human-actions.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const problems = [];
@@ -28,6 +32,13 @@ for (const s of stages) {
   if (s.on_verdict) ok(stages.some((x) => x.id === s.on_verdict.goto), `stage "${s.id}": on_verdict.goto "${s.on_verdict.goto}" is not a stage`);
 }
 for (const f of listFiles(path.join(root, 'spec/schemas'))) { try { JSON.parse(readText(path.join(root, 'spec/schemas', f))); } catch (e) { problems.push(`spec/schemas/${f}: ${e.message}`); } }
+
+// A gate nothing runs, a command the reference does not describe and a test file the runner would skip are all errors.
+problems.push(...orphanGates(stages, gates, (f) => (exists(f) ? readText(path.join(root, f)) : null)));
+problems.push(...commandProblems(COMMANDS, readText(path.join(root, 'docs/COMMANDS.md'))));
+problems.push(...humanActionProblems(HUMAN_ACTIONS, readText(path.join(root, 'docs/COMMANDS.md'))));
+const tests = discoverTests(root);
+problems.push(...testSetProblems(JSON.parse(readText(path.join(root, 'package.json'))), tests, strayTests(root)));
 
 const skills = fs.readdirSync(path.join(root, 'skills-src'));
 for (const name of Object.keys(agents)) {
@@ -70,4 +81,4 @@ for (const f of listFiles(root, { ignore: ['node_modules', '.git', 'vendor'] }))
 }
 
 if (problems.length) { console.error(`${problems.length} problem(s):\n- ${problems.join('\n- ')}`); process.exit(1); }
-console.log(`ok: ${stages.length} stages, ${Object.keys(gates).length} gates, ${Object.keys(agents).length} agents, ${skills.length} skills, ${fs.readdirSync(path.join(root, 'commands')).length} commands`);
+console.log(`ok: ${stages.length} stages, ${Object.keys(gates).length} gates, ${Object.keys(agents).length} agents, ${skills.length} skills, ${fs.readdirSync(path.join(root, 'commands')).length} commands, ${Object.keys(COMMANDS).length} engine commands since 0.4, ${tests.length} test files`);

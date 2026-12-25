@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { makeWorkspace, writeOut, cleanup, intakeOf, SELF_REVIEW } from './helpers.mjs';
+import { makeWorkspace, writeOut, cleanup, intakeOf, SELF_REVIEW, fakeState } from './helpers.mjs';
 import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
 import * as B from '../engine/lib/brain.js';
@@ -66,9 +66,9 @@ test('a blocking question goes to the human instead of being guessed', () => {
     assert.equal(r.awaiting, 'question');
     assert.equal(T.next(ws.root, ws.cfg, 'ASK-1').awaiting, 'question');
     assert.equal(L.listObservations(ws.root, { ticket: 'ASK-1' }).filter((o) => o.kind === 'mistake').length, 0, 'asking is not a mistake');
-    T.human.answer(ws.root, ws.cfg, 'ASK-1', { id: 'Q1', note: 'No, open cases only. Ask sam@client.org if unsure.' });
+    T.human.answer(ws.root, ws.cfg, 'ASK-1', { id: 'Q1', note: 'No, open cases only. Ask sam@client.example if unsure.' });
     const updates = fs.readFileSync(path.join(ws.L.ticketDir('ASK-1'), 'updates.md'), 'utf8');
-    assert.ok(updates.includes('open cases only') && !updates.includes('sam@client.org'));
+    assert.ok(updates.includes('open cases only') && !updates.includes('sam@client.example'));
     assert.equal(T.next(ws.root, ws.cfg, 'ASK-1').do[0].who, 'analyst');
   } finally { cleanup(ws); }
 });
@@ -129,7 +129,7 @@ test('the lite path is decided by facts, and still verifies the build', () => {
       assert.equal(T.loadTicket(ws.root, key).path, expect, `${key} claims lite; engine says ${expect}`);
     }
     assert.equal(T.next(ws.root, ws.cfg, 'LIT-1').mode, 'light');
-    assert.deepEqual(T.stagesOf(ws.root).find((s) => s.id === 'repro').gates, ['contract', 'evidence', 'repro-proof', 'data-safe'], 'gates are the same on both paths');
+    assert.deepEqual(T.stagesOf(ws.root).find((s) => s.id === 'repro').gates, ['contract', 'evidence', 'repro-proof', 'data-safe', 'lesson-rules'], 'gates are the same on both paths');
   } finally { cleanup(ws); }
 });
 
@@ -159,6 +159,8 @@ test('a failing test loops back to plan, at most loop.max times, then stops with
       const b = T.submit(root, cfg, key, 'build', { actor: 'builder' });
       assert.equal(b.passed, true, JSON.stringify(b.failed));
       leadOk(ws, key, 'build');
+      // since 0.4 a failure uses a repair only when the engine can see it: here the test run itself fails
+      fakeState(ws, { failing_tests: ['CaseServiceTest'] });
       const tr = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key, actor: 'tester' });
       writeOut(ws, key, '05-qa', { key, org: 'dev', results: [{ test: 'T1', covers: ['AC1'], outcome: 'fail', proof: [tr.evidence] }], regression: [], repro_rerun: { outcome: 'not_applicable', proof: [] }, bulk: { tested: false, records: 0 }, verdict: 'fail', failures: [{ test: 'T1', why: 'Medium cases still get the reason Auto after the change.', suspected_stage: 'plan', proof: [tr.evidence] }], claims: [{ id: 'C1', text: 'Test T1 failed in dev after the deploy.', proof: [tr.evidence] }] });
       const s = T.submit(root, cfg, key, 'test', { actor: 'tester' });
@@ -179,9 +181,10 @@ test('a failing test loops back to plan, at most loop.max times, then stops with
     assert.match(esc, /a human decision is needed/);
     assert.ok(L.listObservations(root, { ticket: key }).filter((o) => o.signature === 'loop:test' && o.agent === 'planner').length === 3);
     assert.throws(() => T.human.resume(root, cfg, key, { note: '' }), /Give a direction/);
-    T.human.resume(root, cfg, key, { note: 'Use a custom metadata list of priorities instead.' });
-    assert.equal(T.loadTicket(root, key).stage, 'plan');
-    assert.equal(T.loadTicket(root, key).loops, 0);
+    // since 0.4 a resume never resets the count, and no direction buys a build beyond the limit
+    assert.throws(() => T.human.resume(root, cfg, key, { note: 'Use a custom metadata list of priorities instead.' }), (e) => e.code === 'REPAIR_LIMIT');
+    assert.equal(T.loadTicket(root, key).status, 'escalated');
+    assert.equal(T.loadTicket(root, key).loops, 2);
   } finally { cleanup(ws); }
 });
 
@@ -248,7 +251,7 @@ test('production: reads are masked and bounded; every write path refuses', () =>
   try {
     const r = O.query(root, cfg, { org: 'prod', soql: 'SELECT Id, Subject, SuppliedEmail FROM Case LIMIT 5' });
     assert.equal(r.masked, true);
-    assert.ok(!JSON.stringify(r).includes('real.person@client.org'));
+    assert.ok(!JSON.stringify(r).includes('real.person@client.example'));
     assert.throws(() => O.query(root, cfg, { org: 'prod', soql: 'SELECT Id FROM Case' }), /LIMIT/);
     assert.throws(() => O.query(root, cfg, { org: 'prod', soql: "UPDATE Case SET Status = 'x'" }), /SELECT/);
     assert.throws(() => O.query(root, cfg, { org: 'prod', soql: 'SELECT Id FROM Case LIMIT 1; DROP' }), /single SELECT/);

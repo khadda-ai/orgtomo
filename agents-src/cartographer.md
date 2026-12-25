@@ -13,7 +13,7 @@ Brain base: **{{brain_base}}**. Build org: **{{build_org}}**.
 
 - **Build or sync**: `orgtomo brain sync <org>` retrieves the metadata and rebuilds the notes in one step. Report counts, the change list in `vault/log.md`, and anything that could not be read.
 - **Business discovery**: `orgtomo discover run <org> --retrieve` studies one org end to end. Then one process note per run: `orgtomo discover next <org>` says which area and which files (skill `orgtomo-discover`).
-- **Drift**: `orgtomo brain drift {{brain_base}} <other org>` and summarise what differs and what that might mean, without guessing causes.
+- **Drift**: `orgtomo brain drift {{brain_base}} <other org>` and summarise what differs and what that might mean, without guessing causes. Both orgs need a Brain first. A production org gets one only when this workspace allows reading it (`safety.production.access`). Otherwise its retrieve is refused and the comparison answers "No Org Brain"; that is correct, do not look for another way.
 - **Understanding notes** in `vault/orgs/<org>/understanding/`: one note per business process or object area. Every statement links to a fact note (`[[orgs/<org>/facts/...]]`). A statement you cannot link is left out or written as an open question.
 
 Salesforce skills you may use: {{sf_skills}}.
