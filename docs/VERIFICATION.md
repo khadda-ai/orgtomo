@@ -6,7 +6,7 @@ Version 0.4.0, 2026-12-24. Nothing that 0.4.0 adds was run by the tests against 
 
 ## Verified by the automated test suite (offline)
 
-Run with `npm test`: 428 tests in 27 files (0.3.0 had 82 in 10). The suite uses a stand-in Salesforce CLI that keeps each "org" as a folder of metadata and answers with the same JSON shape as the real CLI. Since 0.2.0 the stand-in also applies the real CLI's rules for where a retrieve may write and where a default org may be set, with the real error names, because version 0.1.0 passed its tests while breaking both rules.
+Run with `npm test`: 517 tests in 30 files (0.3.0 had 82 in 10). The suite uses a stand-in Salesforce CLI that keeps each "org" as a folder of metadata and answers with the same JSON shape as the real CLI. Since 0.2.0 the stand-in also applies the real CLI's rules for where a retrieve may write and where a default org may be set, with the real error names, because version 0.1.0 passed its tests while breaking both rules.
 
 | Area | What the tests prove |
 |---|---|
@@ -277,12 +277,48 @@ Each rule in this table was broken on purpose once (45 single changes to the cod
 |---|---|---|
 | A browser | The screens are checked as data, and the page files run against a stand-in that keeps elements, attributes and listeners and draws nothing | Layout, colours and contrast, the focus order a browser computes, what a screen reader really says, how `<details>`, `<select>` and the SVG picture behave in a given browser, and anything the stand-in does not model |
 | The `Origin` header | The tests send it by hand, as a browser does for a POST from the page | A browser or an extension that strips or rewrites it: the action is then refused |
-| The demo and the real Salesforce CLI | The simulation is the only program the tests start. The real CLI was never started for a demo | What the real CLI does when another `orgtomo` command is typed in a demo folder. The engine gives it the login folder of that demo org, which the demo left empty. If a real org ever answered, its org id would differ from the simulated one: the engine suspends the org, and the panel shows the demo as broken |
+| The demo and the real Salesforce CLI | Every engine command in a demo folder is given the simulation, whatever the environment names as the CLI, and a folder that is not a demo is refused the simulation. Both are tested. The real CLI was never started for a demo | Nothing known. A demo holds no login, so there is nothing a real CLI could reach from it |
 | The first reading of a real org through the wizard | Run against the stand-in CLI only | Time (minutes on a large org), and the cases listed under "Not run against a real org" above |
 | Hindi and Hinglish wording | Written by the engineers | Not reviewed by a native speaker |
-| The question service behind `/api/ask` | The route answers 501 with a code, and the box is tested against the agreed shape of an answer | Everything the service does, once it is plugged in |
-| Recorded cost on Today | The reader of usage is a parameter; the tests pass a stand-in | The numbers of the real usage records, once that part of the engine is connected to the panel |
+| The question service behind `/api/ask` | The route asks the real service. Tested on the demo project: an answer with facts, each with its file, line and snapshot; a question nothing matches; no question; an org the project does not have | Answers about the map of a real org: the map readers were run against invented orgs only |
+| Recorded cost on Today | The panel reads the usage records. Tested on the demo project: the calls of the simulation were counted, and tokens, which no host reported, have no number | Numbers of a real project. Token numbers appear only when a host reports them |
 | The screens that came with 0.3 | Not changed, except that their decisions carry what the screen showed. They are English only and show the project the panel was started in | Nothing new was tested for them beyond `tests/ui.test.mjs` |
+
+## What an independent review found (2026-12-24 and 2026-12-25)
+
+Four reviewers who did not write the code tried to break it: one as a Salesforce architect and delivery lead, one for security and for keeping projects apart, one for evidence and code quality, one for the documents and the release. They worked offline with the stand-ins, and wrote small probes that print what the engine really does. Every finding was repaired or is written down as a limit. Each repair has a test, and each test was seen to fail when the repair was taken out again.
+
+| Area | What is now tested | Test file |
+|---|---|---|
+| Files a gate reads | A plan, a reproduction, a build or a baseline that was changed or removed after it passed its checks or was approved fails the stage that reads it. On a bug ticket a removed reproduction does not switch off the look at what showed the bug | `v040-integrity` |
+| Regression | A test that passed before the change counts only by a run of the engine in that org since the build: written down as pass and never run, run before the build, run and failed, and a run that does not hold the test are all refused | `v040-quality` |
+| Checks | `changed` and `unchanged` need two readings; a comparison names its value; a count names its query, holds at the LIMIT and needs a control for zero; a pass stops counting when the saved result behind it is edited or removed; a test run that did not bring back everything cannot pass a class; a skipped test is a hold | `v040-claims`, `v040-integrity` |
+| The Lead's check | A failed run, a result that is gone and a note are refused | `v040-integrity` |
+| Reproduction | A failing check that belongs to no criterion of the ticket is refused | `v040-integrity` |
+| Target org | No pack over a failed retest; what failed there is checked again; a report that keeps failing its gates stops for a person; a planned deletion is looked for in the target; a new component without access is named in the manifest | `v040-integrity` |
+| Scope of a build | A changed recipient, a removed guard around an e-mail and a flow that now starts on every update are facts the plan has to list | `v040-build` |
+| Actions | An Apex run is on record before it is sent and is not repeated while its end is not known; other files are not deployed on top of a deploy with no known end; a waiting ticket deploys nothing; `effects reconcile` takes only a look at the org | `v040-integrity`, `v040-build`, `v040-effects` |
+| The right org | The first read after an org name answers as another org stops; an org name is never a path; one session works in one workspace | `v040-boundary`, `v040-hosts` |
+| Guards | The engine's own files run only as the engine; a prompt event from a process with an agent's stamp records nothing; a CLI call the shell puts together, a command line given as text to a launcher and the body of a shell function are judged, with the guards on and off; Claude in Chrome is open by tool name and what is typed passes the data guard | `v040-hosts` |
+| What leaves the engine | The text of a failed CLI call is cleaned; the login user name is masked for an agent and an MCP caller | `v040-boundary` |
+| Map and answers | Only what is active runs; a stored answer is not handed out after a reported change; no fact without a source; a long list is read to its end or called a part; the benchmark counts a missing answer | `v040-readers`, `v040-answer`, `v040-grounding` |
+| Upgrade | A workspace that lost its pointer is not upgraded again and its store is never removed; an own stage machine that lacks gates of this version is named by the plan and by `doctor` | `v040-migration` |
+| Decisions | An approval or a rejection from anything but a person's own channel records nothing; the panel's older route takes no decision | `v040-integrity`, `ui` |
+
+Read in the files of the installed Salesforce CLI for these repairs, not asked of an org: the statuses of a flow version are Active, Draft, Obsolete, InvalidDraft and UnderReview, and the status of a flow file is optional; a trigger is Active, Inactive or Deleted; a validation rule and a workflow rule have a boolean `active`; the outcomes of an Apex test are Pass, Fail, CompileFail and Skip; a stored login address starts with `force://`.
+
+What the review could not settle, and what stays open after it:
+
+| Item | Why it is open |
+|---|---|
+| Whether a prompt came from a person | The engine refuses a prompt event from a process that carries an agent's stamp, and the shell guard keeps an agent from starting the hook entry. How a real host starts its hook process, and which variables it sets there, was not observed. Until it is, this door rests on those two checks |
+| Programs that run a command given as text | The guard knows the common ones. It cannot know every program that runs its arguments. A program with no rule passes when its text names neither the CLI, nor the engine, nor a coding tool as a command |
+| The other four hosts | Their hook does not stamp engine commands, so the engine-side check of the workspace does not apply there; the shell guard holds that rule alone |
+| The login user name at rest | It is masked where an agent or an MCP caller reads a receipt. The stored receipt files and an export still hold it in full, because the engine compares the stored name with the live one |
+| How an Apex run ended | The engine reads the end from the org's own result. A CLI error that is not on its short list of "nothing was sent" (no login, no such org, no connection) is treated as "not known". What the real CLI prints for a time-out was not observed |
+| A count through the real CLI | That `sf data query` returns the number of a `COUNT()` query as `totalSize`, and what a `LIMIT` does to it, was not run against an org |
+| A flow file without a status | Treated as "not known". What the platform does with it was not checked |
+| The reviewers' probes | They were written against the commit before the repairs. The same scenarios are now tests of the product; the probes themselves were not run again on the final commit |
 
 ## Known limits by design
 

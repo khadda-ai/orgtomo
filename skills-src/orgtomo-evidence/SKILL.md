@@ -43,6 +43,8 @@ A sentence in your report is not a result. For an acceptance criterion the engin
 2. Assert: `orgtomo claim assert <KEY> --ac <id> --subject ... --field ... --op ... --expected ... --evidence <E###>`.
 3. The engine opens the evidence, reads the actual value and compares.
 
+Three things the engine will not take on trust: a comparison without `--expected`; "unchanged" on one reading (read the record before and after, the second time with `--before <E###>`); a count that does not say what was counted (`--subject query:<Object>`, `--where` for the filter, and for zero rows a control query with `--control <E###>`). A check counts only while the saved result of its evidence is still as it was recorded.
+
 | Answer | Meaning | What you do |
 |---|---|---|
 | `PASS` | The evidence fits the claim and the value is as expected | Name the claim id under `checks` |

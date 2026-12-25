@@ -25,6 +25,8 @@ It is built for Salesforce developers, admins and consultants who already do thi
 
 **Humans deploy.** Agents build and test in your dev sandbox. For every other org, Orgtomo prepares a deploy pack for your tool (Blue Canvas, change sets, Git and the CLI, or a generic checklist) with a manifest of every file and its hash, waits for you, records your deploy, then reads the org: do the files match, and is the right version of each flow the active one. If the org is not ready the ticket waits; nothing is rebuilt.
 
+**You can look before you connect anything.** `orgtomo demo <folder>` makes a demo project with two simulated orgs and four tickets that the real engine ran; `orgtomo ui` in that folder opens the control panel on it. No org, no login and no network is used, and every screen says DEMO ([docs/UI.md](docs/UI.md)).
+
 **You can just ask.** `orgtomo ask "Who can change Case.Escalation_Reason__c?"` answers from the org map without a ticket: facts with the file and line behind each, and what the map cannot show ([docs/ANSWERS.md](docs/ANSWERS.md)).
 
 **Test data is safe.** Only the e-mail addresses and phone numbers you allow may appear in test records, scripts, browser input and drafts. In the default mode, agents write data only while the sandbox cannot send e-mail.
@@ -182,6 +184,7 @@ Version 0.4.0. Coming from 0.3: upgrade the workspace once, see [docs/MIGRATION.
 - [Pages: what the human sees](docs/PAGES.md)
 - [Knowledge: learning, meetings, people, sources, reader views](docs/KNOWLEDGE.md)
 - [Answers without a ticket](docs/ANSWERS.md)
+- [The control panel: Today, explorer, delivery console, Ask, demo](docs/UI.md)
 - [Browser journeys](docs/BROWSER.md)
 - [Operations: measuring, cost, retention, export](docs/OPERATIONS.md)
 - [Upgrading from 0.3](docs/MIGRATION.md)

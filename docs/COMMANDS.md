@@ -114,7 +114,7 @@ Actions that only a person may take and that have no slash command of their own.
 | `orgtomo org retrieve <org> "<Type:Name>" ... [--ticket KEY]` | Read metadata |
 | `orgtomo org backup <KEY> "<Type:Name>" ...` | Back up build-org components before a change |
 | `orgtomo org deploy <KEY> <paths...> [--check] [--test <Class>]` | Deploy to the build org (Builder, build stage, backup required) |
-| `orgtomo org apex-run <org> --file <f> [--ticket KEY]` | Anonymous Apex after data guard and e-mail gate |
+| `orgtomo org apex-run <org> --file <f> --ticket <KEY>` | Anonymous Apex after data guard and e-mail gate. The run is written down before it is sent. When its answer is lost the same code is refused until someone looked at the org (`orgtomo effects reconcile`) |
 | `orgtomo org test <org> --class <C> [--test <C.m>] [--ticket KEY]` | Run named Apex tests |
 | `orgtomo org canary <org>` | Can this sandbox send e-mail right now |
 | `orgtomo browser status` / `orgtomo browser login <org>` | How the agent browser signs in; ask for a fresh sign-in on the next page of that org |
@@ -213,7 +213,7 @@ Built by `brain build` and `brain sync`. The org can be left out (the build org'
 | `orgtomo brain card [org] <Type:Name>` | What it is, link counts in and out, what the map could not see |
 | `orgtomo brain links [org] <Type:Name> [--dir in\|out] [--kind <kind>] [--limit n]` | Its links, each with confidence, file and line |
 | `orgtomo brain impact [org] <Type:Name> [--depth n] [--kind <kinds>] [--detail]` | What a change touches, level by level, and the tests that cover it |
-| `orgtomo brain runs-on [org] <Object> [insert\|update\|delete]` | What runs when a record is saved, in the order Salesforce publishes |
+| `orgtomo brain runs-on [org] <Object> [insert\|update\|delete]` | What runs when a record is saved, in the order Salesforce publishes. `steps` holds only what is active; `does_not_run` lists what is switched off (a draft, an obsolete version, an inactive rule or trigger) with the reason; `not_known` lists what has no stated status |
 | `orgtomo brain graph-tests [org] <Type:Name> ...` | Test classes that exercise the components |
 | `orgtomo brain unknowns [org] [Type:Name]` | Where the map is blind |
 | `orgtomo brain map [org]` | Size, confidence, coverage and health of the map |
@@ -228,7 +228,7 @@ Exact answers (0.4). Every link has a label from one vocabulary; where there is 
 | Command | Purpose |
 |---|---|
 | `orgtomo brain explain [org] <Type:Name> <Type:Name> [--ticket <KEY>]` | What the first component does with the second, by label (`READS`, `MAY_WRITE`, `ASSIGNS`, ...), with file, line, method and condition. With no link: `NO_STATIC_EDGE`, `UNKNOWN`, `RESTRICTED`, `INDIRECT` or `DRAFT_ONLY`, and the reason |
-| `orgtomo brain consumers [org] <Type:Name>` | Who uses a component, grouped by label. Versions that do not run are listed apart. The answer always says where the map could not look |
+| `orgtomo brain consumers [org] <Type:Name> [--limit N] [--offset N]` | Who uses a component, grouped by label. Versions that do not run are listed apart. The answer always says where the map could not look. A long list comes in parts: `held` is how many links the map has, `truncated` says that this is a part, and `--offset` reads on |
 | `orgtomo brain trace [org] <Type:Name> [--kind calls,enqueues] [--depth n]` | Follow calls from a component. A walk that comes back to where it was stops with `CYCLE_TRUNCATED` |
 | `orgtomo brain access [org] <Object.Field> [--action read\|edit] --persona <name>` | May a persona of `orgs.yaml` read or edit a field: `ALLOW`, `DENY`, `CHECK_OTHER_GRANTS`, `UNKNOWN` or `HOLD`. Or describe the persona: `--profile <name> --permission-set <name> --group <name> [--complete]` |
 | `orgtomo brain behaviour [org] <Object> [insert\|update\|delete] [--run <id>] [--steps <KEY>]` | A save in three separate answers: what may run, what was observed running in the run, which assertion failed. `--steps` joins the acceptance criteria of a ticket |

@@ -29,6 +29,8 @@ Everything in this release was tested offline, against stand-ins for the Salesfo
 - **Salesforce skills and hosts** (`skills*.js`, `engine/lib/hosts/`, [docs/HOSTS.md](docs/HOSTS.md)): an inventory of the Salesforce plugins that are really installed, eight typed read tools on the MCP server, a strict MCP mode, a fixture per host, and recorded levels of how far a host was really tried (`orgtomo hosts conformance`, `orgtomo human host-verified`). More shell guards.
 - **Sources, decisions, readers and rules** (`connectors/`, `intent.js`, `views.js`, `i18n/`, `learning.js`, [docs/KNOWLEDGE.md](docs/KNOWLEDGE.md)): read-only source adapters with bindings and removal; decisions from meeting notes that only the owner adopts; one result shown per reader in English, Hindi and Hinglish; rules that are tried, approved by a person, versioned and taken back (gates `lesson-rules`, `adopted-criteria`).
 - **Measuring, cost and the end of a project** (`usage.js`, `budget.js`, `retention.js`, `export.js`, `engine/lib/evals/`, [docs/OPERATIONS.md](docs/OPERATIONS.md)): usage counters, a budget per ticket that never buys a weaker check, `orgtomo eval journeys | hosts | release | rank | grounding`, retention, `orgtomo project export | verify-export | orphans`, and human actions to revoke access and delete the data of a project.
+- **The control panel workbench** (`orgtomo ui`, `engine/ui/`, `engine/lib/ui/`, [docs/UI.md](docs/UI.md)): a first-run wizard, a Today view per project (what waits for you, what is blocked, what is stale, what was counted as cost), an explorer for one component of the org map (who reads it, who writes it, who may see it, from which file and line), a delivery console that says why a release waits and who owns it, and an Ask box that uses the question service. Several projects are kept apart in one panel. The new screens speak English, Hindi and Hinglish; ids, API names and numbers are never translated. The screens of 0.3 stay English.
+- **A demo project** (`orgtomo demo <folder>`, `engine/demo/`): a workspace with two simulated orgs and four tickets that the real engine ran. It uses no org, no login and no network, every screen and every receipt says DEMO, and the simulation answers only inside a demo project.
 - `npm run preflight`: checks a branch before it is pushed for review. Release tests for versions, package contents and a tarball run outside the checkout.
 
 ### Changed
@@ -45,6 +47,18 @@ Everything in this release was tested offline, against stand-ins for the Salesfo
 - `/orgtomo:deployed` takes the reference of your deploy tool and is refused for a pack that changed or whose approvals no longer stand.
 - An agent command that sets any `ORGTOMO_*` variable is refused (0.3 refused four of them).
 - The CI job has 30 minutes.
+- **Checks and claims ask for more.** A comparison names the value it expects (`--expected`). `changed` and `unchanged` need a receipt with two readings. A count names what was counted (`--subject query:<Object>`, with `--where` when the query has a filter), holds when the result reached its LIMIT, and needs a control query (`--control`) for zero rows. A bare `--subject query` is refused.
+- **A reproduction check belongs to a criterion.** A failing check that names no acceptance criterion of the ticket (`--ac`) does not reproduce the bug.
+- **Regression tests are judged from the engine's own runs.** A test that passed before the change counts when a test run of the engine, in that org and since the build that is there now, holds it as passed. What the report writes about it does not count.
+- **An Apex run needs a ticket** (`orgtomo org apex-run ... --ticket <KEY>`) and is written down before it is sent. When nobody knows how a run ended, the same code is refused until someone looked at the org (`orgtomo effects reconcile`).
+- **`orgtomo effects reconcile` takes only a look at the org**: a read of the target, from the org of the action, made after the action, by someone other than the builder.
+- **A read for a ticket asks the org which org it is** (one more query per read). A name that answers as another org stops there.
+- **Raw `sf` writes, Apex runs and test runs from an agent's shell pass the engine's live check of the org first.** The engine's own commands stay the way the agent texts describe.
+- **An approval or a rejection is recorded only from a person's own channel** (a terminal, the panel, the slash command). The panel sends a decision with what the screen showed; its older action route takes no decision.
+- **"What runs on a save" lists only what is active.** Draft, invalid and obsolete flows, inactive rules and triggers are listed apart with the reason, and a component whose status nobody stated is "not known".
+- **An answer calls a definition `local-only`** when only the local files hold it (it was `verified`), and reads a long list of grants or users to its end or says that it is a part.
+- In a reader's view, object names of the test data stand between backticks.
+- A stop between the new store and its pointer during an upgrade is no longer finished by the next `migrate apply`. It is refused, and `orgtomo migrate status` says what to write back.
 
 ### Removed
 
@@ -56,6 +70,22 @@ Everything in this release was tested offline, against stand-ins for the Salesfo
 - The contract check no longer accepts an unknown field that is named like a built-in (`constructor`, `toString`).
 - The package holds `SECURITY.md` and `CONTRIBUTING.md`. The README and the safety page link to them, and after an install those links led nowhere.
 - A store file that is not a database and a configuration file that cannot be read are reported in words, not as an internal error.
+
+### Found by an independent review and fixed before release
+
+Four reviewers who had not written the code tried to break it. Each point below now has a test that fails when the repair is taken out.
+
+- **A green result without proof.** The regression gate believed the report. A plan, a reproduction or a build file could be changed or removed after it was approved, and later stages read the changed file. A check kept counting after the saved result behind it was edited or deleted. `unchanged` passed on one reading, a count of zero passed on any query, and a test run that returned only part of its tests passed a whole class. The Lead's own check accepted a failed run.
+- **A failure that could be set aside.** After a failed retest in a target org the pack could be made again and the failure was gone, with no repair counted. A retest report could be handed in without end. A ticket held for missing data could not go on after a person resumed it.
+- **A side effect made wider inside approved files.** An e-mail that went to another recipient, lost its guard, or sat in a flow that now starts on every update was "no change" for the scope check. It is now a fact of the kind `recipient-change` or `effect-condition` that the approved plan has to list.
+- **Actions that were not on record.** Anonymous Apex was never written down as an action, so a run whose answer was lost could be sent again. A second deploy could be sent while the first had no known end. `effects reconcile` accepted any receipt as "the look at the org".
+- **The wrong org.** A read after an org name began to answer as another org went through and was stored as evidence under the old org id. An org name that was a path reached the Org Brain of another project. A session of one workspace could run the engine in another one.
+- **The guards.** An agent could record a human approval by starting the hook entry itself. A CLI call that the shell puts together (`{sf,}`, `${HOME:+sf}`), a command line given as text to `trap`, `tmux`, `crontab` and others, and the body of `function name { }` were not judged. With Claude in Chrome switched on, page scripts, uploads and typing were open.
+- **What left the engine.** The text of a failed CLI call was stored and shown as it came. The login user name was shown unmasked to an MCP caller.
+- **The map and the answers.** Draft and obsolete flows were listed as running. A stored answer was handed out after its subject was marked out of date. A fact could be stated without a source. A long list was cut without a word.
+- **The documents.** A workspace that kept its own stage machine from 0.3 ran without the new gates and nobody said so; the upgrade plan and `doctor` now name the missing gates. After the last repair the engine told the person to resume, which it always refuses. The pack never named a new component that travels without access.
+
+Limits that remain are in [docs/SAFETY.md](docs/SAFETY.md) and [docs/VERIFICATION.md](docs/VERIFICATION.md). The three that matter most: whether a prompt really came from a person is checked by the stamp of the hook and by the shell guard, because how a real host starts its hook process was not observed; the shell guard knows the common ways to run a command given as text, not every program that can; the login user name is still in full in the stored receipt files and in an export.
 
 ### Not changed
 

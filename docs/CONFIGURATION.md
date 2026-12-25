@@ -271,3 +271,5 @@ sf_skills:
 ## Stage machine and rubric
 
 Copy `spec/stages.yaml` or `spec/review-rubric.yaml` into `orgtomo.config/` to override them for one workspace. Gate implementations stay in the engine.
+
+An own `stages.yaml` replaces the shipped stage machine as a whole: a stage runs the gates your file lists for it, and no others. A copy made with an older version therefore lacks the gates that came later. `orgtomo migrate plan` and `orgtomo doctor` name them, stage by stage; nothing adds them for you.

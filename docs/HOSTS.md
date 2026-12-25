@@ -81,7 +81,7 @@ One tool per question. Each one only reads.
 |---|---|---|
 | `orgtomo_status` | `ticket` | One ticket: status, stage, and what the engine says happens next and who does it |
 | `orgtomo_work_queue` | optional `waiting_for` (`anyone`, `human`, `agent`), `include_done`, `limit`, `offset` | Open tickets and what each waits for, plus work on an org that is running or whose end is not known |
-| `orgtomo_evidence` | `ticket`, optional `id`, `kind`, `limit`, `offset`, `payload_offset` | The receipts of a ticket; with `id`, one receipt, whether it is still sound, and its saved (masked) result |
+| `orgtomo_evidence` | `ticket`, optional `id`, `kind`, `limit`, `offset`, `payload_offset` | The receipts of a ticket; with `id`, one receipt, whether it is still sound, and its saved (masked) result. The login user name of the org is masked in what this tool shows |
 | `orgtomo_claims` | `ticket`, optional `acceptance`, `current_only`, `limit`, `offset` | Per acceptance criterion PASS, FAIL, HOLD or NONE, and the claims behind it |
 | `orgtomo_scope_health` | optional `org`, `limit`, `offset` | Which org and user each org name is bound to, and what needs attention. User names are masked. No org is contacted |
 | `orgtomo_graph` | `question` (`find`, `card`, `links`, `neighbors`, `runs-on`, `tests`, `unknowns`, `map`), then `ref`, `words` or `object` as the question needs, optional `org`, `dir`, `kind`, `event`, `limit`, `offset` | The org map |
@@ -144,7 +144,7 @@ mcp:
 What changes:
 
 1. **The engine decides the role.** For a call that names a ticket, the engine works out whose turn it is (`orgtomo next` gives the same answer) and runs the call as that role. A caller that names another role gets `WRONG_ACTOR` for anything that is recorded or changed. On a plain read the stated role is simply not used.
-2. **The generic bridge is cut down.** `orgtomo_cli` accepts two lists of commands: reading commands, and the commands of the ticket workflow (`submit`, `block`, `org backup`, `org deploy`, `claim assert` and so on). A command on neither list is closed, with code `HUMAN_ONLY`.
+2. **The generic bridge is cut down.** `orgtomo_cli` accepts two lists of commands: reading commands, and the commands of the ticket workflow (`submit`, `block`, `org backup`, `org deploy`, `claim assert` and so on). A command on neither list is closed, with code `HUMAN_ONLY`. `brain drift` writes a file, so it is a workflow command and not a reading command.
    One call is about one ticket: a call that names two ticket keys is refused, and so is a recorded call for a key that does not exist as it is spelled. A read that is recorded on a ticket (`--ticket`) needs the role whose turn it is, like a change does. `orgtomo scope` and `orgtomo project` are closed here, because they print user names and folders as they are; `orgtomo_scope_health` gives the same picture with user names masked. `orgtomo doctor --orgs` contacts every org and counts as a workflow command. A reading command that is given a folder to read (`--plugin-dir`) is closed.
 3. **A host that was not verified only reads.** The server knows which host started it: `orgtomo sync` writes `ORGTOMO_HOST` into each host's own MCP file. Unless a person recorded the level `guarded-sandbox-verified` for that host in this workspace, every workflow command is refused with code `READ_ONLY_HOST`. The message says that nothing ran and that nothing is run another way. A server that does not know its host is treated as the least verified one.
 
