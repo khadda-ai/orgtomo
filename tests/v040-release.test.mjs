@@ -341,3 +341,33 @@ test('preflight: private words, secrets, a protected branch, a branch behind its
     assert.ok(preflight(dir, { base: 'develop', pack: false }).problems.some((p) => /1 commit\(s\) behind develop/.test(p)));
   } finally { if (was === undefined) delete process.env.ORGTOMO_FORBIDDEN_STRINGS; else process.env.ORGTOMO_FORBIDDEN_STRINGS = was; fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('release: the numbers on the front page are the numbers of the repository, and the documentation index names every page', () => {
+  const readme = text('README.md');
+  const count = (dir, re) => fs.readdirSync(path.join(REPO, dir)).filter((n) => re.test(n)).length;
+  // agents and gates, counted from the files that define them
+  const agents = count('agents-src', /\.md$/);
+  const gates = Object.keys(parse(text('spec/gates.yaml')).gates).length;
+  assert.ok(readme.includes(`| ${agents} agents with one job each`), `the front page names ${agents} agents`);
+  assert.ok(readme.includes(`| ${gates} gates.`), `the front page names ${gates} gates`);
+  // the number of tests on the front page is the one on the verification page, which is copied from a run
+  const said = /Run with `npm test`: (\d+) tests in (\d+) files/.exec(text('docs/VERIFICATION.md'));
+  assert.equal(Number(said[2]), count('tests', /\.test\.mjs$/), 'the verification page counts the test files that exist');
+  assert.ok(readme.includes(`| ${said[1]} offline tests in ${said[2]} files`), 'the front page and the verification page give the same count');
+  assert.ok(readme.includes(`${said[1]} tests on Node.js 22 and 24`));
+  // every version of the changelog is on the front page, with its date and the branch that keeps it
+  const versions = [...text('CHANGELOG.md').matchAll(/^## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})/gm)].map((m) => [m[1], m[2]]);
+  assert.ok(versions.length >= 4);
+  for (const [v, date] of versions) assert.ok(readme.includes(`| ${v} | ${date} | \`npm install -g github:khadda-ai/orgtomo#release/v${v}\` |`), `the front page lists ${v} of ${date}`);
+  // no claim of the front page that the product's own records do not back
+  assert.doesNotMatch(readme, /trusted by|used by (leading|top)|enterprise-grade|production-ready|battle-tested|world-class|\d+\+? (customers|companies|teams)/i);
+  // the index names every page under docs/, and the pages a visitor is sent to exist
+  const index = text('docs/README.md');
+  for (const page of fs.readdirSync(path.join(REPO, 'docs')).filter((n) => n.endsWith('.md') && n !== 'README.md')) assert.ok(index.includes(`(${page})`), `docs/README.md links ${page}`);
+  for (const root of ['SECURITY.md', 'CONTRIBUTING.md', 'CHANGELOG.md']) assert.ok(index.includes(`(../${root})`), `docs/README.md links ${root}`);
+  for (const f of ['CODE_OF_CONDUCT.md', 'SUPPORT.md', 'docs/RELEASING.md', '.github/release.yml']) assert.ok(fs.existsSync(path.join(REPO, f)), `${f} exists`);
+  // every relative link of the front page, the index and the two new pages leads to a file
+  for (const page of ['README.md', 'docs/README.md', 'docs/RELEASING.md', 'SUPPORT.md', 'CODE_OF_CONDUCT.md', 'CONTRIBUTING.md']) {
+    for (const m of text(page).matchAll(/\]\((?!https?:|#|mailto:)([^)#\s]+)(#[^)]*)?\)/g)) assert.ok(fs.existsSync(path.join(REPO, path.dirname(page), m[1])), `${page} links ${m[1]}, which does not exist`);
+  }
+});
