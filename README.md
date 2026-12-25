@@ -3,9 +3,39 @@
 A team of AI coding agents that takes a Salesforce ticket from "what is being asked" to a verified deploy pack, with proof at every step. It reads the whole org first, so the agents work from a map and not from guesses.
 
 [![CI](https://github.com/khadda-ai/orgtomo/actions/workflows/ci.yml/badge.svg)](https://github.com/khadda-ai/orgtomo/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/github/package-json/v/khadda-ai/orgtomo?label=version)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node.js 22.16 or newer](https://img.shields.io/badge/node-%E2%89%A5%2022.16-brightgreen.svg)](package.json)
+[![Runtime dependencies: none](https://img.shields.io/badge/runtime%20dependencies-none-brightgreen.svg)](package.json)
+[![Conventional Commits](https://img.shields.io/badge/commits-conventional-fe5196.svg)](https://www.conventionalcommits.org)
+
+[Try the demo](#try-it-in-two-minutes-no-org-needed) · [Quick start](#quick-start) · [How it works](#how-a-ticket-moves) · [Documentation](docs/README.md) · [Safety](docs/SAFETY.md) · [What is verified](docs/VERIFICATION.md) · [Changelog](CHANGELOG.md)
 
 *Org* + *tomo* (友, Japanese for friend, companion).
+
+## At a glance
+
+| | |
+|---|---|
+| **What it does** | Takes a Salesforce bug, feature or configuration ticket through understand, reproduce, plan, build, test, review and hand-over |
+| **Who does the work** | 12 agents with one job each, and a Lead that delegates and verifies and never builds |
+| **What keeps it honest** | 36 gates. The engine checks each claim against a result it stored itself: PASS, FAIL or HOLD |
+| **What it knows** | A typed map of your org: who reads and writes each field and what runs on a save, with file and line |
+| **What it never does** | Write to production, deploy to a target org, send a message, or approve its own work |
+| **Where it runs** | On your machine, inside your coding agent. No server, no account, no runtime dependency |
+| **How it is tested** | 519 offline tests in 30 files, on Node.js 22 and 24, on every pull request |
+| **Licence** | MIT |
+
+## Try it in two minutes (no org needed)
+
+```bash
+npm install -g github:khadda-ai/orgtomo
+orgtomo demo ./orgtomo-demo
+cd orgtomo-demo
+orgtomo ui
+```
+
+The demo is a project with two simulated orgs and four tickets that the real engine ran. One ticket is done. One is held because the test org runs another version of a flow. One waits for your approval. One was blocked after a login expired. The control panel opens on it: what waits for you today, why a release is held and who owns it, and who reads and writes a field. Every screen and every receipt says DEMO, and nothing outside your machine is contacted ([docs/UI.md](docs/UI.md)).
 
 ## What it is
 
@@ -59,6 +89,33 @@ flowchart LR
 ```
 
 Stages, gates and contracts are data (`spec/stages.yaml`, `spec/gates.yaml`, `spec/schemas/`). The engine interprets them.
+
+## Architecture in one picture
+
+```mermaid
+flowchart LR
+  You([You]) -- "ticket, approvals, deploys" --> Host
+  subgraph Host[Your coding agent]
+    Lead[Tomo Lead] --> Team[Analyst · Reproducer · Planner · Builder · Tester · Reviewer]
+  end
+  Host -. "every tool call" .-> Guards[Hooks and guards]
+  Guards --> Engine
+  Host -- "orgtomo ..." --> Engine
+  subgraph Engine[Engine on your machine]
+    Runner[Stages and gates]
+    Claims[Receipts and claims]
+    Map[Org map and snapshots]
+    Access[Org access layer]
+  end
+  Engine --> Store[(Workspace store)]
+  Engine --> Vault[(Vault: Markdown and pages)]
+  Access -- "Salesforce CLI" --> Sandbox[(Dev sandbox: build and test)]
+  Access -. "read only, and only if you allow it" .-> Prod[(Production)]
+  Engine -- "deploy pack" --> You
+  Panel[Control panel] --> Engine
+```
+
+Orgtomo has no server and no account. The engine, its store, the vault and the control panel are on your machine. Your coding agent talks to its model provider as it always does. By default, what agents read from an org is masked before they see it. The building blocks, file by file, are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Requirements
 
@@ -169,11 +226,48 @@ Knowledge is kept as Markdown in `vault/`, which opens as an Obsidian vault:
 - The Salesforce CLI for all org access.
 - [Playwright MCP](https://github.com/microsoft/playwright-mcp) for browser steps (optional).
 
-## Status
+## Project status
 
-Version 0.4.0. Coming from 0.3: upgrade the workspace once, see [docs/MIGRATION.md](docs/MIGRATION.md). Every released version keeps its own branch (`release/v0.1.0`, `release/v0.2.0`, `release/v0.3.0`), so any of them can be installed by name. The engine, guards and gates are covered by an offline test suite that includes a complete ticket and adversarial cases. What has and has not yet been exercised against live orgs and a live Claude Code session is listed plainly in [docs/VERIFICATION.md](docs/VERIFICATION.md). Read it before relying on Orgtomo for real work.
+Version 0.4.0. Coming from 0.3: upgrade the workspace once, see [docs/MIGRATION.md](docs/MIGRATION.md). Every released version keeps its own branch (`release/v0.1.0` to `release/v0.4.0`), so any of them can be installed by name. The engine, guards and gates are covered by an offline test suite that includes a complete ticket and adversarial cases. What has and has not yet been exercised against live orgs and a live Claude Code session is listed plainly in [docs/VERIFICATION.md](docs/VERIFICATION.md). Read it before relying on Orgtomo for real work.
+
+| Area | State in 0.4.0 |
+|---|---|
+| Engine, gates, guards, org map, control panel | Covered by the offline suite: 519 tests on Node.js 22 and 24, run on every pull request |
+| Independent review | Four reviewers who had not written the code tried to break 0.4.0 before release. Every finding was repaired or is written down as a limit ([CHANGELOG.md](CHANGELOG.md)) |
+| A real Salesforce org | What 0.4 adds was not run against a real org. The read-only checks of earlier versions are listed with their dates |
+| A real coding-agent session | Not yet. The files for every host are generated and tested offline |
+| A real browser | Not yet for the 0.4 screens |
+
+The full list, with what each item was tested with and what could differ, is [docs/VERIFICATION.md](docs/VERIFICATION.md).
+
+### Versions
+
+| Version | Date | Install it by name |
+|---|---|---|
+| 0.4.0 | 2026-12-24 | `npm install -g github:khadda-ai/orgtomo#release/v0.4.0` |
+| 0.3.0 | 2026-12-22 | `npm install -g github:khadda-ai/orgtomo#release/v0.3.0` |
+| 0.2.0 | 2026-11-21 | `npm install -g github:khadda-ai/orgtomo#release/v0.2.0` |
+| 0.1.0 | 2026-11-20 | `npm install -g github:khadda-ai/orgtomo#release/v0.1.0` |
+
+Orgtomo follows [Semantic Versioning](https://semver.org). Before 1.0 a minor version may change behaviour; every such change is listed under "Changed" in the [changelog](CHANGELOG.md) and in the upgrade guide. How a version is cut is in [docs/RELEASING.md](docs/RELEASING.md).
+
+## Questions people ask
+
+**Does Orgtomo deploy to production?** No. It builds and tests in your dev sandbox. For every other org it prepares a deploy pack and waits for you. By default production is not even contacted.
+
+**Can I try it without a Salesforce org?** Yes. `orgtomo demo <folder>` makes a demo project on two simulated orgs. See above.
+
+**Does it need Claude Code?** It is written for Claude Code. It also writes the files for Codex, Cursor, GitHub Copilot and Antigravity from each vendor's documentation. No host was run in a real session for this release; [docs/HOSTS.md](docs/HOSTS.md) says exactly what was tested.
+
+**Where does my org data go?** The engine stores what it reads in your workspace folder, on your machine. It has no server. Your coding agent sends what it works on to its own model provider, as it does without Orgtomo; by default, query results are masked before an agent sees them ([docs/SAFETY.md](docs/SAFETY.md)).
+
+**What does it cost?** Nothing. Orgtomo is MIT-licensed. The usage of your coding agent is your own.
+
+**How do I know what it really checked?** Every ticket has a story page with each claim next to its evidence, and the engine's own checks say PASS, FAIL or HOLD. For Orgtomo itself, [docs/VERIFICATION.md](docs/VERIFICATION.md) lists what was tested and what was not.
 
 ## Documentation
+
+Start with the [documentation index](docs/README.md): it groups the pages by what you want to do.
 
 - [Setup](docs/SETUP.md)
 - [Architecture](docs/ARCHITECTURE.md)
@@ -191,14 +285,23 @@ Version 0.4.0. Coming from 0.3: upgrade the workspace once, see [docs/MIGRATION.
 - [Configuration](docs/CONFIGURATION.md)
 - [Commands](docs/COMMANDS.md)
 - [Verification status](docs/VERIFICATION.md)
+- [How a version is released](docs/RELEASING.md)
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Pull requests target `develop`.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Pull requests target `develop`. Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Support
+
+Questions, bug reports and ideas go through the issue forms of this repository. [SUPPORT.md](SUPPORT.md) says where each kind belongs and what to include.
 
 ## Security
 
 See [SECURITY.md](SECURITY.md) for how to report a vulnerability, and [docs/SAFETY.md](docs/SAFETY.md) for what the guards do and do not protect against.
+
+## Maintainers
+
+Orgtomo is built and maintained by Khadda AI Labs.
 
 ## License
 
