@@ -37,6 +37,11 @@ capabilities:
       - mcp__playwright__browser_evaluate
       - mcp__playwright__browser_run_code_unsafe
       - mcp__playwright__browser_file_upload
+      # the same for Claude in Chrome (opt-in, safety.yaml); the engine also keeps its own list of the tools that are open there
+      - mcp__claude-in-chrome__javascript_tool
+      - mcp__claude-in-chrome__file_upload
+      - mcp__claude-in-chrome__upload_image
+      - mcp__claude-in-chrome__request_credentials
   meetings.read:
     provider: granola
     tools:

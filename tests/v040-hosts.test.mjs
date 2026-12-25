@@ -1891,3 +1891,50 @@ test('guards: the body of a shell function is judged like the commands it holds,
     assert.deepEqual(analyze('function g { git push origin main; }; g').segments.map((s) => s.argv.join(' ')).filter(Boolean), ['git push origin main', 'g']);
   } finally { cleanup(ws); }
 });
+
+// ------------------------------------------------------------------ Claude in Chrome, once it is switched on
+
+test('MCP guard: Claude in Chrome is open by tool name only, and what is typed there passes the data guard', () => {
+  const ws = makeWorkspace({ overrides: { safety: { browser: { claude_in_chrome: true } } } });
+  const { root, cfg } = ws;
+  try {
+    assert.equal(cfg.safety.browser.claude_in_chrome, true);
+    const C = 'mcp__claude-in-chrome__';
+    const call = (tool, input, extra = {}) => checkMcp(`${C}${tool}`, input, { cfg, root, agent: 'tester', ...extra });
+    const SANDBOX = 'https://testco--dev.sandbox.my.salesforce.com/lightning/o/Case/list';
+    const PROD = 'https://testco.my.salesforce.com/';
+    // never, whoever asks: page scripting, uploads, the password manager, a tool this guard does not know
+    for (const [tool, input] of [['javascript_tool', { action: 'javascript_exec', text: `location.href='${PROD}'` }], ['file_upload', { paths: ['/etc/hosts'] }], ['upload_image', { imageId: 'x' }], ['request_credentials', {}], ['read_network_requests', {}], ['switch_browser', {}], ['some_new_tool', {}]]) {
+      const r = call(tool, input);
+      assert.equal(r.decision, 'deny', tool);
+      assert.match(r.reason, /never list|not on the list of Claude in Chrome tools/);
+    }
+    // what is typed passes the data guard, as it does in the other browser
+    assert.match(checkMcp('mcp__playwright__browser_type', { element: 'Email', ref: 'e1', text: 'jane.doe@realcustomer.com' }, { cfg, root, agent: 'tester' }).reason, /Data guard/, 'control');
+    for (const [tool, input] of [['form_input', { ref: 'ref_1', value: 'jane.doe@realcustomer.com' }], ['computer', { action: 'type', text: 'jane.doe@realcustomer.com' }], ['computer', { action: 'key', text: 'jane.doe@realcustomer.com' }]]) {
+      assert.match(call(tool, input).reason, /Data guard/, `${tool} ${input.action || ''}`);
+    }
+    // the fence against production holds for every way to send the tab somewhere, with the other guards off too
+    for (const guardsOff of [false, true]) {
+      assert.equal(call('navigate', { url: PROD }, { guardsOff }).decision, 'deny', 'control');
+      assert.equal(call('browser_batch', { actions: [{ name: 'find', input: { query: 'x' } }, { name: 'navigate', input: { url: PROD } }] }, { guardsOff }).decision, 'deny');
+      assert.equal(call('computer', { action: 'type', text: PROD }, { guardsOff }).decision, 'deny');
+      assert.equal(call('form_input', { ref: 'ref_1', value: 'testco.my.salesforce.com/secur/frontdoor.jsp' }, { guardsOff }).decision, 'deny');
+    }
+    // one batch is judged call by call
+    assert.equal(call('browser_batch', { actions: [{ name: 'navigate', input: { url: SANDBOX } }, { name: 'javascript_tool', input: { action: 'javascript_exec', text: '1' } }] }).decision, 'deny');
+    assert.match(call('browser_batch', { actions: [{ name: 'computer', input: { action: 'type', text: 'jane.doe@realcustomer.com' } }] }).reason, /Data guard/);
+    assert.equal(call('browser_batch', { actions: 'not a list' }).decision, 'deny');
+    // the ordinary work of a UI check stays open, for the two roles that may use this browser
+    const OPEN = [['navigate', { url: SANDBOX }], ['read_page', {}], ['find', { query: 'Save' }], ['get_page_text', {}], ['computer', { action: 'left_click', ref: 'ref_3' }], ['computer', { action: 'screenshot' }], ['computer', { action: 'type', text: 'Printer is broken' }], ['computer', { action: 'key', text: 'Return' }],
+      ['form_input', { ref: 'ref_1', value: 'Orgtomo test case' }], ['form_input', { ref: 'ref_2', value: 'tester+2@example.com' }], ['tabs_context_mcp', {}], ['tabs_create_mcp', {}], ['read_console_messages', {}], ['resize_window', { preset: 'desktop' }],
+      ['browser_batch', { actions: [{ name: 'navigate', input: { url: SANDBOX } }, { name: 'computer', input: { action: 'left_click', ref: 'ref_3' } }, { name: 'computer', input: { action: 'type', text: 'hello' } }] }]];
+    for (const [tool, input] of OPEN) { const r = call(tool, input); assert.equal(r.decision, 'allow', `${tool} ${JSON.stringify(input).slice(0, 60)} (${r.reason})`); }
+    assert.equal(call('read_page', {}, { agent: 'builder' }).decision, 'deny', 'only the Reproducer and the Tester');
+    assert.equal(checkMcp(`${C}read_page`, {}, { cfg: makeCfgOff(cfg), root, agent: 'tester' }).decision, 'deny', 'off by default');
+    // the shipped never list names the tools too, so a workspace that reads it says the same
+    const never = Object.values(loadDefault('capabilities').capabilities).flatMap((c) => c.never || []);
+    for (const t of ['javascript_tool', 'file_upload', 'upload_image']) assert.ok(never.includes(`${C}${t}`), t);
+  } finally { cleanup(ws); }
+});
+const makeCfgOff = (cfg) => ({ ...cfg, safety: { ...cfg.safety, browser: { ...cfg.safety.browser, claude_in_chrome: false } } });
