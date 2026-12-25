@@ -55,6 +55,11 @@ export function doctor(root, { orgs = false } = {}) {
   if (errors.length) { for (const e of errors) add('config', 'fail', e, 'Edit the file under orgtomo.config/ or use the UI.'); return { ok: false, checks }; }
   add('config', 'ok', `Configuration is valid: ${orgNames(cfg).length} org(s), build org "${cfg.pipeline.build_org}", Brain base "${cfg.pipeline.brain_base}".`);
   for (const w of warnings) add('config', 'warn', w);
+  add('rules', 'info', `Loop limit ${loopMax(cfg)} (hard cap 3). Human approval after: ${approvalStages(cfg).join(', ')}. E-mail mode: ${cfg.safety.email_mode}. Test addresses allowed: ${(cfg.safety.allowed_emails || []).length}, test phone numbers allowed: ${(cfg.safety.allowed_phones || []).length}.`);
+
+  const sf = spawnSync(process.env.ORGTOMO_SF_BIN || 'sf', ['--version'], { encoding: 'utf8' });
+  add('sf-cli', sf.status === 0 ? 'ok' : 'fail', sf.status === 0 ? `Salesforce CLI: ${sf.stdout.trim().split('\n')[0]}` : 'Salesforce CLI (sf) not found.', sf.status === 0 ? undefined : 'Install the Salesforce CLI and log in to each org with its alias.');
+
   // A workspace's own stages.yaml replaces the shipped stage machine as a whole. What it leaves out is named, stage by stage.
   try {
     const gaps = stageGaps(root);
@@ -63,10 +68,6 @@ export function doctor(root, { orgs = false } = {}) {
     for (const x of gaps.stages) add(`stages:${x.stage}`, 'warn', `Your own stages.yaml: stage "${x.stage}" does not run the gate(s) ${x.missing.join(', ')}. This version runs them in that stage; their checks do not apply to your tickets.`, fix);
     for (const x of gaps.absent) add(`stages:${x.stage}`, 'warn', `Your own stages.yaml has no stage "${x.stage}". This version has it, with the gate(s) ${x.gates.join(', ')}.`, fix);
   } catch (e) { add('stages', 'fail', `Your own stages.yaml cannot be read: ${e.message}`, 'Correct orgtomo.config/stages.yaml, or remove it to use the shipped stage machine.'); }
-  add('rules', 'info', `Loop limit ${loopMax(cfg)} (hard cap 3). Human approval after: ${approvalStages(cfg).join(', ')}. E-mail mode: ${cfg.safety.email_mode}. Test addresses allowed: ${(cfg.safety.allowed_emails || []).length}, test phone numbers allowed: ${(cfg.safety.allowed_phones || []).length}.`);
-
-  const sf = spawnSync(process.env.ORGTOMO_SF_BIN || 'sf', ['--version'], { encoding: 'utf8' });
-  add('sf-cli', sf.status === 0 ? 'ok' : 'fail', sf.status === 0 ? `Salesforce CLI: ${sf.stdout.trim().split('\n')[0]}` : 'Salesforce CLI (sf) not found.', sf.status === 0 ? undefined : 'Install the Salesforce CLI and log in to each org with its alias.');
 
   const stale = [];
   for (const [name, def] of Object.entries(cfg.agents.agents)) {
