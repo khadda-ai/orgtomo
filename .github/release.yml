@@ -1,0 +1,24 @@
+# Groups of the automatic release notes ("Generate release notes" on GitHub).
+# A pull request is sorted by its labels. The written notes of a version come from CHANGELOG.md.
+changelog:
+  exclude:
+    labels: ["release", "wontfix", "duplicate", "invalid"]
+  categories:
+    - title: "Changes that break a habit"
+      labels: ["breaking-change"]
+    - title: "Security"
+      labels: ["type:security"]
+    - title: "Features"
+      labels: ["type:feature", "enhancement"]
+    - title: "Fixes"
+      labels: ["type:bug", "bug"]
+    - title: "Performance"
+      labels: ["type:perf"]
+    - title: "Documentation"
+      labels: ["type:docs", "documentation"]
+    - title: "Tests and CI"
+      labels: ["type:test", "type:ci", "github_actions"]
+    - title: "Dependencies"
+      labels: ["dependencies"]
+    - title: "Other changes"
+      labels: ["*"]

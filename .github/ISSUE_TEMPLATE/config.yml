@@ -1,5 +1,11 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Documentation
+    url: https://github.com/khadda-ai/orgtomo/blob/main/docs/README.md
+    about: Setup, commands, the safety model and what was verified.
+  - name: Where to get help
+    url: https://github.com/khadda-ai/orgtomo/blob/main/SUPPORT.md
+    about: Which kind of question goes where, and what to include.
   - name: Security report
     url: https://github.com/khadda-ai/orgtomo/security/advisories/new
     about: Report a vulnerability privately.

@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for looking at Orgtomo. This project handles access to Salesforce orgs, so changes are reviewed with safety first.
+Thank you for looking at Orgtomo. This project handles access to Salesforce orgs, so changes are reviewed with safety first. Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Before you start
 
@@ -25,7 +25,7 @@ Node.js 22.16 or newer. There are no dependencies to install.
 - Branch names: `feat/...`, `fix/...`, `docs/...`, `chore/...`.
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org): `fix(policy): deny sf commands piped through tee`.
 - One logical change per pull request. Keep it reviewable in about fifteen minutes.
-- Topic branches are squash-merged into `develop`; releases are merged from `develop` to `main` with a merge commit and tagged `vX.Y.Z`.
+- Topic branches are squash-merged into `develop`; releases are merged from `develop` to `main` with a merge commit and tagged `vX.Y.Z`. Every version keeps its own branch `release/vX.Y.Z`. The whole path is in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## What a good change includes
 
