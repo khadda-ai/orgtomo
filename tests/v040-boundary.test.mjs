@@ -600,3 +600,58 @@ test('projects: an org name is a name of this workspace, never a path: nothing o
     assert.equal(drifted.isError, true, 'in strict mode on a host nobody verified, a command that writes is not run');
   } finally { delete process.env.ORGTOMO_MCP_MODE; use(a); cleanup(a); use(b); cleanup(b); }
 });
+
+// ------------------------------------------------------------------ what a failed call says
+
+test('logins and production: the text of a failed CLI call is cleaned before it leaves the one place that starts the CLI', async () => {
+  const { runSf, safeCliText } = await import('../engine/lib/sfcli.js');
+  const { callTyped } = await import('../engine/lib/hosts/tools.js');
+  const SECRET = '00D5g000004XyZ1!AQEAQJ3xNotARealSessionValueForTestsOnly.abc';
+  const WHO = 'jordan.admin@other-company.example';
+  const said = `Session expired or invalid for ${WHO}: sid=${SECRET} retry at https://acme.my.salesforce.com/secur/frontdoor.jsp?sid=${SECRET}&retURL=%2Fhome or with otp=998877 and Authorization: Bearer ${SECRET}`;
+  // the rule itself: values go, the words a person needs stay
+  const clean = safeCliText(said);
+  for (const gone of [SECRET, 'AQEAQJ3x', WHO, 'jordan', '998877', 'frontdoor.jsp', 'retURL']) assert.ok(!clean.includes(gone), `"${gone}" is still in: ${clean}`);
+  assert.match(clean, /^Session expired or invalid for j\*\*\*\.a\*\*\*@o\*\*\*\.example: /, 'the words stay, and the user name keeps its shape only');
+  assert.match(clean, /https:\/\/acme\.my\.salesforce\.com \[login link removed\]/, 'which org the link was for is still readable');
+  for (const [text, gone] of [
+    [`{"accessToken":"${SECRET}","instanceUrl":"https://acme.my.salesforce.com"}`, SECRET], [`access_token: ${SECRET}`, SECRET], [`refresh token = 5Aep861NotARealRefreshValueForTestsOnly.xyz`, '5Aep861'],
+    [`Sfdx Auth Url force://PlatformCLI::5Aep861NotARealRefreshValueForTestsOnly@acme.my.salesforce.com`, '5Aep861'], [`a session ${SECRET} in the middle of a line`, 'AQEAQJ3x'], [`client_secret=1234567890ABCDEF`, '1234567890ABCDEF'],
+    [`Cookie: sid=${SECRET}; other=1`, 'AQEAQJ3x'], [`password: Hunter2Invented!`, 'Hunter2'], [`sessionId=${SECRET}`, 'AQEAQJ3x'],
+  ]) assert.ok(!safeCliText(text).includes(gone), `${text.slice(0, 40)} -> ${safeCliText(text)}`);
+  // a message with nothing to hide is handed on as it is, and so are the words the engine reads in a message
+  for (const plain of ["INVALID_FIELD: No such column 'Foo__c' on entity 'Case'", 'No authorization information found for t-dev.', 'The org cannot be found: expired access/refresh token', 'REQUEST_LIMIT_EXCEEDED: TotalRequests Limit exceeded.', 'sObject type Parcel__c is not supported', 'Deploy failed: 2 component(s), see https://help.example.test/articles/deploy for the list', '']) assert.equal(safeCliText(plain), plain);
+  assert.equal(safeCliText(null), '');
+
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  const key = 'SEC-9';
+  try {
+    // a CLI that fails with such a text: once as the JSON the CLI prints, once as plain text on its error output
+    const wrap = path.join(root, '_orgs', 'sf-wrap.mjs');
+    fs.writeFileSync(wrap, `#!/usr/bin/env node\nimport { spawnSync } from 'node:child_process';\nconst a = process.argv.slice(2);\nconst said = ${JSON.stringify(said)};\nif (a.some((x) => /FROM Account/.test(x))) { process.stdout.write(JSON.stringify({ status: 1, name: 'ERROR_HTTP_401', message: said })); process.exit(1); }\nif (a.some((x) => /FROM Contact/.test(x))) { process.stderr.write('Error (1): ' + said + '\\n'); process.exit(1); }\nconst r = spawnSync(process.execPath, [${JSON.stringify(path.join(HERE, 'fixtures', 'fake-sf.mjs'))}, ...a], { stdio: 'inherit' });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
+    process.env.ORGTOMO_SF_BIN = wrap;
+    for (const from of ['Account', 'Contact']) {
+      const r = runSf(['data', 'query', '--query', `SELECT Id FROM ${from} LIMIT 1`, '--target-org', 't-dev']);
+      assert.equal(r.ok, false);
+      assert.match(r.message, /Session expired or invalid/, from);
+      for (const gone of [SECRET, 'AQEAQJ3x', WHO, '998877']) assert.ok(!JSON.stringify(r).includes(gone), `${from}: "${gone}" left runSf`);
+    }
+    // and so it reaches nothing that is built on it: the error an agent sees, the ticket, the learning log, the pages, an MCP answer
+    T.openTicket(root, cfg, { key });
+    let err = null;
+    for (let i = 0; i < 2; i++) { try { O.query(root, cfg, { org: 'dev', soql: 'SELECT Id FROM Account LIMIT 1', key, actor: 'tester' }); } catch (e) { err = e; T.noteToolFailure(root, cfg, key, 'org query', e); } }
+    assert.equal(err.code, 'SF_ERROR');
+    assert.match(err.message, /Query failed on "dev": Session expired or invalid/);
+    const t = T.loadTicket(root, key);
+    assert.equal(t.status, 'blocked');
+    assert.match(JSON.stringify(t.await), /Session expired or invalid/, 'the reason of the block still says what failed');
+    const answers = [err.message, JSON.stringify(t), callTyped('orgtomo_status', { ticket: key }, { root, cfg }).content[0].text, callTyped('orgtomo_work_queue', {}, { root, cfg }).content[0].text];
+    for (const text of answers) for (const gone of [SECRET, 'AQEAQJ3x', WHO, '998877']) assert.ok(!text.includes(gone), `"${gone}" in ${text.slice(0, 80)}`);
+    closeStore(root);
+    const hits = [];
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (!['_orgs', 'source', '_home'].includes(e.name)) walk(p); } else { const s = fs.readFileSync(p).toString('latin1'); for (const gone of ['AQEAQJ3x', WHO, '998877']) if (s.includes(gone)) hits.push(`${gone} in ${path.relative(root, p)}`); } } };
+    walk(root);
+    assert.deepEqual(hits, [], 'no file of the workspace holds the session value, the code or the user name of the message');
+  } finally { cleanup(ws); }
+});

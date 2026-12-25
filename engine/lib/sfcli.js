@@ -13,6 +13,8 @@ import { spawnSync } from 'node:child_process';
 import { orgtomoHome, projectOf } from './scope.js';
 import { hasStore } from './store.js';
 import { fail } from './util.js';
+import { safeText, findBlocked } from './browser/proof.js';
+import { scanText, maskAddress } from './guards/data.js';
 
 const PASS = new Set(['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TZ', 'TERM', 'TMPDIR', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'ComSpec', 'PATHEXT', 'HOMEDRIVE', 'HOMEPATH',
   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_OPTIONS', 'NODE_PATH', 'NVM_DIR', 'NVM_BIN', 'FORCE_COLOR', 'NO_COLOR']);
@@ -40,6 +42,42 @@ export function authHome(root, cfg, orgName) {
   return dir;
 }
 
+// What a failed call says goes a long way: into the error an agent reads, the reason a ticket is blocked with, the
+// learning log, the pages of the vault and the answers of the MCP server. So it is cleaned here, once, before it
+// leaves this file. The work is done by what the engine already has: safeText() (browser/proof.js) for links and for
+// session values written as name=value, scanText() and maskAddress() (guards/data.js) for user names that are
+// addresses, and findBlocked() (browser/proof.js) as the last check. Three shapes that those do not take out by
+// themselves are named here, and nowhere else.
+/** A session id as the org hands it out: the org id, "!", then the secret part. */
+const SESSION_ID = /\b00D[A-Za-z0-9]{12,15}![A-Za-z0-9._-]{8,}/g;
+/** "Bearer <value>" and "OAuth <value>" of an Authorization header. */
+const BEARER = /\b(Bearer|OAuth)\s+[A-Za-z0-9._!~+/=-]{8,}/g;
+/** A secret written with its name: accessToken: "...", refresh token = ..., client_secret=..., password: ... (as JSON, as a header, or in a sentence). */
+const NAMED = /\b(access[_ -]?token|refresh[_ -]?token|id[_ -]?token|session[_ -]?id|client[_ -]?secret|sfdx[_ -]?auth[_ -]?url|password|passwd|sid|otp)\b(["']?\s*[:=]\s*["']?)[^\s"',;&}]+/gi;
+/** The login address the CLI can print for an org. It starts with the scheme "force" and holds the client, its secret and the refresh token before the host. */
+const AUTH_URL = /\bforce:\/\/[^\s"'<>]+/g;
+const REMOVED = '[removed]';
+
+/**
+ * The text of a CLI message, made safe to keep, show and hand on. Values are taken out; the words stay, so a person
+ * (and the engine, which reads words such as "expired" in a message) can still see what failed.
+ *   - a session id, a bearer value, an access or refresh token, a password, a one-time code: removed
+ *   - a link: its query string is dropped; of a login link only the host stays
+ *   - a user name in the shape of an address: masked (j***.d***@c***.com)
+ * A text that still looks like a session value after that is not handed on at all.
+ * @param {unknown} text
+ * @param {number} [max] the most characters to keep
+ * @returns {string}
+ */
+export function safeCliText(text, max = 4000) {
+  if (text === undefined || text === null || text === '') return '';
+  let out = String(text).replace(AUTH_URL, '[login link removed]').replace(SESSION_ID, REMOVED);
+  out = safeText(out, Infinity).replace(BEARER, `$1 ${REMOVED}`).replace(NAMED, `$1$2${REMOVED}`);
+  for (const f of scanText(out, {})) if (f.type === 'email') out = out.split(f.value).join(maskAddress(f.value));
+  if (findBlocked(out).some((b) => ['cookie', 'session-url', 'token'].includes(b.kind))) return 'The CLI gave a message that holds what looks like a session value. The message is not kept or shown. Run the command yourself to read it.';
+  return out.slice(0, max);
+}
+
 /**
  * Run the Salesforce CLI and return its parsed JSON result.
  * @param {string[]} args
@@ -51,8 +89,9 @@ export function runSf(args, { cwd, home } = {}) {
   if (res.error) fail(`Could not run the Salesforce CLI ("${bin}"): ${res.error.message}. Is it installed and on PATH?`, 'NO_SF');
   let json;
   try { json = JSON.parse(res.stdout); } catch { json = null; }
-  if (!json) return { ok: false, status: res.status ?? 1, message: (res.stderr || res.stdout || '').trim().slice(0, 2000), result: null };
-  return { ok: json.status === 0 && res.status === 0, status: json.status, message: json.message || '', name: json.name, result: json.result ?? null };
+  // the message is cleaned before it leaves this function: see safeCliText
+  if (!json) return { ok: false, status: res.status ?? 1, message: safeCliText((res.stderr || res.stdout || '').trim(), 2000), result: null };
+  return { ok: json.status === 0 && res.status === 0, status: json.status, message: safeCliText(json.message), name: typeof json.name === 'string' ? safeCliText(json.name, 200) : json.name, result: json.result ?? null };
 }
 
 /** A runner bound to one workspace: it picks the login folder of the org it is asked about. */
