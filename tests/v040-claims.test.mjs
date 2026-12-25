@@ -7,10 +7,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { makeWorkspace, cleanup, fakeState, HERE } from './helpers.mjs';
+import { driver } from './fixtures/delivery.mjs';
 import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
+import * as R from '../engine/lib/retention.js';
 import { addEvidence } from '../engine/lib/evidence.js';
-import { assertClaim, acceptanceStatus, dependenciesOf, queryShape } from '../engine/lib/claims.js';
+import { evidenceDir } from '../engine/lib/receipts.js';
+import { assertClaim, acceptanceStatus, dependenciesOf, queryShape, claimStands, getClaim, settleFlake } from '../engine/lib/claims.js';
 import { closeStore } from '../engine/lib/store.js';
 
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
@@ -321,4 +324,141 @@ test('claims: a test run that did not complete does not show how a whole class e
     fakeState(ws, { failing_tests: [], test_timeout: true });
     held(whole(O.apexTest(ws.root, ws.cfg, { org: 'dev', classes: ['CaseServiceTest'], key: 'RUN-1', actor: 'tester' }).evidence), /did not succeed, so nothing was observed/);
   } finally { cleanup(ws); }
+});
+
+// ------------------------------------------------------------------ a pass rests on a receipt that is still the one recorded
+
+const payloadOf = (ws, key, id) => path.join(evidenceDir(ws.root, key), `${id}.json`);
+const at = (iso, fn) => { process.env.ORGTOMO_NOW = iso; try { return fn(); } finally { delete process.env.ORGTOMO_NOW; } };
+
+test('claims: a pass whose saved result was changed or is gone no longer counts for its criterion', () => {
+  const ws = makeWorkspace();
+  try {
+    builtTicket(ws, 'STD-1');
+    caseIs(ws, { Subject: 'Printer', Status: 'New' });
+    const ac = (id) => acceptanceStatus(ws.root, 'STD-1', { org: 'dev' }).find((a) => a.id === id);
+    const first = read(ws, 'STD-1');
+    const second = read(ws, 'STD-1');
+    const c1 = claim(ws, 'STD-1', { acceptance: 'AC1', subject: CASE, field: 'Status', operator: 'equals', expected: 'New', receipt: first.evidence });
+    const c2 = claim(ws, 'STD-1', { acceptance: 'AC2', subject: CASE, field: 'Subject', operator: 'not_null', receipt: second.evidence });
+    assert.deepEqual([c1.outcome, c2.outcome], ['PASS', 'PASS']);
+    assert.deepEqual(claimStands(ws.root, 'STD-1', c1), { ok: true });
+    assert.deepEqual(ac('AC1'), { id: 'AC1', outcome: 'PASS', claims: [c1.id], revoked: [], earlier: [] }, 'a criterion whose checks all stand reads as before');
+    // somebody edits the saved result after the check
+    const file = payloadOf(ws, 'STD-1', first.evidence);
+    const original = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, original.replace('"Status": "New"', '"Status": "Closed"'));
+    const edited = claimStands(ws.root, 'STD-1', c1);
+    assert.deepEqual([edited.ok, edited.retained], [false, false]);
+    assert.match(edited.why, new RegExp(`the saved result of ${first.evidence} was changed after it was recorded`));
+    assert.deepEqual([ac('AC1').outcome, ac('AC1').not_standing.map((x) => x.id)], ['HOLD', [c1.id]]);
+    assert.match(ac('AC1').not_standing[0].why, /was changed after it was recorded/);
+    assert.equal(ac('AC2').outcome, 'PASS', 'a check that rests on another receipt is not touched');
+    // or removes it
+    fs.rmSync(file);
+    assert.match(claimStands(ws.root, 'STD-1', c1).why, new RegExp(`the saved result of ${first.evidence} is missing`));
+    assert.equal(ac('AC1').outcome, 'HOLD');
+    // what was concluded then stays on record as it was; it just does not count
+    assert.deepEqual([getClaim(ws.root, 'STD-1', c1.id).outcome, getClaim(ws.root, 'STD-1', c1.id).status], ['PASS', 'current']);
+    // putting the very same result back makes the receipt whole again
+    fs.writeFileSync(file, original);
+    assert.equal(ac('AC1').outcome, 'PASS');
+    fs.rmSync(file);
+    // the way on: observe again and assert again. The new check takes the place of the one that lost its receipt.
+    const again = claim(ws, 'STD-1', { acceptance: 'AC1', subject: CASE, field: 'Status', operator: 'equals', expected: 'New', receipt: read(ws, 'STD-1').evidence });
+    assert.equal(again.outcome, 'PASS');
+    assert.deepEqual([ac('AC1').outcome, ac('AC1').claims, getClaim(ws.root, 'STD-1', c1.id).status], ['PASS', [again.id], 'superseded']);
+    // a failing check is not made to go away by removing its receipt
+    caseIs(ws, { Subject: 'Printer', Status: 'Closed' });
+    const bad = read(ws, 'STD-1');
+    const red = claim(ws, 'STD-1', { acceptance: 'AC1', subject: CASE, field: 'Status', operator: 'equals', expected: 'New', receipt: bad.evidence });
+    assert.equal(red.outcome, 'FAIL');
+    fs.rmSync(payloadOf(ws, 'STD-1', bad.evidence));
+    assert.equal(ac('AC1').outcome, 'FAIL');
+    // a count of zero rests on its control as well
+    fakeState(ws, { queries: { ...stateOf(ws).queries, "FROM Case WHERE Priority = 'Urgent'": [] } });
+    const zero = ask(ws, 'STD-1', "SELECT Id FROM Case WHERE Priority = 'Urgent' LIMIT 5");
+    const control = ask(ws, 'STD-1', 'SELECT Id FROM Case LIMIT 1');
+    const none = claim(ws, 'STD-1', { subject: 'query:Case', where: "Priority = 'Urgent'", operator: 'count_equals', expected: 0, receipt: zero.evidence, control: control.evidence, critical: false });
+    assert.equal(none.outcome, 'PASS');
+    fs.rmSync(payloadOf(ws, 'STD-1', control.evidence));
+    assert.match(claimStands(ws.root, 'STD-1', none).why, new RegExp(`the saved result of ${control.evidence} is missing`));
+  } finally { cleanup(ws); }
+});
+
+test('claims: a flaky failure cannot be settled against a pass that lost its receipt', () => {
+  const ws = makeWorkspace();
+  try {
+    builtTicket(ws, 'STD-2');
+    const base = { acceptance: 'AC1', subject: CASE, field: 'Status', operator: 'equals', expected: 'New' };
+    caseIs(ws, { Subject: 'Printer', Status: 'Closed' });
+    const red = claim(ws, 'STD-2', { ...base, receipt: read(ws, 'STD-2').evidence });
+    caseIs(ws, { Subject: 'Printer', Status: 'New' });
+    const seen = read(ws, 'STD-2');
+    const green = claim(ws, 'STD-2', { ...base, receipt: seen.evidence });
+    assert.deepEqual([red.outcome, green.outcome], ['FAIL', 'PASS']);
+    fs.rmSync(payloadOf(ws, 'STD-2', seen.evidence));
+    assert.throws(() => settleFlake(ws.root, 'STD-2', red.id, { reason: 'Another user closed the case between the two reads.' }), (e) => e.code === 'NOT_A_FLAKE');
+    assert.equal(getClaim(ws.root, 'STD-2', red.id).status, 'current');
+  } finally { cleanup(ws); }
+});
+
+test('claims: a result removed by retention is history: it keeps a closed ticket as it was and passes nothing on an open one', () => {
+  const ws = makeWorkspace();
+  try {
+    builtTicket(ws, 'STD-3');
+    caseIs(ws, { Subject: 'Printer', Status: 'New' });
+    const seen = read(ws, 'STD-3');
+    const c = claim(ws, 'STD-3', { acceptance: 'AC1', subject: CASE, field: 'Status', operator: 'equals', expected: 'New', receipt: seen.evidence });
+    assert.equal(c.outcome, 'PASS');
+    // the ticket is closed, and long after that a person lets retention remove the saved results
+    const closed = T.loadTicket(ws.root, 'STD-3');
+    T.persist(ws.root, { ...closed, status: 'done', stage: 'done', history: [...(closed.history || []), { at: '2026-12-01T10:00:00.000Z', event: 'done' }] });
+    const cfg = { ...ws.cfg, pipeline: { ...ws.cfg.pipeline, retention: { closed_ticket_days: 30 } } };
+    const plan = at('2027-06-01T00:00:00.000Z', () => R.plan(ws.root, cfg));
+    assert.ok(plan.remove.some((x) => x.evidence === seen.evidence), JSON.stringify(plan.keep));
+    at('2027-06-01T00:00:00.000Z', () => R.apply(ws.root, cfg, { digest: plan.digest }));
+    assert.ok(!fs.existsSync(payloadOf(ws, 'STD-3', seen.evidence)));
+    const st = claimStands(ws.root, 'STD-3', c);
+    assert.deepEqual([st.ok, st.retained], [false, true], 'a receipt without its saved result cannot stand behind a claim');
+    assert.match(st.why, /removed by retention on 2027-06-01.*stays as history/);
+    const done = acceptanceStatus(ws.root, 'STD-3').find((a) => a.id === 'AC1');
+    assert.deepEqual([done.outcome, done.history, done.not_standing], ['PASS', [c.id], undefined], 'the closed ticket still reads as it ended, marked as history');
+    // the same ticket, open again: history proves nothing now
+    T.persist(ws.root, { ...T.loadTicket(ws.root, 'STD-3'), status: 'running', stage: 'test' });
+    const open = acceptanceStatus(ws.root, 'STD-3').find((a) => a.id === 'AC1');
+    assert.deepEqual([open.outcome, open.not_standing.map((x) => x.id), open.history], ['HOLD', [c.id], undefined]);
+    assert.match(open.not_standing[0].why, /removed by retention/);
+    // a saved result that is simply gone on a closed ticket is not history: nobody recorded that it was removed
+    builtTicket(ws, 'STD-4');
+    const other = read(ws, 'STD-4');
+    claim(ws, 'STD-4', { acceptance: 'AC1', subject: CASE, field: 'Status', operator: 'equals', expected: 'New', receipt: other.evidence });
+    T.persist(ws.root, { ...T.loadTicket(ws.root, 'STD-4'), status: 'done', stage: 'done' });
+    fs.rmSync(payloadOf(ws, 'STD-4', other.evidence));
+    assert.equal(acceptanceStatus(ws.root, 'STD-4').find((a) => a.id === 'AC1').outcome, 'HOLD');
+  } finally { cleanup(ws); }
+});
+
+test('claim-proof gate: the test stage does not pass on a check whose saved result was removed after the check', () => {
+  const run = (tamper) => {
+    const ws = makeWorkspace();
+    try {
+      const d = driver(ws, 'STG-1', { type: 'bug' });
+      d.open(); d.understand(); d.repro(); d.plan(); d.build();
+      let victim = null;
+      const r = d.test({ expectPass: false, mutate: (report, cov, { run: testRun }) => {
+        victim = report.results[0].checks.map((id) => getClaim(ws.root, 'STG-1', id)).find((c) => c.receipt !== testRun && c.acceptance === 'AC1' && c.outcome === 'PASS');
+        if (tamper) fs.rmSync(payloadOf(ws, 'STG-1', victim.receipt));
+      } });
+      const ac1 = acceptanceStatus(ws.root, 'STG-1', { org: 'dev' }).find((a) => a.id === 'AC1');
+      return { passed: r.passed, failed: (r.failed || []).map((f) => [f.id, f.details.join(' | ')]), victim, ac1, lostReceipts: (ac1.not_standing || []).map((x) => getClaim(ws.root, 'STG-1', x.id).receipt) };
+    } finally { cleanup(ws); }
+  };
+  const control = run(false);
+  assert.deepEqual([control.passed, control.ac1.outcome], [true, 'PASS'], JSON.stringify(control.failed));
+  const gone = run(true);
+  assert.equal(gone.passed, false, 'a receipt without its saved result cannot stand behind a passing verdict');
+  assert.equal(gone.ac1.outcome, 'HOLD');
+  assert.ok(gone.ac1.not_standing.some((x) => x.id === gone.victim.id) && gone.lostReceipts.every((id) => id === gone.victim.receipt), 'exactly the checks that rested on the removed result are the ones that no longer count');
+  assert.ok(gone.failed.some(([id, why]) => id === 'claim-proof' && /AC1: the engine could not accept the proof/.test(why)), JSON.stringify(gone.failed));
 });

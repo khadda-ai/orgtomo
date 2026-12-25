@@ -1,7 +1,7 @@
 // orgtomo claim assert | list | show | status
 //   assert <KEY> --ac <id> --subject <record id | Test.method | Type:Name> [--field <name>] --op <operator> [--expected <JSON>] --evidence <E###>
 //   a count:  --subject query:<Object> [--where "<filter of the query>"] --op count_equals|count_gte --expected <n> --evidence <E###> [--control <E###>]
-import { assertClaim, listClaims, getClaim, acceptanceStatus, OPERATORS } from '../claims.js';
+import { assertClaim, listClaims, getClaim, acceptanceStatus, claimStands, OPERATORS } from '../claims.js';
 import { loadTicket } from '../ticket.js';
 import { fail } from '../util.js';
 
@@ -27,8 +27,10 @@ export default function claim({ root, sub, pos, opt, actor, need, list }) {
       next: c.outcome === 'PASS' ? `Name ${c.id} under "checks" of the result that covers ${c.acceptance || 'it'}.` : c.outcome === 'FAIL' ? 'The org does not hold the expected value. Report it as a failure; do not look for another receipt that agrees.' : 'This receipt cannot stand behind the claim. Read the reasons, observe again the right way, and assert again.',
     };
   }
-  if (!sub || sub === 'list') return listClaims(root, key, { acceptance: text(opt.ac), current: Boolean(opt.current) }).map(({ id, acceptance, subject, field, operator, expected, actual, receipt, outcome, status, reasons, scope }) => ({ id, acceptance, subject, field, operator, expected, actual, receipt, control: scope.control || undefined, outcome, status, org: scope.org, persona: scope.persona, observer: scope.observer, reasons: reasons.length ? reasons : undefined }));
-  if (sub === 'show') return getClaim(root, key, need(pos[1], 'claim id (CL-n)')) || fail(`No claim ${pos[1]} on ${key}.`, 'NO_CLAIM');
+  // A current pass is shown with the state of its receipt: a pass that lost it is listed as it was stored, and said not to count.
+  const lost = (c) => { if (c.status !== 'current' || c.outcome !== 'PASS') return undefined; const st = claimStands(root, key, c); return st.ok ? undefined : st.why; };
+  if (!sub || sub === 'list') return listClaims(root, key, { acceptance: text(opt.ac), current: Boolean(opt.current) }).map((c) => { const { id, acceptance, subject, field, operator, expected, actual, receipt, outcome, status, reasons, scope } = c; return { id, acceptance, subject, field, operator, expected, actual, receipt, control: scope.control || undefined, outcome, status, no_longer_counts: lost(c), org: scope.org, persona: scope.persona, observer: scope.observer, reasons: reasons.length ? reasons : undefined }; });
+  if (sub === 'show') { const c = getClaim(root, key, need(pos[1], 'claim id (CL-n)')) || fail(`No claim ${pos[1]} on ${key}.`, 'NO_CLAIM'); const why = lost(c); return why ? { ...c, no_longer_counts: why } : c; }
   if (sub === 'status') return acceptanceStatus(root, key, { org: text(opt.org) });
   return fail('Use: orgtomo claim assert|list|show|status <KEY> ...');
 }

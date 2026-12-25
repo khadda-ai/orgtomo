@@ -15,6 +15,11 @@
 // against, the components it names). When one of those changes, the claims that
 // rest on it are revoked. A revoked claim stays visible with its old outcome; it
 // just no longer backs a verdict.
+//
+// A stored PASS is not trusted by itself either. Whoever counts one (the status
+// of a criterion here, the gates, the test matrix) asks claimStands() first:
+// the receipt behind the claim must still be the one that was recorded. A saved
+// result that was edited or is gone turns the PASS into a hold for that reader.
 import path from 'node:path';
 import { layout } from './paths.js';
 import { defineSchema, openStore, hasStore } from './store.js';
@@ -353,10 +358,11 @@ export function assertClaim(root, key, c, { actor = null } = {}) {
     const cid = `CL-${s.nextCounter(`claim:${key}`)}`;
     // An earlier check of the same thing: a hold is replaced by the new check. A pass or a fail is replaced only by a check on a newer build;
     // on the same build both stay, so a result that flips without a change cannot quietly turn green.
-    for (const old of s.all("SELECT id, outcome, scope FROM claims WHERE ticket = ? AND status = 'current' AND COALESCE(acceptance, '') = ? AND subject = ? AND COALESCE(field, '') = ? AND operator = ?", key, c.acceptance || '', String(c.subject), field || '', c.operator)) {
+    // A pass whose receipt no longer verifies counts as a hold already (claimStands); the new check takes its place.
+    for (const old of s.all("SELECT id, outcome, scope, receipt FROM claims WHERE ticket = ? AND status = 'current' AND COALESCE(acceptance, '') = ? AND subject = ? AND COALESCE(field, '') = ? AND operator = ?", key, c.acceptance || '', String(c.subject), field || '', c.operator)) {
       const o = JSON.parse(old.scope);
       if ((o.want?.org || null) !== (c.org || null) || (o.want?.persona || null) !== (c.persona || null)) continue;
-      if (old.outcome === 'HOLD' || (o.artifact || null) !== (build?.id || null)) s.run("UPDATE claims SET status = 'superseded', revoked_at = ?, revoked_reason = ? WHERE ticket = ? AND id = ?", nowIso(), `checked again as ${cid}`, key, old.id);
+      if (old.outcome === 'HOLD' || (o.artifact || null) !== (build?.id || null) || (old.outcome === 'PASS' && !claimStands(root, key, { receipt: old.receipt, scope: o }).ok)) s.run("UPDATE claims SET status = 'superseded', revoked_at = ?, revoked_reason = ? WHERE ticket = ? AND id = ?", nowIso(), `checked again as ${cid}`, key, old.id);
     }
     s.run('INSERT INTO claims (ticket, id, acceptance, subject, field, operator, expected, actual, receipt, outcome, tool_ok, reasons, scope, critical, deps_complete, asserted_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       key, cid, c.acceptance || null, String(c.subject), field, c.operator, JSON.stringify(c.expected ?? null), actual === undefined ? null : JSON.stringify(actual), c.receipt, outcome,
@@ -373,6 +379,29 @@ export function assertClaim(root, key, c, { actor = null } = {}) {
 }
 
 /**
+ * Does a stored claim still rest on what the engine saw? The receipt it names (and, for a count of zero, its control)
+ * must still verify: committed, its saved result present and unchanged. Everyone who counts a PASS asks this first.
+ *
+ * retained: the saved result was removed by retention (a person ran it, on a closed ticket). Such a claim is history:
+ * it is not damaged, and it still cannot stand behind anything that is decided now.
+ * @param {string} root
+ * @param {string} key ticket key
+ * @param {{id?: string, receipt: string, scope?: {control?: string}}} claim a claim as listClaims() or getClaim() returns it
+ * @returns {{ok: true} | {ok: false, why: string, retained: boolean}}
+ */
+export function claimStands(root, key, claim) {
+  for (const id of [claim.receipt, claim.scope?.control].filter(Boolean)) {
+    const v = verifyReceipt(root, key, id);
+    if (v.ok) continue;
+    const gone = v.receipt?.meta?.retention;
+    return gone
+      ? { ok: false, retained: true, why: `the saved result of ${id} was removed by retention on ${String(gone.removed_at).slice(0, 10)}. The check stays as history and cannot stand behind a verdict now. Observe again and assert again` }
+      : { ok: false, retained: false, why: `${v.reason}, so the check that rested on it no longer counts. Observe again and assert again` };
+  }
+  return { ok: true };
+}
+
+/**
  * A human decided that one failing check on a build was a false alarm (a
  * flaky test, a record somebody else changed in between). The check is not
  * deleted: it is marked as settled, with the reason and who said so, and no
@@ -385,7 +414,7 @@ export function settleFlake(root, key, id, { reason, by = 'human' }) {
   return s.tx(() => {
     const c = getClaim(root, key, id) || fail(`No claim ${id} on ${key}.`, 'NO_CLAIM');
     if (c.status !== 'current' || c.outcome !== 'FAIL') fail(`${id} is not a current failing check.`, 'BAD_CLAIM');
-    const twin = listClaims(root, key, { current: true }).find((x) => x.outcome === 'PASS' && x.subject === c.subject && (x.field || '') === (c.field || '') && x.operator === c.operator && JSON.stringify(x.expected) === JSON.stringify(c.expected) && (x.scope.artifact || null) === (c.scope.artifact || null));
+    const twin = listClaims(root, key, { current: true }).find((x) => x.outcome === 'PASS' && x.subject === c.subject && (x.field || '') === (c.field || '') && x.operator === c.operator && JSON.stringify(x.expected) === JSON.stringify(c.expected) && (x.scope.artifact || null) === (c.scope.artifact || null) && claimStands(root, key, x).ok);
     if (!twin) fail(`${id} has no passing check of the same thing on the same build. A failure nobody saw pass is a failure, not a flake.`, 'NOT_A_FLAKE');
     s.run("UPDATE claims SET status = 'settled', revoked_at = ?, revoked_reason = ? WHERE ticket = ? AND id = ?", nowIso(), `settled as a flaky result by ${by}: ${String(reason).trim().slice(0, 300)} (passing twin: ${twin.id})`, key, id);
     return getClaim(root, key, id);
@@ -477,16 +506,34 @@ export function receiptFreshness(root, key) {
 
 /**
  * Where the acceptance criteria of a ticket stand, from current claims only.
- * @returns {{id: string, outcome: 'PASS'|'FAIL'|'HOLD'|'NONE', claims: string[], revoked: string[]}[]}
+ *
+ * A stored PASS counts only while its receipt still verifies (claimStands). When it does not, the check is a hold for
+ * its criterion and is listed under not_standing with the reason. One case is not damage: a saved result that
+ * retention removed from a closed ticket. There the check keeps its outcome and is listed under history. The same
+ * check on a ticket that is open (again) is a hold.
+ * @returns {{id: string, outcome: 'PASS'|'FAIL'|'HOLD'|'NONE', claims: string[], revoked: string[], earlier: string[], not_standing?: {id: string, why: string}[], history?: string[]}[]}
  */
 export function acceptanceStatus(root, key, { org } = {}) {
   const all = listClaims(root, key).filter((c) => !org || c.scope.org === org);
   const fresh = freshness(root, key);
+  const closed = readTicket(root, key)?.status === 'done';
   return [...acceptanceIds(root, key)].sort().map((id) => {
     const mine = all.filter((c) => c.acceptance === id);
     // A check made on an earlier build (the reproduction of the bug, a test of the build before the repair) says nothing about this build.
     const cur = mine.filter((c) => c.status === 'current' && fresh(c));
-    const outcome = !cur.length ? 'NONE' : cur.some((c) => c.outcome === 'FAIL') ? 'FAIL' : cur.some((c) => c.outcome === 'PASS') && cur.every((c) => c.outcome !== 'HOLD' || !c.critical) ? 'PASS' : 'HOLD';
-    return { id, outcome, claims: cur.map((c) => c.id), revoked: mine.filter((c) => c.status === 'revoked').map((c) => c.id), earlier: mine.filter((c) => c.status === 'current' && !fresh(c)).map((c) => c.id) };
+    const lost = [];
+    const history = [];
+    // What each check counts as now. A FAIL stays a FAIL whatever happened to its receipt: removing a saved result never removes a failure.
+    const counts = new Map(cur.map((c) => {
+      if (c.outcome !== 'PASS') return [c.id, c.outcome];
+      const st = claimStands(root, key, c);
+      if (st.ok) return [c.id, 'PASS'];
+      if (st.retained && closed) { history.push(c.id); return [c.id, 'PASS']; }
+      lost.push({ id: c.id, why: st.why });
+      return [c.id, 'HOLD'];
+    }));
+    const is = (c, outcome) => counts.get(c.id) === outcome;
+    const outcome = !cur.length ? 'NONE' : cur.some((c) => is(c, 'FAIL')) ? 'FAIL' : cur.some((c) => is(c, 'PASS')) && cur.every((c) => !is(c, 'HOLD') || !c.critical) ? 'PASS' : 'HOLD';
+    return { id, outcome, claims: cur.map((c) => c.id), revoked: mine.filter((c) => c.status === 'revoked').map((c) => c.id), earlier: mine.filter((c) => c.status === 'current' && !fresh(c)).map((c) => c.id), ...(lost.length ? { not_standing: lost } : {}), ...(history.length ? { history } : {}) };
   });
 }

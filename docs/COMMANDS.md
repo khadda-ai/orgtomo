@@ -130,6 +130,8 @@ Operators: `equals`, `not_equals`, `is_null`, `not_null`, `contains`, `not_conta
 
 Every operator except `is_null`, `not_null`, `changed` and `unchanged` needs `--expected`. `--expected null` is a value; no `--expected` at all is refused (`BAD_CLAIM`), and so is an empty text for `contains` and `not_contains`. A refused claim is not stored.
 
+**A pass rests on its receipt.** `claim status` counts a stored `PASS` only while the receipt behind it is still the one that was recorded. When the saved result was edited or is gone, the check is a `HOLD` for its criterion and is listed under `not_standing` with the reason; `claim list` and `claim show` mark it `no_longer_counts`. Observe again and assert again: the new check takes its place. A failing check stays a failure whatever happens to its receipt. A saved result that retention removed from a closed ticket is history (`history` in `claim status`): the closed ticket reads as it ended, and the same check passes nothing on a ticket that is open.
+
 **Count claims.** A count says what was counted, and the receipt has to be exactly that query.
 
 - `--subject query:<Object>` names the object of the query (`query:Case`). `--where "<filter>"` repeats the filter of the query, word for word (letter case and spacing do not matter). A query without a filter is claimed without `--where`. A receipt whose query reads another object, or has another filter, is a `HOLD`.
