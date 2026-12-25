@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-24
+## [0.4.0] - 2026-12-25
 
 The engine now checks claims itself instead of reading reports, knows which org it is talking to before every call, keeps what it knows about an org as dated snapshots, and holds the hand-over to a target org to the same standard as the work in the build org. A workspace of 0.3 has to be upgraded once (`orgtomo migrate plan`, then `apply`); see [docs/MIGRATION.md](docs/MIGRATION.md).
 
