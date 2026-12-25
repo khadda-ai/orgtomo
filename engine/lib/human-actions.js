@@ -44,6 +44,8 @@ import { revokeProject, deleteProjectData } from './export.js';
 import { extend as extendBudget } from './budget.js';
 
 const KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
+/** Is this word the name of an org of this workspace? Only an entry of the configuration itself counts (never a built-in name such as "constructor"). */
+const isOrgName = (cfg, w) => Object.hasOwn(cfg.orgs?.orgs || {}, w);
 const keyOf = (words) => words.find((w) => KEY.test(w)) || fail('Name the ticket (ABC-123).');
 const restOf = (words, skip = []) => words.filter((w) => !KEY.test(w) && !skip.includes(w)).join(' ');
 
@@ -115,7 +117,7 @@ import { recordChange, settleChange } from './snapshot-inbox.js';
  * out of date at once; the next snapshot refresh reads them again.
  */
 function changed(root, cfg, words, { source }) {
-  const orgName = words.find((w) => cfg.orgs.orgs?.[w]) || fail('Name the org: changed <org> <Type:Name> ... [what was done]', 'BAD_EVENT');
+  const orgName = words.find((w) => isOrgName(cfg, w)) || fail('Name the org: changed <org> <Type:Name> ... [what was done]', 'BAD_EVENT');
   const refs = words.filter((w) => /^[A-Za-z]+:.+/.test(w));
   const note = words.filter((w) => w !== orgName && !refs.includes(w)).join(' ');
   const r = recordChange(root, cfg, getOrg(cfg, orgName).name, { kind: 'human_confirmed', refs, source, payload: note ? { note } : {} });
@@ -129,7 +131,7 @@ changed.usage = '<org> [<Type:Name> ...] [what was done]';
  * (a persona, for example). A mark on a component the snapshot reads is not closed this way.
  */
 function checked(root, cfg, words, { source }) {
-  const orgName = words.find((w) => cfg.orgs.orgs?.[w]) || fail('Name the org: checked <org> <Type:Name> ... [what was found]', 'BAD_EVENT');
+  const orgName = words.find((w) => isOrgName(cfg, w)) || fail('Name the org: checked <org> <Type:Name> ... [what was found]', 'BAD_EVENT');
   const refs = words.filter((w) => w === '*' || /^[A-Za-z]+:.+/.test(w));
   const note = words.filter((w) => w !== orgName && !refs.includes(w)).join(' ');
   return settleChange(root, cfg, getOrg(cfg, orgName).name, { refs, by: source || 'a person', note });

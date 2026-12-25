@@ -17,7 +17,13 @@ const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish']);
 /** Words of the shell language that can stand in front of a command. */
 const KEYWORDS = new Set(['{', '}', '!', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 'coproc']);
 /** Commands that run the command line they are given as one piece of text. */
-const TEXT_RUNNERS = new Set(['ssh', 'parallel', 'expect', 'su', 'script', 'flock', 'caffeinate', 'arch', 'setsid', 'ionice', 'chrt', 'taskset', 'unbuffer']);
+const TEXT_RUNNERS = new Set(['ssh', 'parallel', 'expect', 'su', 'script', 'flock', 'caffeinate', 'arch', 'setsid', 'ionice', 'chrt', 'taskset', 'unbuffer',
+  'tmux', 'screen', 'zellij', 'nix-shell', 'runuser', 'systemd-run', 'entr', 'watchexec', 'chroot']);
+/** Options whose value is a command line, for the commands that have them (tar --to-command=, rsync -e, ssh -o ProxyCommand=, sort --compress-program= ...). */
+const COMMAND_OPTION = /^--(to-command|checkpoint-action|use-compress-program|rsh|rsync-path|compress-program|filter|run|command|exec|eval|call|cmd|pager|shell-command|shell)=(.*)$/s;
+const COMMAND_OPTION_NEXT = { tar: ['--to-command', '--use-compress-program', '-I'], bsdtar: ['--use-compress-program'], rsync: ['-e', '--rsh', '--rsync-path'], sort: ['--compress-program'], split: ['--filter'], 'nix-shell': ['--run', '--command'], entr: ['-s'], gdb: ['-ex', '--eval-command'], lldb: ['-o', '--one-line'], dc: ['-e'], psql: ['-c', '--command'], mysql: ['-e', '--execute'] };
+/** What comes before the command in such a text: "!cmd", ":!cmd", "shell cmd", "\\! cmd", "exec=cmd" ... */
+const afterPrefix = (t) => String(t).replace(/^\s*(:?!|\\!|\||exec=|shell\s+|system\s+|platform\s+shell\s+|spawn\s+)\s*/, '');
 const MAX_LENGTH = 200_000;
 
 /** The text of a $'..' string: backslash escapes replaced by what they stand for. */
@@ -87,10 +93,11 @@ function substitutions(text) {
  * @returns {{ segments: {argv: string[], env: Record<string,string>, redirects: string[], inputs: string[], piped: boolean, wrapped: boolean, background: boolean, scope: number[], feeder: object|null, raw: string}[], dynamic: boolean, opaque: boolean, problems: string[], scripts: string[], sourced: string[], heredocs: object[], text: string }}
  *   inputs: files a command reads on standard input (`< file`). piped: its standard input is the output of `feeder`, the command before it.
  *   wrapped: the command stood behind another command (env, nice, find -exec ...), so its first word is not the first word of the text.
+ *   here: the here-documents and here-strings given to the command on standard input.
  *   scope: the subshells the command runs in, outermost first. A "cd" or a variable set in a subshell or a substitution ends with it.
  *   A substitution ($(..), backticks, <(..)) stays in its word as it was written, and its own commands are listed before the command that uses it.
  */
-export function analyze(command, depth = 0) {
+export function analyze(command, depth = 0, { lenient = false } = {}) {
   const result = { segments: [], dynamic: false, opaque: false, problems: [], scripts: [], sourced: [], heredocs: [], text: String(command ?? '') };
   if (depth > 5) { result.problems.push('nested shells too deep'); return result; }
   if (result.text.length > MAX_LENGTH) { result.problems.push('the command is too long to be checked'); return result; }
@@ -113,6 +120,8 @@ export function analyze(command, depth = 0) {
   let piped = false;
   let lastTop = null;
   let pending = null; // the next word is the target of a redirect: 'out', 'in' or 'drop'
+  let here = []; // the here-documents and here-strings of the command being read
+  let nextDoc = 0;
   let gid = 0;
   const scope = [];
   const cuts = [];
@@ -144,11 +153,11 @@ export function analyze(command, depth = 0) {
     if (argv.length || redirects.length) {
       const out = finish(argv, redirects, command.slice(rawStart, i).trim(), result, depth);
       const child = out.length > 1 ? ++gid : 0;
-      const top = { inputs, piped, background, feeder: piped ? lastTop : null, ...out[0], scope: [...scope] };
+      const top = { inputs, piped, background, here, feeder: piped ? lastTop : null, ...out[0], scope: [...scope] };
       result.segments.push(top, ...out.slice(1).map((s) => ({ inputs: [], piped: false, background: false, feeder: null, ...s, scope: [...scope, child, ...(s.scope || [])] })));
       lastTop = top;
     }
-    argv = []; redirects = []; inputs = []; rawStart = i + 1; piped = pipe;
+    argv = []; redirects = []; inputs = []; here = []; rawStart = i + 1; piped = pipe;
   };
   for (let i = 0; i < command.length; i++) {
     const c = command[i];
@@ -198,6 +207,7 @@ export function analyze(command, depth = 0) {
       }
       if (has && command[i + 1] === ')') { endSeg(i); i++; rawStart = i + 1; continue; } // name() { ..; }: a function. Its body is judged as commands.
       // @(a|b), +(a), zsh (a|b): a pattern the guard cannot expand, so it cannot say which files the word names.
+      if (has && lenient) { cur += c; continue; } // text that may not be a command line at all (an SQL statement): the parenthesis is part of the word
       if (has) { result.problems.push('a parenthesis inside a word, which is a pattern the guard cannot read'); break; }
       endSeg(i); scope.push(++gid); continue; // a subshell
     }
@@ -220,6 +230,7 @@ export function analyze(command, depth = 0) {
         }
         if (k < 0) { result.problems.push('unterminated quote'); break; }
         result.heredocs.push({ tag: '<<<', quoted: q === "'", body: q === '"' ? body.replace(/\\([\s\S])/g, '$1') : body });
+        here.push(result.heredocs.at(-1));
         if (q !== "'") {
           const found = substitutions(body);
           for (const t of found.out) sub(t);
@@ -229,6 +240,7 @@ export function analyze(command, depth = 0) {
         i = q ? k : k - 1; continue;
       }
       if (/[<>]&$/.test(op) && /[\d-]/.test(command[j] || '')) { while (/[\d-]/.test(command[j] || '')) j++; i = j - 1; continue; } // 2>&1: one descriptor to another, no file
+      if (op.startsWith('<<') && pre.heredocs[nextDoc]) here.push(pre.heredocs[nextDoc++]); // the body that was taken out belongs to this command
       pending = op.startsWith('<<') ? 'drop' : op.includes('>') ? 'out' : 'in';
       i = j - 1; continue;
     }
@@ -247,15 +259,16 @@ export function analyze(command, depth = 0) {
 }
 
 /** A command line given as text to another command: its commands are judged as commands. */
-function nested(text, result, depth, { wrapped = true, isText = true } = {}) {
+function nested(text, result, depth, { wrapped = true, isText = true, lenient = false } = {}) {
   const t = String(text || '');
   if (!t.trim()) return [];
   // Text that is itself a substitution or a variable exists only at run time.
-  if (isText && /^\s*(\$\(|`|\$\{?[A-Za-z_@*0-9])/.test(t)) result.opaque = true;
-  const inner = analyze(t, depth + 1);
-  result.problems.push(...inner.problems);
+  if (isText && !lenient && /^\s*(\$\(|`|\$\{?[A-Za-z_@*0-9])/.test(t)) result.opaque = true;
+  // lenient: the text is the value of an option that may hold a command line. What does not read as one is not a problem of the command around it.
+  const inner = analyze(t, depth + 1, { lenient });
+  if (!lenient) result.problems.push(...inner.problems);
   result.dynamic ||= inner.dynamic;
-  result.opaque ||= inner.opaque;
+  if (!lenient) result.opaque ||= inner.opaque;
   result.scripts.push(...inner.scripts);
   result.sourced.push(...inner.sourced);
   result.heredocs.push(...inner.heredocs);
@@ -275,6 +288,9 @@ function finish(argv, redirects, raw, result, depth, { wrapped = false } = {}) {
     const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=(.*)$/s.exec(a[0] || ''); // X=1, X+=1, X[0]=1
     if (m) { env[m[1]] = m[2]; a.shift(); continue; }
     if (KEYWORDS.has(a[0])) { a.shift(); continue; } // a keyword does not hide the command: it still comes first
+    // function name { body }: the word "function" and the name are not a command. What follows is the first command of the body,
+    // and it is judged like any other (the rest of the body are commands of their own already).
+    if (a[0] === 'function' && a.length > 1) { a.splice(0, a[1] !== undefined && a[2] === '()' ? 3 : 2); continue; }
     if (WRAPPERS.has(base(a[0])) && a.length > 1) {
       const w = base(a.shift());
       behind = true;
@@ -283,6 +299,9 @@ function finish(argv, redirects, raw, result, depth, { wrapped = false } = {}) {
         // env -S "<command line>": the text is split and run.
         if (w === 'env' && (f === '-S' || f === '--split-string')) more.push(...nested(a.shift(), result, depth));
         else if (w === 'env' && /^(-S|--split-string=)/.test(f)) more.push(...nested(f.replace(/^(-S|--split-string=)/, ''), result, depth));
+        // npx -c "<command line>", pnpm -c ...: the text is run by a shell.
+        else if (['npx', 'pnpm', 'yarn', 'bunx'].includes(w) && (f === '-c' || f === '--call')) more.push(...nested(a.shift(), result, depth));
+        else if (['npx', 'pnpm', 'yarn', 'bunx'].includes(w) && /^--call=/.test(f)) more.push(...nested(f.slice(7), result, depth));
       }
       continue;
     }
@@ -338,6 +357,34 @@ function finish(argv, redirects, raw, result, depth, { wrapped = false } = {}) {
     if (words[0] === 'bisect' && words[1] === 'run') { const cmd = a.slice(a.indexOf('run') + 1); if (cmd.length) more.push(...finish(cmd, [], cmd.join(' '), result, depth, { wrapped: true })); }
     if (words[0] === 'submodule' && a.includes('foreach')) more.push(...nested(a.slice(a.indexOf('foreach') + 1).filter((t) => !t.startsWith('-')).join(' '), result, depth));
     if (words[0] === 'rebase' || words[0] === 'filter-branch') a.forEach((t, k) => { if (/^(-x|--exec|--[a-z-]+-filter)$/.test(t) && a[k + 1]) more.push(...nested(a[k + 1], result, depth)); else if (/^(--exec|--[a-z-]+-filter)=/.test(t)) more.push(...nested(t.slice(t.indexOf('=') + 1), result, depth)); });
+  }
+  // trap '<commands>' SIGNAL...: the text runs when the signal comes (also at EXIT). One word alone is a signal name.
+  if (name === 'trap') {
+    const w = a.slice(1).filter((t, k) => !(k === 0 && /^-[lp]$/.test(t)) && t !== '--');
+    if (w.length >= 2 && w[0] !== '-' && w[0] !== '') more.push(...nested(w[0], result, depth));
+  }
+  // npm exec -c "<command line>", npm exec -- <command>, bun x <command>
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(name)) {
+    const k = a.findIndex((t, i) => i > 0 && (t === '-c' || t === '--call'));
+    if (k > 0 && a[k + 1] !== undefined) more.push(...nested(a[k + 1], result, depth));
+    for (const t of a) if (/^--call=/.test(t)) more.push(...nested(t.slice(7), result, depth));
+    const sub = a.findIndex((t, i) => i > 0 && ['exec', 'x', 'dlx'].includes(t));
+    if (sub > 0 && k < 0) { const rest = a.slice(sub + 1).filter((t) => t !== '--'); while (rest[0]?.startsWith('-')) rest.shift(); if (rest.length) more.push(...finish(rest, [], rest.join(' '), result, depth, { wrapped: true })); }
+  }
+  // sqlite3: ".shell <command>", ".system <command>", and output sent to "|<command>", in an argument or in the text it reads.
+  if (name === 'sqlite3') for (const t of a.slice(1)) for (const m of String(t).matchAll(/\.(?:shell|system)\s+([^\n]+)|\.(?:once|output|import|excel)\s+(?:-\w+\s+)*['"]?\|\s*([^\n'"]+)/g)) more.push(...nested(m[1] || m[2], result, depth));
+  // An option whose value is a command line.
+  a.forEach((t, k) => {
+    if (k === 0) return;
+    const m = COMMAND_OPTION.exec(t);
+    if (m) more.push(...nested(afterPrefix(m[2]), result, depth, { lenient: true }));
+    else if ((COMMAND_OPTION_NEXT[name] || []).includes(a[k - 1])) more.push(...nested(afterPrefix(t), result, depth, { lenient: true }));
+    else if ((name === 'ssh' || name === 'scp' || name === 'sftp') && /^(ProxyCommand|LocalCommand|KnownHostsCommand|RemoteCommand)=/i.test(t.replace(/^-o/, ''))) more.push(...nested(t.slice(t.indexOf('=') + 1), result, depth, { lenient: true }));
+  });
+  // git config <key> <value> for the keys whose value git runs as a command.
+  if (name === 'git' && a.includes('config')) {
+    const w = a.slice(a.indexOf('config') + 1).filter((t) => !t.startsWith('-'));
+    if (w.length >= 2 && /^(alias\.|core\.(pager|editor|sshcommand|fsmonitor|hookspath)$|pager\.|sequence\.editor$|diff\.external$|credential\.helper$|filter\.|.*\.textconv$|gpg\.program$)/i.test(w[0])) more.push(...nested(w[1].replace(/^!/, ''), result, depth, { lenient: true }));
   }
   if (name === 'man') { const k = a.findIndex((t) => t === '-P' || t === '--pager'); if (k > 0 && a[k + 1]) more.push(...nested(a[k + 1], result, depth)); }
   return [{ argv: a, env, redirects, raw, wrapped: behind }, ...more.map((s) => ({ inputs: [], piped: false, ...s }))];

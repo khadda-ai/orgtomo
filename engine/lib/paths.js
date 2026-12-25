@@ -1,7 +1,10 @@
 // Where things live. A workspace is the folder that contains orgtomo.config/.
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { exists, fail } from './util.js';
+import { exists, fail, nowIso } from './util.js';
 
 /** How a ticket key looks. One rule for every module that names a ticket folder. */
 export const TICKET_KEY = /^[A-Z][A-Z0-9_]*-[0-9]+$/;
@@ -17,20 +20,80 @@ export const SPEC_DIR = path.join(PLUGIN_ROOT, 'spec');
  */
 export function findWorkspace(start = process.cwd()) {
   for (const candidate of [process.env.ORGTOMO_WORKSPACE, start, process.env.CLAUDE_PROJECT_DIR]) {
-    if (!candidate) continue;
-    let dir = path.resolve(candidate);
-    for (;;) {
-      if (exists(path.join(dir, 'orgtomo.config'))) return dir;
-      const parent = path.dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
-    }
+    const dir = nearest(candidate);
+    if (dir) return dir;
   }
   return null;
 }
 
-export const requireWorkspace = (start) =>
-  findWorkspace(start) || fail('No Orgtomo workspace found here. Run "orgtomo setup" in the folder you want to use.', 'NO_WORKSPACE');
+/** The nearest folder at or above `start` that holds an orgtomo.config folder, or null. */
+function nearest(start) {
+  if (!start) return null;
+  let dir = path.resolve(start);
+  for (;;) {
+    if (exists(path.join(dir, 'orgtomo.config'))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+
+// ---- one session, one workspace
+//
+// A session of a coding tool belongs to one workspace. Two things say which one: the project folder the host names
+// (CLAUDE_PROJECT_DIR), and the note the hook makes when it stamps an engine command for a session. The note lives in the
+// machine-level folder, one small file per session id, so that the engine can read it from whatever folder it was started in.
+const sessionFile = (id) => path.join(path.resolve(process.env.ORGTOMO_HOME || path.join(os.homedir(), '.orgtomo')), 'sessions', `${crypto.createHash('sha256').update(String(id)).digest('hex').slice(0, 32)}.json`);
+
+/**
+ * Note in which workspace a session works. Called by the hook when it lets an engine command of that session through.
+ * @param {string} id the host's session id
+ * @param {string} root the workspace of the session
+ */
+export function noteSession(id, root) {
+  if (!id || !root) return;
+  const file = sessionFile(id);
+  const want = real(root);
+  try {
+    let have = null;
+    try { have = JSON.parse(fs.readFileSync(file, 'utf8')).root; } catch { /* not noted yet */ }
+    if (have === want) return;
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify({ root: want, at: nowIso() }), { mode: 0o600 });
+  } catch { /* a note that cannot be written closes nothing; the hook's own rule still holds */ }
+}
+
+/**
+ * The workspace of the session this process belongs to, as far as the process can know it: the note for its session
+ * stamp, else the project folder the host names. A workspace a person named on purpose (ORGTOMO_WORKSPACE) is not
+ * second-guessed by the project folder. Null for a person at a terminal with no session variables.
+ * @returns {string|null}
+ */
+export function sessionWorkspace(env = process.env) {
+  if (env.ORGTOMO_SESSION) {
+    try { const r = JSON.parse(fs.readFileSync(sessionFile(env.ORGTOMO_SESSION), 'utf8')).root; if (r) return r; } catch { /* no note for this session */ }
+  }
+  return env.ORGTOMO_WORKSPACE ? null : nearest(env.CLAUDE_PROJECT_DIR);
+}
+
+/**
+ * The workspace a hook event belongs to: the session's own. The folder the event names comes last, because the shell of
+ * a session can stand anywhere, also inside another workspace.
+ * @returns {string|null}
+ */
+export const hookWorkspace = (cwd) => nearest(process.env.ORGTOMO_WORKSPACE) || nearest(process.env.CLAUDE_PROJECT_DIR) || nearest(cwd);
+
+/**
+ * The workspace a command works in. Refuses when the session of the command belongs to another workspace than the one
+ * found from the folder it was started in.
+ */
+export function requireWorkspace(start) {
+  const found = findWorkspace(start) || fail('No Orgtomo workspace found here. Run "orgtomo setup" in the folder you want to use.', 'NO_WORKSPACE');
+  const owner = sessionWorkspace();
+  if (owner && real(owner) !== real(found)) fail(`This session works in the workspace ${owner}. The command was started in ${found}, which is another workspace. One session works in one workspace: nothing was read or changed there.`, 'OTHER_WORKSPACE');
+  return found;
+}
 
 /** All well-known locations inside a workspace. */
 export function layout(root) {

@@ -26,12 +26,33 @@ import { matchGlob, exists, readText } from '../util.js';
 const READ_ONLY = new Set(['cat', 'head', 'tail', 'less', 'more', 'grep', 'egrep', 'rg', 'ls', 'find', 'wc', 'stat', 'diff', 'jq', 'sha256sum', 'shasum',
   'md5sum', 'file', 'tree', 'pwd', 'echo', 'printf', 'date', 'which', 'cd', 'sort', 'uniq', 'cut', 'awk', 'tr', 'test', '[', 'true', 'false', 'basename', 'dirname', 'realpath', 'column', 'nl',
   'du', 'xxd', 'od', 'hexdump', 'md5', 'pushd', 'popd']);
-const INTERPRETERS = new Set(['node', 'nodejs', 'python', 'python3', 'ruby', 'perl', 'deno', 'bun', 'php', 'osascript', 'tsx', 'ts-node']);
+const INTERPRETERS = new Set(['node', 'nodejs', 'python', 'python3', 'ruby', 'perl', 'deno', 'bun', 'php', 'osascript', 'tsx', 'ts-node',
+  // other programs that run the text they are given
+  'tclsh', 'wish', 'expect', 'lua', 'luajit', 'Rscript', 'R', 'julia', 'groovy', 'swift', 'scala', 'jshell', 'm4', 'gnuplot', 'octave', 'guile', 'racket', 'elixir', 'runghc', 'pwsh', 'powershell', 'dc']);
+/** Editors. Told to run commands (-c '!...', +cmd, --eval) or fed a script, an editor is a shell nobody can read. */
+const EDITORS = new Set(['vim', 'vi', 'nvim', 'gvim', 'ex', 'view', 'ed', 'emacs', 'emacsclient', 'nano', 'pico']);
+/** Flags whose next word is a text for people (a message, a title), not a command line. */
+const TEXT_FLAGS = new Set(['-m', '--message', '--body', '--title', '--notes', '--note', '--reason', '--description', '--subject', '--summary', '--comment', '--label', '--name']);
 const SHELLS = ['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'];
 /** Commands whose arguments are text or file names, so the word "sf" among them is not a command. */
 const TEXT_TOOLS = new Set(['echo', 'printf', 'grep', 'egrep', 'fgrep', 'rg', 'cat', 'head', 'tail', 'less', 'more', 'ls', 'wc', 'which', 'type', 'man', 'file', 'stat', 'basename', 'dirname', 'realpath', 'sort', 'uniq', 'cut', 'tr', 'jq', 'diff', 'tree', 'cd', 'pwd', 'test', '[', 'mkdir', 'touch', 'git']);
+/** Commands that only store or show the text they are given. */
+const TEXT_SINKS = new Set([...TEXT_TOOLS, 'tee']);
+/** Words the shell itself knows. */
+const SHELL_WORDS = new Set([':', '.', 'source', 'alias', 'bg', 'bind', 'break', 'builtin', 'caller', 'cd', 'command', 'compgen', 'complete', 'continue', 'declare', 'dirs', 'disown', 'echo', 'enable', 'eval', 'exec', 'exit', 'export', 'false', 'fc', 'fg', 'getopts', 'hash', 'help', 'history', 'jobs', 'kill', 'let', 'local', 'logout', 'mapfile', 'popd', 'printf', 'pushd', 'pwd', 'read', 'readarray', 'readonly', 'return', 'set', 'shift', 'shopt', 'suspend', 'test', '[', '[[', ']]', 'times', 'trap', 'true', 'type', 'typeset', 'ulimit', 'umask', 'unalias', 'unset', 'wait', 'for', 'while', 'until', 'if', 'case', 'select', 'function', 'time', 'coproc', 'do', 'done', 'then', 'else', 'elif', 'fi', 'esac', 'in']);
+const ON_PATH = new Map();
+/** True when the first word of a command is something a shell can run: a shell word, a file, or a program on PATH. */
+function knownCommand(word, cwd) {
+  const w = String(word || '');
+  if (!w || SHELL_WORDS.has(w)) return true;
+  if (w.includes('/')) { try { return fs.statSync(path.resolve(cwd, w.replace(/^~(?=\/|$)/, os.homedir()))).isFile(); } catch { return false; } }
+  const key = `${process.env.PATH}|${w}`;
+  if (!ON_PATH.has(key)) ON_PATH.set(key, String(process.env.PATH || '').split(path.delimiter).filter(Boolean).some((d) => { try { return fs.statSync(path.join(d, w)).isFile(); } catch { return false; } }));
+  return ON_PATH.get(key);
+}
 /** Commands that start the command they are given as words. Every word of theirs can be the real command. */
-const LAUNCHERS = new Set(['caffeinate', 'script', 'flock', 'arch', 'setsid', 'ionice', 'chrt', 'taskset', 'unbuffer', 'npm', 'bun', 'busybox', 'xargs', 'timeout', 'watch', 'ssh', 'parallel', 'su', 'expect', 'strace', 'ltrace', 'open']);
+const LAUNCHERS = new Set(['caffeinate', 'script', 'flock', 'arch', 'setsid', 'ionice', 'chrt', 'taskset', 'unbuffer', 'npm', 'bun', 'busybox', 'xargs', 'timeout', 'watch', 'ssh', 'parallel', 'su', 'expect', 'strace', 'ltrace', 'open',
+  'screen', 'tmux', 'zellij', 'nix-shell', 'nix', 'runuser', 'systemd-run', 'entr', 'watchexec', 'chroot', 'docker', 'podman', 'kubectl', 'poetry', 'pipenv', 'uv', 'conda', 'bundle', 'direnv', 'gdb', 'lldb', 'firejail', 'sandbox-exec', 'pkexec', 'fakeroot', 'rlwrap', 'xvfb-run', 'dbus-run-session', 'valgrind', 'dtruss', 'trap']);
 /** The coding tools themselves. An agent does not start one from its own shell: the new session would run without these guards. */
 const HOST_CLIS = new Set(['claude', 'codex', 'cursor-agent', 'grok', 'copilot', 'agy', 'gemini', 'aider', 'opencode']);
 const isHostCli = (w) => HOST_CLIS.has(base(String(w || ''))) || /^(@anthropic-ai\/claude-code|@openai\/codex|@github\/copilot)(@.*)?$/.test(String(w || ''));
@@ -66,11 +87,23 @@ const LOGINS_CLOSED = 'The Salesforce CLI login folders (~/.sf, ~/.sfdx and Orgt
 const SF_WORD = /(^|[^\w.-])(sf|sfdx)(?![\w.-])/;
 /** A variable that makes a program run something else. NODE_OPTIONS only when it loads or runs code (a memory limit does not). */
 const runsProgram = (k, v = '') => RUNS_A_PROGRAM.test(k) && !(k === 'NODE_OPTIONS' && v && !/(^|\s)(-r|--require|--import|--loader|--experimental-loader|-e|--eval|--inspect[\w-]*)(\s|=|$)/.test(v));
+const ENGINE_ONLY = 'The engine\'s own program files are run only as "orgtomo ...". An agent\'s shell does not run, load, copy or change them.';
+const PRODUCTION_NET = 'This command names the Salesforce CLI and the production org. Production is never reached through another command, an inline program or text given to a program. It is reachable only through the engine\'s read service, when a human opened it.';
+const RUNS_LATER = 'A command that is handed to something that runs it later, or inside an editor, runs outside these guards and cannot be read here. That is a human step.';
+const OTHER_WORKSPACE = 'One session works in one workspace, and the projects on this machine are kept apart.';
 const NO_CWD = 'The folder this command runs in cannot be known from its text (a "cd" to a variable, to "-" or to a pattern). Use a literal path.';
 
 /** A word with the variables the guard knows filled in. A variable it does not know stands for nothing. */
 function subst(word, vars) {
-  return String(word).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[-=?+]([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, a, dflt, b) => vars[a || b] ?? dflt ?? '')
+  return String(word).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-=?+])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, a, op, w, b) => {
+    // As the shell does it: ${V:-w} and ${V:=w} give w when V is empty, ${V:+w} gives w when V is NOT empty.
+    const v = vars[a || b];
+    if (!op) return v ?? '';
+    const has = op.length === 2 ? v !== undefined && v !== '' : v !== undefined;
+    if (op.endsWith('+')) return has ? w : '';
+    if (op.endsWith('?')) return v ?? '';
+    return has ? v : w;
+  })
     .replace(/^~([A-Za-z0-9._-]+)(?=\/|$)/, (m, u) => (u === vars.USER ? vars.HOME : m));
 }
 
@@ -78,6 +111,8 @@ function subst(word, vars) {
 function unreadable(word, vars) {
   const w = String(word ?? '');
   if (/`|\$\(|[<>]\(|\$[0-9@*#?!$-]/.test(w)) return true;
+  // ${...} is read only in its plain forms; a cut, a replace, a length or a name built from another name is not.
+  for (const m of w.matchAll(/\$\{([^}]*)\}?/g)) if (!/^[A-Za-z_][A-Za-z0-9_]*((:?[-=?+])[^$`]*)?$/.test(m[1])) return true;
   for (const m of w.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)) if (!Object.hasOwn(vars, m[1])) return true;
   return false;
 }
@@ -92,7 +127,8 @@ function namesProduction(text, cfg) {
 
 /**
  * @param {string} command the Bash command
- * @param {{cfg: object, root: string, agent: string, guardsOff?: boolean}} ctx
+ * @param {{cfg: object, root: string, agent: string, guardsOff?: boolean, live?: (org: string, verb: string) => string|null}} ctx
+ *   live: asks the org, now, whether it may be used for this kind of work; returns the reason when it may not. Given by the hook.
  * @returns {{decision:'allow'|'deny', reason?:string, orgtomo?:boolean}}
  */
 export function checkBash(command, ctx) {
@@ -121,6 +157,11 @@ export function checkBash(command, ctx) {
   const scopeOf = (path_) => { const key = path_.join('.'); if (!scopes.has(key)) { const up = scopeOf(path_.slice(0, -1)); scopes.set(key, { cwd: up.cwd, vars: { ...up.vars } }); } return scopes.get(key); };
   const written = new Set();
   const made = new Set();
+  // Which Orgtomo workspace a folder belongs to (the nearest folder above it with an orgtomo.config), looked up once per folder.
+  const realRoot = realDeep(root);
+  const above = new Map();
+  const workspaceOf = (abs) => { const walked = []; let d = realDeep(abs); let found = null; for (;;) { if (above.has(d)) { found = above.get(d); break; } walked.push(d); if (exists(path.join(d, 'orgtomo.config'))) { found = d; break; } const up = path.dirname(d); if (up === d) break; d = up; } for (const w of walked) above.set(w, found); return found; };
+  const foreign = (abs) => { const w = workspaceOf(abs); return w !== null && w !== realRoot; };
   const tainted = new Set();
   for (const [index, raw] of a.segments.entries()) {
     const sc = scopeOf(raw.scope || []);
@@ -141,11 +182,16 @@ export function checkBash(command, ctx) {
       if (runsProgram(k, v)) return deny(`Setting ${k} makes a program run something the command does not show. That is not allowed.`);
       if (isSfName(first) || isSfProgram(first, cwd || root)) return deny('A variable may not hold the Salesforce CLI. Write "sf" and the org alias literally.');
       if (isHostCli(first) || isEngine(first)) return deny(`A variable may not hold the command "${base(first)}". Write the command literally.`);
-      vars[k] = v;
+      // A value that only exists when the command runs is not a value the guard knows. One exception: a fresh temp folder or file.
+      if (/^\$\(\s*mktemp(\s+(-d|-q|-t\s+[\w.-]+))*\s*\)$/.test(String(value).trim())) vars[k] = path.join(os.tmpdir(), `orgtomo-mktemp-${k}`);
+      else if (unreadable(value, vars)) delete vars[k];
+      else vars[k] = v;
     }
     const name = base(seg.argv[0]);
     // A command whose name is a variable or a substitution cannot be read. With the other guards off it is refused only when it names an org.
-    if (seg.original[0] && unreadable(seg.original[0], vars) && (namesAnOrg(seg.argv.slice(1), cfg) || !ctx.guardsOff)) return deny('The command name is a variable or a substitution. Write the command literally.');
+    // A command whose name the shell still has to put together (a variable, a substitution, ${V:+word}, {a,b}) cannot be read.
+    // It could be the Salesforce CLI on production, so it is refused with the other guards off as well.
+    if (seg.original[0] && (unreadable(seg.original[0], vars) || /[{}]/.test(seg.original[0]))) return deny('The command name is a variable, a substitution or a pattern in braces, so the command cannot be read. Write the command literally.');
     if (!name) continue;
     if (name === 'cd' || name === 'pushd' || name === 'popd') {
       const to = seg.argv.slice(1).find((t) => !/^-[LPe@]*$/.test(t) && t !== '--');
@@ -159,7 +205,8 @@ export function checkBash(command, ctx) {
       sc.cwd = cwd;
     }
     if (name === 'mkdir' && cwd) for (const t of seg.argv.slice(1).filter((x) => !x.startsWith('-'))) for (const abs of expandWord(t, cwd)) { for (let d = abs; d.startsWith(root + path.sep) && !made.has(d); d = path.dirname(d)) made.add(d); made.add(abs); }
-    if (['export', 'declare', 'set', 'unset', 'typeset', 'readonly', 'local', 'launchctl', 'read', 'printf'].includes(name) || seg.wrapped || LAUNCHERS.has(name)) {
+    // Every shell word that can set a variable: an assignment was judged above; these are the others (a loop variable is one too).
+    if (['export', 'declare', 'set', 'unset', 'typeset', 'readonly', 'local', 'launchctl', 'read', 'printf', 'for', 'select', 'let', 'mapfile', 'readarray', 'getopts'].includes(name) || seg.wrapped || LAUNCHERS.has(name)) {
       if (seg.argv.slice(seg.wrapped ? 0 : 1).some((t) => SETTING_VARS.test(t) || runsProgram(t.split('=')[0], t.includes('=') ? t.slice(t.indexOf('=') + 1) : (name === 'export' ? 'x' : '')))) return deny('Changing ORGTOMO_*, SF_* or SFDX_* variables is not allowed.');
     }
     // ${VAR:=value} sets a variable too.
@@ -168,6 +215,13 @@ export function checkBash(command, ctx) {
     // The Salesforce CLI logins are never read, by any command, with guards on or off.
     const login = touchesLogins(seg, cwd, root);
     if (login) return deny(login);
+
+    // ---- the engine's own files are the engine: an agent's shell reads them at most. Holds with the other guards off too.
+    if (!engineForm(seg, cwd || root) && !(onlyReads(seg) && !seg.redirects.length)) {
+      if (cwd && inEngine(cwd)) return deny(`${ENGINE_ONLY} (blocked: "${name}" run inside the engine's folder)`);
+      const named = [...seg.argv, ...seg.redirects, ...seg.inputs, ...Object.values(seg.env).map((v) => subst(v, vars))].flatMap(pieces).filter((t) => t && !t.startsWith('-') && !/[`]|\$\(/.test(t) && t.length < 2048);
+      if (named.some((t) => (cwd !== null || /^(~|\/)/.test(t)) && expandWord(t, cwd || root).some(inEngine)) || namesEngine(`${seg.raw} ${Object.values(seg.env).join(' ')}`, [cwd || root])) return deny(`${ENGINE_ONLY} (blocked: "${name}")`);
+    }
 
     // Production and protected state hold even when the other guards are switched off.
     // The Salesforce CLI is the Salesforce CLI under any name: a link, a copy, its package name, or its entry file given to an interpreter.
@@ -211,6 +265,12 @@ export function checkBash(command, ctx) {
       if (abs === root || root.startsWith(abs.endsWith(path.sep) ? abs : abs + path.sep)) return deny(`"${name}" on ${abs === root ? 'the workspace folder itself' : abs} would change the whole workspace, engine state and configuration included. Name a narrower folder${name === 'git' ? ' (for example: git stash push -- <path>, git checkout -- <path>)' : ''}.`);
       if (isProtected(abs, ctx)) return deny(`Configuration, engine state, evidence, backups and generated agent files are written only by the engine or the human (blocked: "${name}" touching ${path.relative(root, abs) || abs}).`);
     }
+    // An argument that only exists when the command runs ($(...), backticks, <(...)) could name protected state. A read may take one,
+    // and so may a text for people or a word of the shell itself; a program that can write may not. Holds in both modes.
+    if (!SHELL_WORDS.has(name) && !TEXT_TOOLS.has(name) && !engineForm(seg, cwd || root) && !onlyReads(seg)) {
+      const built = seg.original.slice(1).find((t, i) => /`|\$\(|[<>]\(/.test(t) && !TEXT_FLAGS.has(seg.original[i]) && !/^--?(message|body|title|notes?|reason|description|subject|summary|comment)=/.test(t));
+      if (built !== undefined) return deny(`"${name}" is given an argument that only exists when the command runs ("${String(built).slice(0, 60)}"). It could name configuration, engine state or evidence, and "${name}" is not a pure read. Write the value literally.`);
+    }
     // A loop over protected files changes nothing by itself. What matters is what the loop does with each one: only a read may use the loop variable.
     if (tainted.size && !isEngine(seg.argv[0]) && !onlyReads(seg) && [...seg.original, ...raw.redirects].some((t) => [...tainted].some((v) => new RegExp(`\\$\\{?${v}(?![A-Za-z0-9_])`).test(t)))) return deny('Configuration, engine state, evidence, backups and generated agent files are written only by the engine or the human (blocked: a loop over protected files gives them to a command that is not a read).');
     const prot = protectedWrite(seg, cfg, cwd, root, ctx);
@@ -233,15 +293,52 @@ export function checkBash(command, ctx) {
     if (pkg) { const r = checkBash(pkg.text, { ...ctx, cwd: pkg.dir }); if (r.decision === 'deny') return deny(`The package script "${pkg.name}": ${r.reason}`); }
     if (name === 'make' || name === 'gmake') { const mk = ['Makefile', 'makefile', 'GNUmakefile'].map((f) => path.join(cwd || root, f)).find(exists); if (mk && ((TALKS_TO_SALESFORCE.test(readText(mk)) && (!ctx.guardsOff || namesProduction(readText(mk), cfg))) || TOUCHES_STATE.test(readText(mk)))) return deny('The Makefile here calls Salesforce or names engine state. Run the commands of the target yourself, one by one.'); }
     if (name === 'exec' && seg.argv.length === 1) for (const f of seg.inputs) { const r = checkScriptFile(f, cwd || root, ctx, { shell: true }); if (r) return r; }
-    if (ctx.guardsOff) {
-      // Production holds with the other guards off: no command reaches it by starting the CLI from inside another command or an inline program.
-      if (!TEXT_TOOLS.has(name) && SF_WORD.test(seg.raw) && namesProduction(seg.raw, cfg)) return deny('Production is never reached through another command or an inline program. It is reachable only through the engine\'s read service, when a human opened it.');
-      continue;
+    // ---- a command line inside an argument or inside the text a program reads (both modes)
+    if (!TEXT_TOOLS.has(name) && !engineForm(seg, cwd || root)) {
+      const texts = [...seg.argv.slice(1).filter((t, i) => !TEXT_FLAGS.has(seg.argv[i]) && /\s|^--?[\w-]+=/.test(t)), ...(TEXT_SINKS.has(name) ? [] : (raw.here || []).map((h) => h.body))];
+      for (const text of texts) {
+        // a Salesforce CLI call written out in it is judged by the rules for the CLI
+        for (const m of String(text).matchAll(/(?:^|[^\w.-])((?:sf|sfdx)(?:[ \t]+[^\s"'`();|&<>\\]+)+)/g)) {
+          const words = m[1].split(/[ \t]+/);
+          if (!SF_TOPICS.has(String(words[1]).split(':')[0])) continue; // "sf is a word" is not a call of the CLI
+          const r = checkSf({ argv: words, original: words, raw: m[1], env: {}, redirects: [], inputs: [] }, { ...ctx, live: null });
+          if (r.decision === 'deny') return deny(`${r.reason} (found inside the text given to "${name}")`);
+        }
+        // the engine, or a coding tool, named as a command in it
+        if (text.length < 20_000 && /\s/.test(text)) {
+          const inner = analyze(String(text).replace(/^\s*(:?!|\\!|\||shell\s+|system\s+|spawn\s+|exec\s+)\s*/, ''), 1, { lenient: true }).segments;
+          if (inner.some((x) => isEngine(x.argv[0]) || (/^(node|nodejs)$/.test(base(x.argv[0])) && isEngine(x.argv[1])))) return deny(`Run orgtomo commands plainly, as the first word of a command of their own (found one inside the text given to "${name}").`);
+          if (!ctx.guardsOff && inner.some((x) => isHostCli(x.argv[0]))) return deny(`Starting a coding tool from an agent's shell is not allowed, also not through "${name}": a session started there runs without these guards.`);
+        }
+      }
+    }
+    // ---- commands that run something later or inside an editor: nobody can read what will run
+    if ((name === 'crontab' && !seg.argv.slice(1).every((t) => t === '-l')) || name === 'at' || name === 'batch' || (name === 'launchctl' && !['list', 'print', 'blame', 'help', 'version', undefined].includes(seg.argv[1])) || name === 'schtasks') return deny(RUNS_LATER);
+    if (EDITORS.has(name) && (seg.piped || (raw.here || []).length || seg.inputs.length || seg.argv.slice(1).some((t) => /^(-c|--cmd|-S|-s|-u|-l|-f|--eval|--load|--funcall|--batch|--script|-es|-Es|-e|-E)$/.test(t) || /^\+/.test(t)))) return deny(RUNS_LATER);
+    if ((name === 'make' || name === 'gmake') && seg.argv.slice(1).some((t, i) => /^--eval(=|$)/.test(t) || ((seg.argv[i] === '-f' || seg.argv[i] === '--file' || seg.argv[i] === '--makefile') && ['-', '/dev/stdin', '/dev/fd/0'].includes(t)))) return deny('A Makefile given as text on the command line or on standard input cannot be read before it runs.');
+    if ((name === 'hash' && seg.argv.includes('-p')) || (name === 'enable' && seg.argv.includes('-f'))) return deny('Giving a command name to another program (hash -p, enable -f) is not allowed: the name would no longer say what runs.');
+    // The last net, in both modes: the CLI and a production org named together in a command that no closer rule has judged.
+    // Text tools (echo, grep, git commit -m ...) and the engine's own commands may carry such words; nothing else may.
+    if (!TEXT_TOOLS.has(name) && !engineForm(seg, cwd || root) && SF_WORD.test(seg.raw) && namesProduction(seg.raw, cfg)) return deny(PRODUCTION_NET);
+    if (!TEXT_SINKS.has(name) && !engineForm(seg, cwd || root) && (raw.here || []).some((h) => SF_WORD.test(h.body) && namesProduction(h.body, cfg))) return deny(PRODUCTION_NET);
+    // A first word that is no program and no shell word the guard can find, in a command that names an org: it is not run on a guess.
+    if (!engineForm(seg, cwd || root) && !knownCommand(seg.argv[0], cwd || root) && namesAnOrg(seg.argv.slice(1), cfg)) return deny(`"${name}" is not a program or a shell word the guard can find, and the command names an org. A Salesforce CLI call is written as "sf ..." with the org alias; everything else goes through the orgtomo org commands.`);
+    if (ctx.guardsOff) continue;
+
+    // ---- one session, one workspace: nothing reaches into another Orgtomo workspace, by "cd" or by a path
+    if (name === 'cd' || name === 'pushd') { if (cwd && foreign(cwd)) return deny(`${OTHER_WORKSPACE} (blocked: "${name}" into another Orgtomo workspace)`); }
+    else if (cwd && foreign(cwd)) return deny(`${OTHER_WORKSPACE} The shell of this session stands in another Orgtomo workspace (${cwd}); go back with: cd ${root}`);
+    else if (!engineForm(seg, cwd || root)) {
+      const far = [...seg.argv.slice(1), ...seg.redirects, ...seg.inputs].flatMap(pieces).filter((t) => t && !t.startsWith('-') && /^(~|\/|\.\.(\/|$))|\/\.\.(\/|$)/.test(t) && !/[`]|\$\(/.test(t) && t.length < 2048);
+      for (const t of far) if ((cwd !== null || /^(~|\/)/.test(t)) && expandWord(t, cwd || root).some((abs) => !within(realRoot, realDeep(abs)) && foreign(abs))) return deny(`${OTHER_WORKSPACE} (blocked: "${name}" reaches into another Orgtomo workspace)`);
     }
 
     // ---- the engine: called plainly, as itself, and never for a human action
     const engineAt = seg.argv.findIndex((t) => isEngine(t));
-    if (engineAt === 0 || (INTERPRETERS.has(name) && engineAt > 0)) {
+    if (engineAt === 0 || (/^(node|nodejs)$/.test(name) && engineAt === 1)) {
+      // The engine finds its workspace from the folder it is started in. In this session it is started in this workspace only.
+      if (cwd === null) return deny(NO_CWD);
+      if (!within(realRoot, realDeep(cwd)) || workspaceOf(cwd) !== realRoot) return deny(`An engine command runs in this session's workspace only (${root}). After the "cd" in this line it would start in ${cwd}. ${OTHER_WORKSPACE}`);
       if (seg.wrapped) return deny('Run orgtomo commands plainly, as the first word of a command of their own (found it behind another command or a shell keyword).');
       if (seg.argv[engineAt].includes('/') && !isRealEngine(seg.argv[engineAt], cwd || root)) return deny(`"${seg.argv[engineAt]}" is not the Orgtomo engine. A program of that name is not run as the engine.`);
       const verb = seg.argv.slice(engineAt + 1).filter((t) => !t.startsWith('-'));
@@ -329,6 +426,29 @@ const TALKS_TO_SALESFORCE = /\b(sf|sfdx)\s+(data|org|project|apex|api)\b|jsforce
 const TOUCHES_STATE = /\.orgtomo\b|orgtomo\.config\b|\.sfdx\b(?!-)|(?:~|HOME|homedir|expanduser|Path\.home)[^\n]{0,40}\.sf\b/i;
 
 // ---------------------------------------------------------------- the engine, and the Salesforce CLI under another name
+
+/** The folder with the engine's own program files, by its real path. */
+const ENGINE_ROOT = (() => { const p = path.join(PLUGIN_ROOT, 'engine'); try { return fs.realpathSync(p); } catch { return p; } })();
+/** True when a path leads into the engine's own program folder (links are followed). */
+const inEngine = (abs) => { const r = realDeep(abs); return r === ENGINE_ROOT || r.startsWith(ENGINE_ROOT + path.sep); };
+/** True when text (an inline program, a script, a value) names a file of the engine. Every path-like piece is resolved from the given folders. */
+function namesEngine(text, dirs) {
+  const t = String(text);
+  if (t.includes(ENGINE_ROOT) || t.includes(path.join(PLUGIN_ROOT, 'engine'))) return true;
+  let n = 0;
+  for (const m of t.matchAll(/(?:~|\.{1,2})?\/?[\w@.+~-]+(?:\/[\w@.+~-]+)+|(?:~|\.{1,2})\/[\w@.+~-]+/g)) {
+    if (++n > 200) break;
+    const w = m[0].replace(/^~(?=\/)/, os.homedir());
+    for (const d of dirs) { if (!d) continue; const abs = path.resolve(d, w); if (inEngine(abs) && exists(abs)) return true; }
+  }
+  return false;
+}
+/** The allowed ways to call the engine: "orgtomo ...", the engine's own launcher by its path, or "node <the engine's cli.js> ...". */
+function engineForm(seg, cwd) {
+  const first = seg.argv[0];
+  if (isEngine(first)) return !first.includes('/') || isRealEngine(first, cwd);
+  return /^(node|nodejs)$/.test(base(first)) && isEngine(seg.argv[1]) && isRealEngine(seg.argv[1], cwd);
+}
 
 /** A word that names the engine: orgtomo, or its entry file. */
 const isEngine = (w) => { const s = String(w || ''); return base(s) === 'orgtomo' || /(^|\/)engine\/cli\.js$/.test(path.normalize(s)); };
@@ -574,15 +694,19 @@ function packageScript(seg, cwd) {
 /** A shell or interpreter with no script and no inline program: what it runs comes from standard input. */
 function stdinProgram(seg, before, root, ctx, heredocs = []) {
   const name = base(seg.argv[0]);
-  const shell = SHELLS.includes(name);
+  const STDIN = ['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0'];
+  // "source /dev/stdin" and ". /dev/stdin" make the running shell read its standard input as commands, like a shell without a script does.
+  const sourcing = (name === 'source' || name === '.') && STDIN.includes(seg.argv[1]);
+  const shell = SHELLS.includes(name) || sourcing;
   if (!shell && !INTERPRETERS.has(name)) return null;
   if (inlineProgram(seg.argv) !== undefined && !shell) return null;
-  if (shell && seg.argv.some((t, k) => k > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t))) return null;
-  const args = seg.argv.slice(1).filter((t, i) => !t.startsWith('-') && !t.startsWith('+') && !['/dev/stdin', '/dev/fd/0'].includes(t) && !/^[-+][oO]$/.test(seg.argv[i]));
+  if (shell && !sourcing && seg.argv.some((t, k) => k > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t))) return null;
+  const args = seg.argv.slice(1).filter((t, i) => !t.startsWith('-') && !t.startsWith('+') && !STDIN.includes(t) && !/^[-+][oO]$/.test(seg.argv[i]));
   if (args.length) return null; // a script file or a module: handled where those are read
   // A here-document or a here-string given to a shell is a list of commands: each one is judged.
   if (shell) for (const h of heredocs) { const r = checkBash(h.body, ctx); if (r.decision === 'deny') return deny(`The text given to ${name}: ${r.reason}`); }
   else if (heredocs.some((h) => TOUCHES_STATE.test(h.body))) return deny('A program given to an interpreter on standard input may not touch engine state, configuration or the Salesforce CLI logins.');
+  else if (!ctx.guardsOff && heredocs.some((h) => /(^|[^\w.-])(claude|codex|cursor-agent|copilot|gemini|orgtomo)(?![\w.-])/.test(h.body) || SF_WORD.test(h.body))) return deny('A program given to an interpreter on standard input may not start the Salesforce CLI, the engine or a coding tool.');
   for (const f of seg.inputs || []) { const r = checkScriptFile(f, root, ctx, { shell }); if (r) return r; }
   if (!seg.piped) return null;
   const from = before ? base(before.argv[0]) : '';
@@ -688,6 +812,7 @@ function checkScriptFile(file, from, ctx, { shell = false } = {}) {
   let st;
   try { st = fs.statSync(p); } catch { return null; }
   if (!st.isFile()) return null;
+  if (inEngine(p)) return deny(`${ENGINE_ONLY} (blocked: ${file})`);
   if (st.size > 5_000_000) return ctx.guardsOff ? null : deny(`Script ${file} is too large to be checked before it runs.`);
   let text;
   try { text = readText(p); } catch { return deny(`Script ${file} cannot be read, so it cannot be checked before it runs.`); }
@@ -698,6 +823,7 @@ function checkScriptFile(file, from, ctx, { shell = false } = {}) {
     const r = checkBash(text.split('\n').filter((l) => !l.trim().startsWith('#')).join('\n'), { ...ctx, cwd: ctx.cwd });
     return r.decision === 'deny' ? deny(`Script ${file}: ${r.reason}`) : null;
   }
+  if (namesEngine(text, [path.dirname(p), from])) return deny(`Script ${file} loads the engine's own program files. ${ENGINE_ONLY}`);
   if (TALKS_TO_SALESFORCE.test(text) && ctx.guardsOff) {
     if (namesProduction(text, ctx.cfg)) return deny(`Script ${file} starts the Salesforce CLI and names the production org. Production is never reached from a script.`);
   } else if (TALKS_TO_SALESFORCE.test(text)) {
@@ -751,6 +877,8 @@ function checkSf(seg, ctx) {
   const argv = seg.argv;
   const words = topic(argv).flatMap((w) => w.split(':'));
   if ((seg.original || argv).slice(1).some((t) => /[$`]/.test(t))) return deny('sf commands may not contain variables or substitutions. Write every value literally, including the org alias.');
+  // {a,b} and {1..3} are rewritten by the shell into other words. (A word with a space in it was quoted and is left alone.)
+  if ((seg.original || argv).slice(1).some((t) => !/\s/.test(t) && /\{[^{}\s]*(,|\.\.)[^{}\s]*\}/.test(t))) return deny('sf commands may not contain a pattern in braces. Write every value literally, including the org alias.');
   // Flags read from files in a folder are flags nobody can check here (--flags-dir, CLI 2.159: dist/hooks/preparse.js).
   if (argv.some((t) => /^--flags-dir(=|$)/.test(t))) return deny('sf --flags-dir takes flags from files, so the command cannot be read. Write every flag in the command.');
   if (seg.viaXargs) return deny('sf may not be run through xargs.');
@@ -776,10 +904,17 @@ function checkSf(seg, ctx) {
   if (isProduction(o)) {
     return deny(`"${o.name}" is production. It is read-only and reachable only through "orgtomo org query ${o.name} ..." and "orgtomo org retrieve ${o.name} ..." (masked, recorded).`);
   }
-  if (ctx.guardsOff) return allow();
+  const is = (...p) => startsWith(words, p);
+  // A command that writes data, runs Apex or runs tests in the org is let through only when the org itself answers, now, that it is
+  // the sandbox it is taken for: the same question the engine asks before its own writes. The hook gives the way to ask (ctx.live);
+  // without it (a direct call of this function) only the role in orgs.yaml is known.
+  const liveVerb = is('apex', 'run', 'test') || is('apex', 'test') || is('logic', 'run', 'test') || is('flow', 'run', 'test') ? 'test-run'
+    : is('apex', 'run') ? 'apex-run'
+      : is('data', 'create') || is('data', 'update') || is('data', 'upsert') || is('data', 'import') || is('data', 'delete', 'record') || is('org', 'assign') ? 'data-write' : null;
+  const askOrg = () => { const why = liveVerb && typeof ctx.live === 'function' ? ctx.live(o.name, liveVerb) : null; return why ? deny(why) : allow(); };
+  if (ctx.guardsOff) return askOrg();
   if (LOCAL_ONLY.some((p) => startsWith(words, p))) return allow(); // a local command that reads a sandbox it names
 
-  const is = (...p) => startsWith(words, p);
   // Reads
   if (is('data', 'query') || is('data', 'search') || is('data', 'get')) {
     if (cfg.safety.mask?.mask_sandbox_reads !== false) return deny(`Sandbox reads are masked. Use: orgtomo org query ${o.name} "<SOQL>" --ticket <KEY>`);
@@ -787,7 +922,7 @@ function checkSf(seg, ctx) {
   }
   if (is('project', 'retrieve') || is('project', 'deploy', 'report') || is('project', 'deploy', 'preview') || is('org', 'list') || is('sobject') || is('schema')
     || is('apex', 'get') || is('apex', 'list') || is('apex', 'tail') || is('data', 'resume') || is('limits') || is('org', 'list', 'metadata')) return allow();
-  if (is('apex', 'run', 'test') || is('apex', 'test') || is('logic', 'run', 'test') || is('flow', 'run', 'test')) return allow();
+  if (is('apex', 'run', 'test') || is('apex', 'test') || is('logic', 'run', 'test') || is('flow', 'run', 'test')) return askOrg();
 
   // Writes to data
   const dataWrite = is('apex', 'run') || is('data', 'create') || is('data', 'update') || is('data', 'upsert') || is('data', 'import') || is('data', 'delete', 'record')
@@ -810,7 +945,7 @@ function checkSf(seg, ctx) {
     if (findings.length) return deny(`Data guard: ${describeFindings(findings)}`);
     const gate = emailGate(root, cfg, o);
     if (!gate.ok) return deny(gate.reason);
-    return allow();
+    return askOrg();
   }
   const extra = (cfg.safety.sf_allow_extra || []).some((g) => matchGlob(g, `sf ${words.join(' ')}`) || matchGlob(g, `sf ${words.join(' ')} *`));
   if (extra) return allow();

@@ -207,3 +207,17 @@ test('pack: a new component that travels without a permission set or a profile i
     assert.match(fs.readFileSync(path.join(root, p.dir, 'MANIFEST.md'), 'utf8'), /New components are in this pack and no permission set or profile is/);
   } finally { cleanup(ws); }
 });
+
+test('human actions: a word of a note is the org only when the configuration has an org of that name', async () => {
+  const { HUMAN_ACTIONS } = await import('../engine/lib/human-actions.js');
+  const ws = makeWorkspace();
+  try {
+    const { root, cfg } = ws;
+    // "constructor" is a word of the note, not an org; the org is "dev"
+    const r = HUMAN_ACTIONS.changed(root, cfg, ['the', 'constructor', 'of', 'ApexClass:CaseService', 'changed', 'in', 'dev'], { source: 'terminal' });
+    assert.equal(r.org || r.recorded?.org || 'dev', 'dev');
+    assert.ok(!/constructor/.test(JSON.stringify(r.org ?? '')));
+    // no configured org in the words: refused with the way to say it, not with "unknown org constructor"
+    assert.throws(() => HUMAN_ACTIONS.changed(root, cfg, ['the', 'constructor', 'of', 'ApexClass:CaseService', 'changed'], { source: 'terminal' }), (e) => e.code === 'BAD_EVENT' && /Name the org/.test(e.message));
+  } finally { cleanup(ws); }
+});
