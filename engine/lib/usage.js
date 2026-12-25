@@ -175,7 +175,8 @@ export function timed(root, fn, { args = null } = {}) {
     const ms = Number(process.hrtime.bigint() - started) / 1e6;
     const digest = Array.isArray(args) ? sha256(`${CTX.ticket}|${args.join('\u0000')}`) : null;
     const retry = digest !== null && digest === LAST_FAILED;
-    LAST_FAILED = ok ? null : digest;
+    // The mark stays until the same call is made again: a look at which org answers, made in between, is not the repeat.
+    if (!ok) LAST_FAILED = digest; else if (retry) LAST_FAILED = null;
     try { recordCall(root, { ticket: CTX.ticket, stage: CTX.stage, agent: CTX.agent, ms, ok, retry }); } catch { LOST += 1; }
   }
 }

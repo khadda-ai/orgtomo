@@ -131,11 +131,14 @@ export function preflight(root, cfg, { org: orgName, verb, run, surface = 'engin
 
   const maxAge = Number(cfg.safety.verify_org_max_age_minutes ?? 720) * 60_000;
   const fresh = b && now() - new Date(b.checked_at) <= maxAge && b.alias === o.alias;
-  if (!v.live && fresh) return { id: null, binding: b.id, ...base, org_id: b.org_id, principal: b.principal, environment: b.environment, auth_epoch: b.auth_epoch, policy_rev: b.policy_rev, checked_at: b.checked_at };
+  // A stored answer serves only a look that leaves no receipt. A read for a ticket is stored as evidence under the org id of
+  // the binding, so the org itself says which org it is, now, before that read: a name that answers as another org stops here.
+  if (!v.live && fresh && !key) return { id: null, binding: b.id, ...base, org_id: b.org_id, principal: b.principal, environment: b.environment, auth_epoch: b.auth_epoch, policy_rev: b.policy_rev, checked_at: b.checked_at };
+  const idOnly = !v.live && fresh; // one query for the org id; the user is asked again when the stored answer is old or the operation is live
 
   // ---- ask the org, now
   let who;
-  try { who = identify(run, o, { principal: v.live || !b || b.principal !== null }); } catch (e) {
+  try { who = identify(run, o, { principal: idOnly ? false : (v.live || !b || b.principal !== null) }); } catch (e) {
     if (e instanceof OrgtomoError) deny(root, { ...base, binding: b?.id }, e.code, e.message);
     throw e;
   }

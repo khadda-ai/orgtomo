@@ -582,3 +582,29 @@ test('guards: an agent cannot steer the engine through its own variables, and a 
     assert.deepEqual([].concat(errs(strict, { key: 'A-1' })), []);
   } finally { cleanup(ws); }
 });
+
+test('bindings: when an org name answers as another org, the first read for a ticket stops; no result of the other org becomes evidence of this one', () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    T.openTicket(root, cfg, { key: 'BND-9' });
+    // the name "dev" is bound to one org, and reads for the ticket work
+    const first = O.query(root, cfg, { org: 'dev', soql: 'SELECT Id FROM Case LIMIT 1', key: 'BND-9', actor: 'tester' });
+    const bound = currentBinding(root, 'dev');
+    assert.equal(first.scope?.org_id ?? getScope(root, 'BND-9', first.evidence).org_id, bound.org_id);
+    const before = listEvidence(root, 'BND-9').length;
+    // the same alias now answers as another org (a refreshed sandbox, or another login under the same name). Nothing was written yet.
+    fakeState(ws, { org_ids: { 't-dev': '00D000000000999AAA' } });
+    const calls = () => readSfJournal(ws.stateFile).filter((x) => x.scope.org === 't-dev').map((x) => x.op);
+    const sentBefore = calls().length;
+    const stopped = (e) => e.code === 'ORG_CHANGED' && /now answers as org 00D000000000999AAA; it was/.test(e.message);
+    assert.throws(() => O.observeRecord(root, cfg, { org: 'dev', object: 'Case', id: '500000000000042AAA', fields: ['Subject'], key: 'BND-9', actor: 'tester' }), stopped);
+    assert.throws(() => O.query(root, cfg, { org: 'dev', soql: 'SELECT Id FROM Case LIMIT 1', key: 'BND-9', actor: 'tester' }), code('ORG_CHANGED'));
+    assert.throws(() => O.retrieve(root, cfg, { org: 'dev', refs: ['ApexClass:CaseService'], key: 'BND-9', actor: 'tester' }), code('ORG_CHANGED'));
+    assert.equal(listEvidence(root, 'BND-9').length, before, 'no receipt was made from the other org');
+    assert.equal(currentBinding(root, 'dev').status, 'suspended');
+    // the read itself never reached the org: after the question "which org are you" nothing else was sent
+    assert.deepEqual(calls().slice(sentBefore), ['data query'], 'one question was sent (which org are you); none of the three reads was');
+  } finally { cleanup(ws); }
+});
+const getScope = (root, key, id) => listEvidence(root, key).find((e) => e.id === id)?.scope || {};

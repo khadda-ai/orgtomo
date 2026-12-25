@@ -93,7 +93,8 @@ export function replay(seeds, { overrides = {}, keep = false } = {}) {
       // The org holds the wrong value on this build: the engine's check of the criterion is a FAIL.
       // On the way there the org does not answer once: that attempt failed, is counted as failed, and the read is made again.
       else if (plan.mode === 'fail') stage(key, 'test', 'reproducer', () => {
-        planFaults(ws, [{ op: 'data query', org: 't-dev', times: 1, message: 'ECONNRESET: the org did not answer' }]);
+        // the first query of a read for a ticket asks the org which org it is; the one after it is the read itself
+        planFaults(ws, [{ op: 'data query', org: 't-dev', skip: 1, times: 1, message: 'ECONNRESET: the org did not answer' }]);
         let first = null;
         try { d.reproduceInBuild({ shows: true }); } catch (e) { first = e.code; }
         planFaults(ws, []);
