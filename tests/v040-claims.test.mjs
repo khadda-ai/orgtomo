@@ -7,13 +7,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { makeWorkspace, cleanup, fakeState, HERE } from './helpers.mjs';
-import { driver } from './fixtures/delivery.mjs';
+import { driver, TARGET_CASE } from './fixtures/delivery.mjs';
 import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
 import * as R from '../engine/lib/retention.js';
-import { addEvidence } from '../engine/lib/evidence.js';
+import { addEvidence, listEvidence } from '../engine/lib/evidence.js';
 import { evidenceDir } from '../engine/lib/receipts.js';
-import { assertClaim, acceptanceStatus, dependenciesOf, queryShape, claimStands, getClaim, settleFlake } from '../engine/lib/claims.js';
+import { assertClaim, acceptanceStatus, dependenciesOf, queryShape, claimStands, getClaim, settleFlake, freshness } from '../engine/lib/claims.js';
 import { closeStore } from '../engine/lib/store.js';
 
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
@@ -461,4 +461,72 @@ test('claim-proof gate: the test stage does not pass on a check whose saved resu
   assert.equal(gone.ac1.outcome, 'HOLD');
   assert.ok(gone.ac1.not_standing.some((x) => x.id === gone.victim.id) && gone.lostReceipts.every((id) => id === gone.victim.receipt), 'exactly the checks that rested on the removed result are the ones that no longer count');
   assert.ok(gone.failed.some(([id, why]) => id === 'claim-proof' && /AC1: the engine could not accept the proof/.test(why)), JSON.stringify(gone.failed));
+});
+
+// ------------------------------------------------------------------ what counts in a target org, and on the current build
+
+const asUser = (name, fn) => { const was = process.env.ORGTOMO_USER; process.env.ORGTOMO_USER = name; try { return fn(); } finally { if (was === undefined) delete process.env.ORGTOMO_USER; else process.env.ORGTOMO_USER = was; } };
+
+test('claims: in a target org a check made before the last human deploy is not fresh; the same check made after it is', () => {
+  const ws = makeWorkspace();
+  try {
+    const { root } = ws;
+    const d = driver(ws, 'TGT-1', { type: 'bug' });
+    d.open(); d.understand(); d.repro(); d.plan(); d.build(); d.test(); d.review();
+    d.pack();
+    fakeState(ws, { queries: { ...stateOf(ws).queries, [`FROM Case WHERE Id = '${TARGET_CASE}'`]: [{ attributes: { type: 'Case' }, Id: TARGET_CASE, Escalation_Reason__c: null }] } });
+    const look = () => O.observeRecord(root, ws.cfg, { org: 'uat', object: 'Case', id: TARGET_CASE, fields: ['Escalation_Reason__c'], key: 'TGT-1', actor: 'tester' });
+    const check = (receipt) => assertClaim(root, 'TGT-1', { acceptance: 'AC1', subject: TARGET_CASE, field: 'Escalation_Reason__c', operator: 'is_null', receipt, org: 'uat' }, { actor: 'tester' });
+    const uat = () => acceptanceStatus(root, 'TGT-1', { org: 'uat' }).find((a) => a.id === 'AC1');
+    const dev = () => acceptanceStatus(root, 'TGT-1', { org: 'dev' }).find((a) => a.id === 'AC1');
+    const devBefore = dev();
+    assert.equal(devBefore.outcome, 'PASS');
+    // somebody looks at uat before the change is there: a sound check of an org that does not hold the build yet
+    const early = look();
+    const c1 = check(early.evidence);
+    assert.equal(c1.outcome, 'PASS');
+    assert.equal(freshness(root, 'TGT-1')(c1), true, 'nothing was deployed to uat yet, so there is nothing it could be older than');
+    assert.deepEqual([uat().outcome, uat().claims], ['PASS', [c1.id]]);
+    // a person deploys to uat
+    asUser('dana.release', () => d.deployed('uat'));
+    const deployedAt = T.loadTicket(root, 'TGT-1').handoff.targets.find((x) => x.org === 'uat').deployed_at;
+    assert.ok(deployedAt > c1.scope.observed_at);
+    // what was seen in uat before that deploy says nothing about what is in uat now
+    assert.equal(freshness(root, 'TGT-1')(getClaim(root, 'TGT-1', c1.id)), false);
+    assert.deepEqual([uat().outcome, uat().claims, uat().earlier], ['NONE', [], [c1.id]]);
+    assert.equal(getClaim(root, 'TGT-1', c1.id).outcome, 'PASS', 'the check itself is kept as it was');
+    held(check(early.evidence), /is older than the human deploy to "uat"\. Observe again after the deploy/);
+    // a deploy to uat does not make the checks of the build org old
+    assert.deepEqual(dev(), devBefore);
+    // the same look, made after the deploy, counts
+    const c2 = check(look().evidence);
+    assert.equal(c2.outcome, 'PASS');
+    assert.equal(freshness(root, 'TGT-1')(c2), true);
+    assert.deepEqual([uat().outcome, uat().claims, uat().earlier], ['PASS', [c2.id], [c1.id]]);
+  } finally { cleanup(ws); }
+});
+
+test('rerun gate: a look at the bug that was made before the build was deployed does not show that the bug is gone', () => {
+  const run = (old) => {
+    const ws = makeWorkspace();
+    try {
+      const d = driver(ws, 'RRN-1', { type: 'bug' });
+      d.open(); d.understand(); d.repro(); d.plan();
+      const built = d.build();
+      // a query the Reproducer ran while the bug was still in the org: older than the deploy of the build
+      const before = JSON.parse(fs.readFileSync(path.join(ws.L.ticketDir('RRN-1'), '02-repro.json'), 'utf8')).steps[0].proof[0];
+      const receipts = new Map(listEvidence(ws.root, 'RRN-1').map((e) => [e.id, e]));
+      assert.ok(receipts.get(before).at < receipts.get(built.deploy).at, 'the fixture is what it says: a receipt from before the deploy');
+      let named = null;
+      const r = d.test({ expectPass: false, mutate: (report) => { if (old) report.repro_rerun.proof = [before]; named = report.repro_rerun.proof; } });
+      const after = receipts.size ? new Map(listEvidence(ws.root, 'RRN-1').map((e) => [e.id, e])) : receipts;
+      return { passed: r.passed, failed: (r.failed || []).map((f) => [f.id, f.details.join(' | ')]), newer: named.every((id) => after.get(id).at > after.get(built.deploy).at) };
+    } finally { cleanup(ws); }
+  };
+  const control = run(false);
+  assert.deepEqual([control.passed, control.newer], [true, true], JSON.stringify(control.failed));
+  const stale = run(true);
+  assert.equal(stale.passed, false);
+  assert.deepEqual(stale.failed.map(([id]) => id), ['rerun'], 'this rule alone stops the stage');
+  assert.match(stale.failed[0][1], /repro_rerun proof is older than the deploy; run the scenario again on the new build/);
 });
