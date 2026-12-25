@@ -1523,7 +1523,8 @@ test('hosts: the documentation says only what was run', () => {
   const verification = fs.readFileSync(path.join(REPO, 'docs', 'VERIFICATION.md'), 'utf8');
   const commands = fs.readFileSync(path.join(REPO, 'docs', 'COMMANDS.md'), 'utf8');
   // No host was run for this release beyond what was already said, and nobody claims the hosts are equal.
-  assert.match(hosts, /\*\*Only Claude Code has been run on the real host\.\*\*/);
+  assert.match(hosts, /\*\*No host was run in a real session, Claude Code included\.\*\*/);
+  assert.ok(!/Only Claude Code has been run on the real host/.test(hosts), 'no claim of a real run that is not on record');
   assert.match(hosts, /Nothing in the 0\.4 work ran a real host client/);
   for (const level of LEVELS) assert.ok(hosts.includes(`\`${level}\``), `HOSTS.md explains the level ${level}`);
   assert.ok(!/\bparity\b/i.test(hosts.replace(/read-parity|parity check|handoff parity/gi, '')), 'no claim that the hosts are on a par');

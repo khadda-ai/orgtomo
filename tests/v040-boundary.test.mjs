@@ -17,7 +17,9 @@ import * as B from '../engine/lib/brain.js';
 import * as G from '../engine/lib/graph/query.js';
 import { buildPack } from '../engine/lib/deploypack.js';
 import { listEvidence, readEvidencePayload } from '../engine/lib/evidence.js';
-import { loadConfig, validateConfig, orgByAlias } from '../engine/lib/config.js';
+import { loadConfig, validateConfig, orgByAlias, setConfigValue } from '../engine/lib/config.js';
+import { sync, templateVars } from '../engine/lib/sync.js';
+import { HOST_IDS } from '../engine/lib/hosts/index.js';
 import { projectOf, registerProject, resolveProject, listProjects, adoptProject, assertScope, assertInside, inside } from '../engine/lib/scope.js';
 import { currentBinding, listBindings, scopeReceipts, epochCurrent, preflight } from '../engine/lib/binding.js';
 import { acquire, release, isCurrent, assertCurrent, acquireOrgWriter, releaseOrgWriter, startJob, setJob, getJob, listJobs, reconcileJobs, lockService } from '../engine/lib/leases.js';
@@ -34,7 +36,7 @@ const code = (c) => (e) => e.code === c;
 
 // ------------------------------------------------------------------ projects
 
-test('projects: two projects called Service, with ticket S-1, alias dev and the same API names, never meet', () => {
+test('projects: two clients whose project name, ticket key, org alias and component names are all alike share nothing', () => {
   const home = sharedHome();
   const a = makeWorkspace({ company: 'Service', home });
   const b = makeWorkspace({ company: 'Service', home });
@@ -346,11 +348,68 @@ test('logins and production: the production read service: parity only, or masked
     const { root, cfg } = masked;
     const r = O.query(root, cfg, { org: 'prod', soql: 'SELECT Id, Subject, SuppliedEmail FROM Case LIMIT 5' });
     assert.equal(r.masked, true);
-    assert.ok(!JSON.stringify(r.records).includes('real.person@client.org'));
+    assert.ok(!JSON.stringify(r.records).includes('real.person@client.example'));
     assert.throws(() => O.apexRun(root, cfg, { org: 'prod', file: 'x.apex' }), /may not run Apex/);
   } finally { cleanup(masked); }
   const bad = makeWorkspace({ production: 'everything' });
   try { assert.ok(validateConfig(bad.cfg).errors.some((e) => /production\.access must be one of disconnected, read-parity, masked-read/.test(e))); } finally { cleanup(bad); }
+});
+
+test('logins and production: a generated agent or skill file names a read of production only together with the setting that allows it', () => {
+  // A line that sends an agent to read production: production next to a reading command of the engine, or next to "masked read".
+  const namesRead = (line) => /production|<prod>/i.test(line) && /orgtomo (org (query|retrieve|read)|brain (retrieve|sync))\b|masked (read|count)|read-only(,| and) masked/i.test(line);
+  // ... and the condition that makes such a line true in every workspace: the setting, and that a refusal is the right answer.
+  const namesSetting = (line) => /safety\.production\.access/.test(line) && /refuse[sd]/.test(line) && /that is correct/.test(line) && /do not look for another way/i.test(line);
+  // the three sentences 0.3 gave its agents are found by this reader, and none of them named the setting
+  for (const old of ['If you need to see how production data looks, ask for a masked read: `orgtomo org query <production org> "SELECT ... LIMIT n" --ticket <KEY>`.', '- Production is read-only and masked, always. The only way to it is `orgtomo org query <prod> ...` and `orgtomo org retrieve <prod> ...`.', '| prod | t-prod | production | read-only, masked |']) assert.deepEqual([namesRead(old), namesSetting(old)], [true, false], old);
+
+  const walk = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)])) : []);
+  // every file a host hands to an agent as instructions: role files, skills and the shared rules, for all five hosts
+  const instructions = (root) => [...['.claude/agents', '.claude/skills', '.agents', '.codex', '.cursor', '.github', '.orgtomo/hosts'].flatMap((d) => walk(path.join(root, d))), path.join(root, 'AGENTS.md'), path.join(root, 'CLAUDE.md')].filter((f) => /\.(md|mdc|toml)$/.test(f) && fs.existsSync(f));
+  const reads = (root) => instructions(root).flatMap((f) => fs.readFileSync(f, 'utf8').split('\n').filter(namesRead).map((line) => ({ file: path.relative(root, f), line })));
+
+  // ---- the default: production is not connected
+  const ws = makeWorkspace({ production: null });
+  try {
+    const { root } = ws;
+    const cfg = setConfigValue(root, 'features', 'hosts', HOST_IDS);
+    assert.equal(cfg.safety.production.access, 'disconnected');
+    sync(root, cfg);
+    const found = reads(root);
+    assert.ok(instructions(root).length > 100, 'agent and skill files of every host were generated');
+    // the Reproducer, the core rules and the intake playbook each speak of such a read, on every host
+    for (const part of ['reproducer', 'orgtomo-core-rules', 'orgtomo-intake']) assert.ok(found.filter((x) => x.file.includes(part)).length >= 2, `${part}: ${found.map((x) => x.file).join(', ')}`);
+    assert.deepEqual(found.filter((x) => !namesSetting(x.line)).map((x) => `${x.file}: ${x.line}`), [], 'no file names a read of production without the setting');
+    // the Lead's table of orgs says what is true here
+    const lead = fs.readFileSync(path.join(root, '.claude', 'agents', 'tomo-lead.md'), 'utf8');
+    assert.match(lead, /\| prod \| t-prod \| production \| not connected: nothing is read or written here, and a refused read is correct \|/);
+    // ... and follows the setting; a value the engine does not know is read as "not connected"
+    const row = (access) => templateVars({ ...cfg, safety: { ...cfg.safety, production: { access } } }, 'lead').orgs_table.split('\n').find((l) => l.startsWith('| prod |')).split('|')[4].trim();
+    assert.deepEqual(['disconnected', 'read-parity', 'masked-read', 'everything'].map(row), [
+      'not connected: nothing is read or written here, and a refused read is correct',
+      'never written; metadata is read only where the engine allows it, and a refused read is correct',
+      'never written; read-only and masked, through the engine',
+      'not connected: nothing is read or written here, and a refused read is correct',
+    ]);
+    // and the texts are right about the engine: both reads are refused and production is not contacted
+    assert.throws(() => O.query(root, cfg, { org: 'prod', soql: 'SELECT Id FROM Case LIMIT 1', actor: 'reproducer' }), code('PRODUCTION_DISCONNECTED'));
+    assert.throws(() => O.retrieve(root, cfg, { org: 'prod', refs: ['ApexClass:CaseService'], actor: 'cartographer' }), code('PRODUCTION_DISCONNECTED'));
+    assert.throws(() => B.drift(root, cfg, 'uat', 'prod'), code('NO_BRAIN'));
+    assert.deepEqual(calls(ws, 't-prod'), []);
+  } finally { cleanup(ws); }
+
+  // ---- a workspace that allows masked reads gets the same sentences, and there they are true as well
+  const open = makeWorkspace({ production: 'masked-read' });
+  try {
+    const { root } = open;
+    const cfg = setConfigValue(root, 'features', 'hosts', HOST_IDS);
+    sync(root, cfg);
+    const lead = fs.readFileSync(path.join(root, '.claude', 'agents', 'tomo-lead.md'), 'utf8');
+    assert.match(lead, /\| prod \| t-prod \| production \| never written; read-only and masked, through the engine \|/);
+    const bare = reads(root).filter((x) => !namesSetting(x.line));
+    assert.ok(bare.length >= 1 && bare.every((x) => /tomo-lead/.test(x.file)), 'only the table of orgs names the read without the setting, because here the read is allowed');
+    assert.equal(O.query(root, cfg, { org: 'prod', soql: 'SELECT Id FROM Case LIMIT 1', actor: 'reproducer' }).masked, true);
+  } finally { cleanup(open); }
 });
 
 // ------------------------------------------------------------------ leases
@@ -385,7 +444,7 @@ test('leases: five projects advance on their own while one job waits for a login
   } finally { for (const ws of projects) cleanup(ws); fs.rmSync(path.dirname(home), { recursive: true, force: true }); }
 });
 
-test('leases: only one lease wins a race between processes', async () => {
+test('leases: of several processes that ask at the same moment, exactly one gets the lease', async () => {
   const ws = makeWorkspace();
   try {
     T.openTicket(ws.root, ws.cfg, { key: 'RACE-1' });

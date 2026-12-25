@@ -52,6 +52,8 @@
     ".claude-plugin",
     "sf-skills.lock",
     "README.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
     "LICENSE",
     "NOTICE"
   ]

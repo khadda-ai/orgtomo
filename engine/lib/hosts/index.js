@@ -1,8 +1,10 @@
 // Hosts: the coding tools Orgtomo can run in. One entry per host, facts as data.
 //
-// Honest status: only Claude Code has been run for real. The other four are
-// built from each vendor's documentation and checked by fixture tests. They
-// have not been run on the real host yet (docs/HOSTS.md).
+// Honest status: no host was run in a real session, Claude Code included. The
+// files for Claude Code are generated and tested offline. What was observed on
+// a real Claude Code install is only what docs/VERIFICATION.md lists with a
+// date. The other four are built from each vendor's documentation and checked
+// by fixture tests (docs/HOSTS.md).
 //
 // Safety never depends on a host hook. The engine refuses unsafe org actions
 // in its own code (org.js, guards/). A hook is a seat belt on top of that.
@@ -18,7 +20,12 @@ export const HOOK_COMMAND = 'orgtomo hook --host';
 /** Name of the engine's own MCP server in every host's configuration. */
 export const MCP_NAME = 'orgtomo';
 export const DOCS_ONLY = "Built from the vendor's documentation and checked by fixture tests. Not yet run on the real host.";
-export const REAL_HOST = 'Run on the real host.';
+/** What is true for Claude Code, the host the engine was written for. It claims no real session. */
+export const BASE_HOST_STATUS = 'Its files are generated and tested offline. No real session is on record. What was observed on a real install is listed with its date in docs/VERIFICATION.md.';
+/** The older name of BASE_HOST_STATUS. Kept only because other modules still import it. */
+export const REAL_HOST = BASE_HOST_STATUS;
+/** One sentence about all hosts, for `orgtomo hosts`. */
+export const HOSTS_NOTE = `No host was run in a real session for this release. Claude Code: ${BASE_HOST_STATUS} Every other host: ${DOCS_ONLY}`;
 
 /** Files and folders that steer a host (hooks, MCP, roles, skills). Agents never write them. */
 export const HOST_CONTROL_PATHS = [
@@ -29,6 +36,9 @@ export const HOST_CONTROL_PATHS = [
 /**
  * tier     full    = instructions, skills, MCP, role files, a hook that can deny, headless run with JSON and a schema
  *          partial = one of these is missing or weaker; `limits` says which
+ * tested   true  = the host the engine was written for: its files are generated and tested offline (BASE_HOST_STATUS)
+ *          false = built from the vendor's documentation and fixture tests only (DOCS_ONLY)
+ *          Neither value says that a real session was run.
  * cli      names looked for on PATH (any one is enough)
  * files    what `orgtomo sync` writes for the host; `has` is text the file must contain
  * hook     file that wires the before-tool hook, and the exit code that goes with a deny
@@ -160,7 +170,7 @@ export const useConformance = (fn) => { conformanceOf = fn; };
 /** The engine's MCP server trusts the role a caller states ("compatible") or decides it itself ("strict"). */
 export const MCP_MODES = ['compatible', 'strict'];
 export const mcpMode = (cfg, env = process.env) => (env.ORGTOMO_MCP_MODE === 'strict' || cfg?.features?.mcp?.mode === 'strict' ? 'strict' : 'compatible');
-/** Claude Code files are always written: they are what the engine was built on. */
+/** Claude Code files are always written: it is the host the engine was written for. */
 export const BASE_HOST = 'claude-code';
 
 export const host = (id) => HOSTS[id] || fail(`Unknown host "${id}". Valid ids: ${HOST_IDS.join(', ')}.`, 'UNKNOWN_HOST');
@@ -264,7 +274,7 @@ export function hostsStatus(root, cfg, env = process.env) {
   return {
     enabled,
     orgtomo_on_path: Boolean(findOnPath(['orgtomo'], env)),
-    note: `Only Claude Code has been run on the real host. Every other host: ${DOCS_ONLY}`,
+    note: HOSTS_NOTE,
     hosts: HOST_IDS.map((id) => {
       const h = HOSTS[id];
       const on = enabled.includes(id);
@@ -278,7 +288,7 @@ export function hostsStatus(root, cfg, env = process.env) {
         headless: h.headless,
         gets: h.gets,
         files: on ? { present: h.files.filter((f) => fileState(root, f)).map((f) => f.path), missing: h.files.filter((f) => !fileState(root, f)).map((f) => f.path) } : null,
-        tested: h.tested ? REAL_HOST : DOCS_ONLY,
+        tested: h.tested ? BASE_HOST_STATUS : DOCS_ONLY,
         conformance: conformanceLine(root, cfg, id),
         limits: h.limits,
       };

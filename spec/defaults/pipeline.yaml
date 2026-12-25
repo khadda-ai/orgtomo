@@ -1,7 +1,8 @@
 # How work moves between orgs. Deploys to targets are always done by a human.
 build_org: dev               # where agents build and test first
 brain_base: uat              # the org the Org Brain is built from
-drift_check: [prod]          # compared read-only against the base
+drift_check: [prod]          # a list for you: orgs to compare with the base (orgtomo brain drift <base> <org>). Nothing runs it by itself.
+                             # Production can be compared only when safety.yaml allows reading it (production.access).
 source_dir: source           # sfdx projects live in <source_dir>/<org>/
 api_version: ""              # empty = read sourceApiVersion from sfdx-project.json
 
@@ -11,7 +12,8 @@ targets:                     # in order; one human deploy each
     retest: true
   - org: prod
     tool: blue-canvas
-    retest: false            # production gets a read-only parity check only
+    retest: false            # production is never retested. It gets a read-only parity check, and only when
+                             # safety.yaml allows it (production.access: read-parity or masked-read)
 
 loop:
   max: 2                     # how often the team may go back and fix one ticket by itself: 0, 1 or 2, never more.
@@ -73,9 +75,6 @@ discover:
 deploy:                      # deploys to the build org: validated first, sent as a job, watched, then read back
   poll_seconds: 5            # time between two status requests of a deploy job
   max_polls: 360             # after this many requests without an end, the job is "uncertain" and nothing is sent again
-
-baseline:
-  max_test_classes: 40       # a longer regression list is a human decision before it is run
 
 keep_going: true             # the Lead does not stop between stages until a human gate
 

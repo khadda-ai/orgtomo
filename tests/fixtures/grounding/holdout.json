@@ -1,7 +1,7 @@
 {
   "version": 1,
   "set": "holdout",
-  "about": "Locked cases on the same invented org. Labels written by reading its files, by one person. Not looked at while the methods were built.",
+  "about": "Locked cases on the same invented org. Labels written by reading its files, by the builder, one reviewer, who also built the methods. The labels are locked by a digest; every run on them is counted.",
   "cases": [
     {
       "id": "readers-shipment-status",

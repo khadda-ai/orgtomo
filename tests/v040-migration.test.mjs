@@ -15,12 +15,14 @@ import * as T from '../engine/lib/ticket.js';
 import * as O from '../engine/lib/org.js';
 import * as M from '../engine/lib/migrate.js';
 import { listEvidence, addEvidence, verifyReceipt } from '../engine/lib/evidence.js';
+import * as U from '../engine/lib/usage.js';
 import { readLayout, openStore, closeStore } from '../engine/lib/store.js';
 import { loadConfig, loadSpec } from '../engine/lib/config.js';
 import { projectOf } from '../engine/lib/scope.js';
 import { COMMANDS } from '../engine/lib/commands/index.js';
 import { discoverTests, strayTests, REPO } from '../scripts/tests-list.mjs';
 import { orphanGates, commandProblems, testSetProblems, classifyFailures } from '../scripts/xref.mjs';
+import { scanText, packProblems, extraPatterns, SECRET_PATTERNS } from '../scripts/preflight.mjs';
 import { parse } from '../engine/lib/yaml.js';
 
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
@@ -69,6 +71,42 @@ test('baseline: a failure that was there before a change is labelled PRE_EXISTIN
 });
 
 // ------------------------------------------------------------------ upgrade
+
+test('upgrade: before the upgrade, a command that counts names the upgrade as the next step, and a rebuild of generated files still runs', () => {
+  const ws = makeV3Workspace();
+  try {
+    const before = v3StateOf(ws.root);
+    const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', cwd: ws.root, env: { ...process.env, ORGTOMO_WORKSPACE: ws.root } });
+    // counting needs the store: the answer sends to the upgrade, and no longer to a setup that would not help
+    const upgradeFirst = (e) => e.code === 'NO_STORE' && /made by Orgtomo 0\.3 or older/.test(e.message) && /orgtomo migrate plan/.test(e.message) && !/orgtomo setup/.test(e.message);
+    assert.throws(() => U.record(ws.root, { ticket: 'RUN-4', metric: 'sf_calls' }), upgradeFirst);
+    assert.throws(() => U.recordTokens(ws.root, { ticket: 'RUN-4', source: 'host-report', in: 5 }), upgradeFirst);
+    const counted = run('usage', 'record', '--ticket', 'RUN-4', '--source', 'host-report', '--tokens-in', '5');
+    assert.equal(counted.status, 2);
+    assert.deepEqual([JSON.parse(counted.stderr).code, /orgtomo migrate plan/.test(JSON.parse(counted.stderr).error), /orgtomo setup/.test(JSON.parse(counted.stderr).error)], ['NO_STORE', true, false]);
+    // what changes a ticket stops with MIGRATION_NEEDED ...
+    const blocked = run('block', 'RUN-4', '--reason', 'The sandbox login expired and a new login is needed.');
+    assert.deepEqual([blocked.status, JSON.parse(blocked.stderr).code], [2, 'MIGRATION_NEEDED']);
+    // ... so does what would write to an org or run something there
+    const ran = run('org', 'apex-run', 'dev', '--file', 'x.apex', '--ticket', 'RUN-4');
+    assert.deepEqual([ran.status, JSON.parse(ran.stderr).code], [2, 'MIGRATION_NEEDED']);
+    // ... and a command that only writes generated files again is not one of them
+    const synced = run('sync');
+    assert.equal(synced.status, 0, synced.stderr);
+    assert.ok(JSON.parse(synced.stdout).written.length > 10 && fs.existsSync(path.join(ws.root, '.claude', 'agents', 'tomo-lead.md')));
+    // none of this touched the old state, and nothing of 0.4 was created
+    assert.deepEqual(v3StateOf(ws.root), before);
+    assert.ok(!fs.existsSync(path.join(ws.root, '.orgtomo', 'v4')));
+    // the changelog and the upgrade page promise exactly that much
+    const narrow = /Any command that would change a ticket, evidence or an org answers `MIGRATION_NEEDED` and changes none of them\./;
+    assert.match(read('docs/MIGRATION.md'), narrow);
+    assert.match(read('CHANGELOG.md'), narrow);
+    assert.doesNotMatch(read('CHANGELOG.md'), /every command that writes stops with `MIGRATION_NEEDED`/);
+  } finally { cleanupV3(ws); }
+  // a folder that never held a workspace is still sent to the setup
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'orgtomo-empty-'));
+  try { assert.throws(() => U.record(empty, { metric: 'sf_calls' }), (e) => e.code === 'NO_STORE' && /Run: orgtomo setup/.test(e.message) && !/migrate/.test(e.message)); } finally { fs.rmSync(empty, { recursive: true, force: true }); }
+});
 
 test('upgrade: plan previews the upgrade and writes nothing', () => {
   const ws = makeV3Workspace();
@@ -340,7 +378,12 @@ test('self-check: the packed package installs and runs outside the checkout', { 
     const info = JSON.parse(pack.stdout)[0];
     const names = info.files.map((f) => f.path);
     for (const must of ['engine/cli.js', 'engine/lib/store.js', 'engine/lib/migrate.js', 'spec/stages.yaml', 'spec/gates.yaml', 'docs/COMMANDS.md', '.claude-plugin/plugin.json', 'hooks/hooks.json', 'sf-skills.lock', 'LICENSE', 'NOTICE']) assert.ok(names.includes(must), `${must} ships`);
-    for (const f of names) assert.ok(!/^(tests|scripts|\.github)\//.test(f) && !/progress\.json|MASTER-PROMPT|\.env$/.test(f), `${f} must not ship`);
+    // no test, script or CI file, no environment file, and no name that holds a machine path, a secret or a word a maintainer
+    // lists as private (ORGTOMO_FORBIDDEN_STRINGS: such words come from the environment of the run, never from this file)
+    for (const f of names) assert.ok(!/^(tests|scripts|\.github)\//.test(f) && !/\.env$/.test(f) && scanText(f, [...SECRET_PATTERNS, ...extraPatterns()]).length === 0, `${f} must not ship`);
+    // and nothing outside what the package names: a working note, a state file or a login file put next to the code is not packed
+    assert.deepEqual(packProblems(REPO, names), []);
+    assert.deepEqual(packProblems(REPO, [...names, 'notes/plan-of-work.md', 'work-state.json']).map((x) => x.split(':')[0]), ['notes/plan-of-work.md', 'work-state.json'], 'the rule sees a file the package does not name');
     const x = spawnSync('tar', ['-xzf', path.join(tmp, info.filename), '-C', tmp], { encoding: 'utf8' });
     assert.equal(x.status, 0, x.stderr);
     const pkgDir = path.join(tmp, 'package');

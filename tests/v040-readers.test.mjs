@@ -615,9 +615,9 @@ test('scope: a report folder left out by the configuration is a gap, and its nam
   assert.equal(G.findAll(root, 'dev', 'Margins').scope, G.findAll(root, 'dev', 'Weight').scope);
 });
 
-// ------------------------------------------------------------------ what may run, what ran, what failed
+// ------------------------------------------------------------------ configured, observed, failed
 
-test('behaviour: what may run, what ran and which assertion failed are three separate answers', () => {
+test('behaviour: the configured automation, one observed run and a failed expectation are answered apart from each other', () => {
   const ws = makeWorkspace();
   const { root, cfg } = ws;
   try {

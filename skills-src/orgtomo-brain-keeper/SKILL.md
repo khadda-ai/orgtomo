@@ -17,7 +17,7 @@ user-invocable: false
 | Is it present and current | `orgtomo brain status [org]` |
 | Find components | `orgtomo brain search <org> <words>` |
 | One component with freshness | `orgtomo brain fact <org> <Type:Name>` |
-| Compare two orgs | `orgtomo brain drift <base> <other>` |
+| Compare two orgs (both need a Brain; production only when `safety.production.access` allows reading it) | `orgtomo brain drift <base> <other>` |
 
 The types retrieved are listed in `pipeline.yaml` (`brain.types`, `brain.standard_objects`). If something the team needs is missing from the Brain, tell the human which type to add; you cannot change configuration.
 

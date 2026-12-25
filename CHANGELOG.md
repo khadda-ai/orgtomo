@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 The engine now checks claims itself instead of reading reports, knows which org it is talking to before every call, keeps what it knows about an org as dated snapshots, and holds the hand-over to a target org to the same standard as the work in the build org. A workspace of 0.3 has to be upgraded once (`orgtomo migrate plan`, then `apply`); see [docs/MIGRATION.md](docs/MIGRATION.md).
 
-Everything in this release was tested offline, against stand-ins for the Salesforce CLI, the browser and the hosts. No real org, browser, host client or outside service was used. What that means for each part is listed in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+Everything in this release was tested offline, against stand-ins for the Salesforce CLI, the browser and the hosts. The tests used no real org, no real browser, no host client and no outside service. Some things were read for reference while it was built, and nothing was run against them: vendor documentation, the upstream plugin repository through the GitHub API, the files of the installed Salesforce CLI, and one install record of Claude Code. What that means for each part is listed in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ### Added
 
@@ -33,18 +33,28 @@ Everything in this release was tested offline, against stand-ins for the Salesfo
 
 ### Changed
 
-- **A workspace of 0.3 must be upgraded once.** Until then every command that writes stops with `MIGRATION_NEEDED` and changes nothing.
-- **Production is not connected by default** (`safety.production.access: disconnected`). 0.3 read it masked. Set `read-parity` or `masked-read` to allow reads again. It is never written, in any mode.
+- **A workspace of 0.3 must be upgraded once.** Until then `orgtomo status`, `orgtomo evidence list`, the pages and the org map work as before. Any command that would change a ticket, evidence or an org answers `MIGRATION_NEEDED` and changes none of them. A command that only writes generated files again (`orgtomo sync`, `orgtomo story`) still runs.
+- **Production is not connected by default** (`safety.production.access: disconnected`). 0.3 read it masked. Set `read-parity` or `masked-read` to allow reads again. It is never written, in any mode. The agent and skill texts name this setting next to every read of production and say that a refused read is correct. `orgtomo brain drift <base> <production org>` has nothing to compare until a read is allowed.
 - The loop limit is at most 2 whatever `loop.max` says.
+- **A resume no longer resets the repair count.** In 0.3 a resume with a direction set the count back to zero. Now the count belongs to the ticket. After the limit a resume with a direction is refused (`REPAIR_LIMIT`): you take the ticket over, or, when the requirement changed and the change was adopted, you open a new line of work with `orgtomo human new-line <KEY> <what changed>`.
+- **`brain.witness: true` no longer asks the org for its dependency data.** The 0.3 setting is still read, and now means normal discovery only: active flow versions, component counts and record totals. A dependency query is sent only with `brain.dependency_witness: true` in `pipeline.yaml` or with `--dependencies` on the command. Without it no link is `confirmed`; links are `proven` or `inferred` ([docs/ORG-MAP.md](docs/ORG-MAP.md)).
+- **A lesson the Coach words from your feedback waits for your approval.** 0.3 applied it at once. So does a lesson about safety or policy, a lesson that makes less of something, and a lesson backed only by what agents or notes reported. A rule you state yourself (`/orgtomo:rule`) still applies at once ([docs/KNOWLEDGE.md](docs/KNOWLEDGE.md)).
+- **The hook also judges the `Skill` and `PowerShell` tools of Claude Code.** A role may use only the Salesforce plugin skills on its list (`capabilities.yaml`, `sf_skills`). A PowerShell command that names the Salesforce CLI, the engine or protected files is refused. When the installed Salesforce plugins are not the pinned pair, their tools stay closed. This is tested offline with made-up hook calls and was not seen in a real session.
 - Contracts: a passing QA report names the engine's checks (`checks`) and maps the test matrix (`matrix`); a reproduction of a bug names its failing checks; a plan for automation says how the platform rules are met and plans a bulk test.
 - A flow whose newest version is not the active one in a target org now holds the ticket. 0.3 reported it as a warning.
 - `/orgtomo:deployed` takes the reference of your deploy tool and is refused for a pack that changed or whose approvals no longer stand.
 - An agent command that sets any `ORGTOMO_*` variable is refused (0.3 refused four of them).
 - The CI job has 30 minutes.
 
+### Removed
+
+- `baseline.max_test_classes` from the default `pipeline.yaml` and from the configuration page. No part of the engine ever read it, in 0.3 or in 0.4, so it limited nothing. A workspace that still has the key loses nothing.
+
 ### Fixed
 
+- `orgtomo hosts`, `orgtomo doctor`, the README and [docs/HOSTS.md](docs/HOSTS.md) no longer say that Claude Code was run on the real host. 0.3 said so. No real session is on record: the files for Claude Code are generated and tested offline, and what was observed on a real install is listed with its date in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 - The contract check no longer accepts an unknown field that is named like a built-in (`constructor`, `toString`).
+- The package holds `SECURITY.md` and `CONTRIBUTING.md`. The README and the safety page link to them, and after an install those links led nowhere.
 - A store file that is not a database and a configuration file that cannot be read are reported in words, not as an internal error.
 
 ### Not changed

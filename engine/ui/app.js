@@ -57,7 +57,7 @@ const views = {
         card('E-mail mode', h('div', { class: 'field' }, select(['blocked', 'allowlist_only'], S.safety.email_mode, (v) => setCfg('safety', 'email_mode', v), 'E-mail mode')),
           h('p', { class: 'muted' }, S.safety.email_mode === 'blocked' ? 'Agents write test data only while the sandbox cannot send e-mail.' : 'Sandbox may send e-mail; only the allowed addresses may ever appear in data.')),
         card('How often to stop for you', h('div', { class: 'field' }, h('label', {}, 'Autonomy', select(['low', 'medium', 'high'], S.pipeline.autonomy, (v) => setCfg('pipeline', 'autonomy', v), 'Autonomy'))),
-          h('div', { class: 'field' }, h('label', {}, 'Loops before the team stops (hard cap 3)', select(['0', '1', '2', '3'], String(S.pipeline.loop_max), (v) => setCfg('pipeline', 'loop.max', Number(v)), 'Loop limit'))),
+          h('div', { class: 'field' }, h('label', {}, 'Loops before the team stops (hard cap 2)', select(['0', '1', '2'], String(S.pipeline.loop_max), (v) => setCfg('pipeline', 'loop.max', Number(v)), 'Loop limit'))),
           h('p', { class: 'muted' }, `Approval after: ${S.pipeline.approvals.join(', ')}`))),
       h('div', { class: 'grid g2' }, listEditor('Allowed test e-mail addresses', 'you+*@example.com', S.safety.allowed_emails || [], 'allowed_emails'), listEditor('Allowed test phone numbers', '+15555550100', S.safety.allowed_phones || [], 'allowed_phones')),
       toggle('Mask sandbox reads', 'Sandboxes often hold copies of real customer data. Keep this on unless your sandbox data is synthetic.', S.safety.mask_sandbox_reads, (v) => setCfg('safety', 'mask.mask_sandbox_reads', v)),

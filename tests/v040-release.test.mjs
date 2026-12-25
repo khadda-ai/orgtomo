@@ -12,6 +12,8 @@ import { makeWorkspace, cleanup, HERE } from './helpers.mjs';
 import { discoverTests } from '../scripts/tests-list.mjs';
 import { scanText, scanTree, scanCommits, branchState, branchProblems, packProblems, extraPatterns, preflight, SECRET_PATTERNS } from '../scripts/preflight.mjs';
 import { conformance, LEVELS } from '../engine/lib/hosts/conformance.js';
+import { witnessSettings } from '../engine/lib/graph/witness.js';
+import { parse } from '../engine/lib/yaml.js';
 
 const REPO = path.join(HERE, '..');
 const json = (p) => JSON.parse(fs.readFileSync(path.join(REPO, p), 'utf8'));
@@ -63,7 +65,7 @@ test('release: the package holds every file the engine loads, the assets it read
   // 2. the assets the engine reads at run time
   for (const need of ['engine/cli.js', 'engine/hook.js', 'engine/lib/store.js', 'engine/lib/migrate.js', 'engine/ui/index.html', 'engine/ui/app.js', 'spec/stages.yaml', 'spec/gates.yaml', 'spec/defaults/pipeline.yaml', 'spec/defaults/safety.yaml', 'spec/defaults/features.yaml', 'spec/defaults/capabilities.yaml',
     'spec/schemas/plan.schema.json', 'spec/schemas/qa.schema.json', 'spec/schemas/journey.schema.json', 'spec/sf-skills/reviewed.json', 'hooks/hooks.json', 'commands/deployed.md', 'commands/do.md', 'docs/COMMANDS.md', 'docs/MIGRATION.md', 'docs/VERIFICATION.md', 'docs/SAFETY.md', 'docs/BROWSER.md', 'docs/HOSTS.md',
-    '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'sf-skills.lock', 'LICENSE', 'NOTICE', 'README.md', 'package.json']) assert.ok(set.has(need), `${need} is packed`);
+    '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'sf-skills.lock', 'LICENSE', 'NOTICE', 'README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'package.json']) assert.ok(set.has(need), `${need} is packed`);
   for (const dir of ['spec/schemas', 'spec/defaults', 'commands', 'agents-src', 'engine/ui', 'engine/lib/commands', 'engine/lib/i18n'].filter((d) => fs.existsSync(path.join(REPO, d)))) {
     for (const f of fs.readdirSync(path.join(REPO, dir), { withFileTypes: true }).filter((e) => e.isFile())) assert.ok(set.has(`${dir}/${f.name}`), `${dir}/${f.name} is packed`);
   }
@@ -77,6 +79,29 @@ test('release: the package holds every file the engine loads, the assets it read
   assert.deepEqual(dirty, []);
   // the rule itself: a file outside the named folders, state, a recording or a login file would be reported
   assert.deepEqual(packProblems(REPO, ['engine/cli.js', 'notes/plan.md', 'engine/.orgtomo/v4/store.db', 'docs/run.har', 'engine/.sfdx/key.json']).map((x) => x.split(':')[0]).sort(), ['docs/run.har', 'engine/.orgtomo/v4/store.db', 'engine/.sfdx/key.json', 'notes/plan.md']);
+});
+
+test('release: every link from a packed page to another file leads to a file that is packed too', () => {
+  const files = packList();
+  const set = new Set(files);
+  const pages = files.filter((f) => f.endsWith('.md'));
+  assert.ok(pages.includes('README.md') && pages.includes('docs/SAFETY.md') && pages.length > 60);
+  const broken = [];
+  let links = 0;
+  for (const page of pages) {
+    // a command or a path inside a code block is not a link
+    const prose = text(page).replace(/```[\s\S]*?```/g, '');
+    for (const m of prose.matchAll(/\]\(([^)\s]+)\)/g)) {
+      if (/^(https?:|mailto:|#)/.test(m[1])) continue;
+      links += 1;
+      const target = path.posix.normalize(path.posix.join(path.posix.dirname(page), m[1].split('#')[0]));
+      if (!set.has(target) && !files.some((f) => f.startsWith(`${target.replace(/\/$/, '')}/`))) broken.push(`${page} -> ${m[1]}`);
+    }
+  }
+  assert.ok(links > 60, `${links} links looked at`);
+  assert.deepEqual(broken, [], 'after an install these links would lead nowhere');
+  // the two pages the readme and the safety page send a reader to
+  for (const [from, to] of [['README.md', '(SECURITY.md)'], ['README.md', '(CONTRIBUTING.md)'], ['docs/SAFETY.md', '(../SECURITY.md)']]) assert.ok(text(from).includes(to), `${from} links ${to}`);
 });
 
 test('release: the packed tarball runs outside the checkout, on its own files only', () => {
@@ -149,14 +174,92 @@ test('release: no coding tool is called verified without a recorded check by a p
     assert.ok(rows.length >= 5);
     assert.ok(rows.every((r) => r.level === LEVELS[0]), `a fresh workspace knows every host as "${LEVELS[0]}": ${rows.map((r) => `${r.host}=${r.level}`).join(', ')}`);
     const hosts = text('docs/HOSTS.md');
-    assert.match(hosts, /\*\*Only Claude Code has been run on the real host\.\*\*/);
-    assert.match(hosts, /\| Tested \| on the real host \| docs only \| docs only \| docs only \| docs only \|/);
+    assert.match(hosts, /\*\*No host was run in a real session, Claude Code included\.\*\*/);
+    assert.match(hosts, /\| Tested \| offline, no real session \| docs only \| docs only \| docs only \| docs only \|/);
+    // no page of the package says that Claude Code was run for real
+    for (const page of ['README.md', 'docs/HOSTS.md', 'docs/VERIFICATION.md', 'spec/defaults/features.yaml']) assert.doesNotMatch(text(page), /Only Claude Code has been run|built and tested on \[?Claude Code/, page);
     assert.match(hosts, /Nothing in the 0\.4 work ran a real host client/);
     // the verification page says what was not run against a real system
     const ver = text('docs/VERIFICATION.md');
     assert.match(ver, /never a real browser/);
     assert.match(ver, /None of this was run against a real org in this release/);
+    // a look in a real browser is named with the version it was made for, and 0.4 claims none
+    assert.match(ver, /^For 0\.3\.0 the pages and the control panel were opened in a real browser/m);
+    assert.match(ver, /no page or screen of 0\.4 was opened in a real browser/);
+    assert.doesNotMatch(ver, /^The pages and the control panel were opened in a real browser/m);
+    // what the tests did not use, and what was read for reference, are two sentences
+    assert.match(ver, /Nothing that 0\.4\.0 adds was run by the tests against a real Salesforce org, a real browser, a real host client or an outside service\./);
+    assert.match(text('CHANGELOG.md'), /The tests used no real org, no real browser, no host client and no outside service\./);
   } finally { cleanup(ws); }
+});
+
+test('release: what breaks a habit of 0.3 is named under "Changed" and in the upgrade page', () => {
+  const version = json('package.json').version;
+  const entry = text('CHANGELOG.md').split(/^## \[/m).find((part) => part.startsWith(`${version}]`));
+  const changed = entry.split(/^### /m).find((part) => part.startsWith('Changed'));
+  const upgrade = text('docs/MIGRATION.md');
+  // the facts in the engine, each next to the words both pages must hold
+  assert.deepEqual(witnessSettings({ pipeline: { brain: { witness: true } } }), { discovery: true, dependencies: false }, 'the 0.3 setting alone asks for no dependency data');
+  assert.deepEqual(witnessSettings({ pipeline: { brain: { witness: true, dependency_witness: true } } }), { discovery: true, dependencies: true });
+  const matcher = json('hooks/hooks.json').hooks.PreToolUse[0].matcher.split('|');
+  assert.ok(matcher.includes('Skill') && matcher.includes('PowerShell'));
+  assert.match(text('engine/lib/ticket.js'), /'REPAIR_LIMIT'/);
+  for (const [what, words] of Object.entries({
+    'the dependency witness': ['brain.witness', 'brain.dependency_witness', '--dependencies', '`confirmed`'],
+    'the repair count after a resume': ['resume', 'orgtomo human new-line'],
+    'a lesson worded from feedback': ['feedback', '/orgtomo:rule'],
+    'the tools the hook judges': ['`Skill`', '`PowerShell`', 'pinned pair'],
+  })) for (const page of [['CHANGELOG.md, Changed', changed], ['docs/MIGRATION.md', upgrade]]) for (const w of words) assert.ok(page[1].includes(w), `${page[0]} says what changed for ${what}: "${w}"`);
+  // and the readme does not present "confirmed" as a kind of link every map has
+  const readme = text('README.md');
+  assert.doesNotMatch(readme, /A link is `confirmed`/);
+  assert.match(readme, /`confirmed`[^\n]*appears only when you switch the experimental dependency witness on/);
+});
+
+test('release: the verification page calls no gate of the stage machine "not wired", and holds no row twice', () => {
+  const ver = text('docs/VERIFICATION.md');
+  const stages = text('spec/stages.yaml');
+  // the two gates that came with 0.4 are in the stage machine, and the page says so
+  for (const gate of ['lesson-rules', 'adopted-criteria']) {
+    assert.match(stages, new RegExp(`gates: \\[[^\\]]*\\b${gate}\\b`), `${gate} is a gate of a stage`);
+    assert.match(ver, new RegExp(`Wired: the gate \`${gate}\``), `the page says that ${gate} is wired`);
+  }
+  assert.doesNotMatch(ver, /Not wired/);
+  // a table row is named by its first cell: the same name twice under one heading is the same row twice
+  let rows = 0;
+  for (const section of ver.split(/^#{2,3} /m)) {
+    const names = section.split('\n').filter((l) => l.startsWith('| ') && !/^\|[\s|-]+$/.test(l)).map((l) => l.split('|')[1].trim());
+    rows += names.length;
+    assert.deepEqual(names.filter((n, i) => names.indexOf(n) !== i), [], `under "${section.split('\n')[0]}"`);
+  }
+  assert.ok(rows > 150, `${rows} rows read`);
+});
+
+test('release: no default setting ships whose name nothing but the configuration writers know', () => {
+  const walk = (dir) => fs.readdirSync(path.join(REPO, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'vendor' ? [] : walk(`${dir}/${e.name}`)) : [`${dir}/${e.name}`]));
+  // the code that only writes configuration files does not count as a reader of a setting
+  const writers = ['engine/lib/setup.js', 'engine/lib/onboarding.js', 'engine/lib/demo.js'];
+  const readers = ['engine', 'agents-src', 'skills-src', 'commands'].flatMap(walk).filter((f) => /\.(js|mjs|md|html)$/.test(f) && !writers.includes(f)).map((f) => text(f));
+  // a list a person keeps: the page says that the engine does not run it
+  const forPeople = ['pipeline.drift_check'];
+  assert.match(text('docs/CONFIGURATION.md'), /\| `drift_check` \|[^\n]*The engine does not run the comparison by itself/);
+  const unread = [];
+  let seen = 0;
+  for (const file of ['pipeline', 'safety', 'features', 'conventions', 'agents']) {
+    const leaves = [];
+    const go = (o, at) => { for (const [k, v] of Object.entries(o || {})) { if (v && typeof v === 'object' && !Array.isArray(v)) go(v, [...at, k]); else leaves.push([...at, k]); } };
+    go(parse(text(`spec/defaults/${file}.yaml`)), [file]);
+    for (const key of leaves) {
+      seen += 1;
+      const name = new RegExp(['\\b', key.at(-1).replace(/[^A-Za-z0-9_]/g, '\\$&'), '\\b'].join(''));
+      if (!forPeople.includes(key.join('.')) && !readers.some((t) => name.test(t))) unread.push(key.join('.'));
+    }
+  }
+  assert.ok(seen > 100, `${seen} settings looked at`);
+  assert.deepEqual(unread, []);
+  // the one that was removed for this reason stays out of the default file and of the page
+  assert.doesNotMatch(text('spec/defaults/pipeline.yaml'), /max_test_classes/);
+  assert.doesNotMatch(text('docs/CONFIGURATION.md'), /max_test_classes/);
 });
 
 test('preflight: private words, secrets, a protected branch, a branch behind its base and uncommitted work stop publication', () => {

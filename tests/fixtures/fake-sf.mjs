@@ -182,7 +182,7 @@ if (topic.startsWith('data query')) {
     const rows = versions.map((v) => ({ attributes: { type: 'Flow' }, Definition: { DeveloperName: flowName }, ...v })).sort((a, b) => b.VersionNumber - a.VersionNumber);
     out({ totalSize: rows.length, records: rows });
   }
-  const records = hit ? hit[1] : [{ attributes: { type: 'Case' }, Id: '500000000000001AAA', Subject: 'Printer issue', SuppliedEmail: 'real.person@client.org', Status: 'New' }];
+  const records = hit ? hit[1] : [{ attributes: { type: 'Case' }, Id: '500000000000001AAA', Subject: 'Printer issue', SuppliedEmail: 'real.person@client.example', Status: 'New' }];
   out({ totalSize: records.length, records });
 }
 if (topic.startsWith('project retrieve start')) {

@@ -35,11 +35,14 @@ The old files are not rewritten by the upgrade. If the process stops before step
 | The approval log | Kept as history. It approves nothing new |
 | An evidence number that was given twice | The first entry keeps it. The later one is not imported and proves nothing |
 | An evidence entry whose saved result is missing | Imported as `void`. It cannot stand behind a claim |
-
 | Production: masked reads and a parity check after your deploy | Not connected unless `safety.yaml` says `production.access: read-parity` or `masked-read`. The plan warns when your pipeline has a production target |
 | A deploy pack for any ticket in handoff | Made only when the approvals still fit the plan and the review as they are now, and (for work built in 0.4) the test run on record belongs to the build that is packed |
 | A flow whose newest version is not active in the target: a warning | The ticket waits (`PARITY_HOLD`) until the person who deployed corrects the target and confirms again |
 | `/orgtomo:deployed` records "deployed" | It also records who, the reference of your tool, and the digest of the pack |
+| A resume with a direction set the repair count back to zero | The count stays with the ticket. After the limit (2 repairs, or fewer if you set that) a resume with a direction is refused. Take the ticket over, or, when the requirement changed and the change was adopted, open a new line of work: `orgtomo human new-line <KEY> <what changed>` |
+| `brain.witness: true` also asked the org for its dependency data | The setting is still read, and means normal discovery only (active flow versions, counts, record totals). A dependency query is sent only with `brain.dependency_witness: true` in `pipeline.yaml`, or with `--dependencies`. Without it no link of the map is `confirmed` |
+| A lesson worded from your feedback applied at once | It waits for your approval (`/orgtomo:lessons approve <id>`), like a lesson about safety or policy and a lesson that makes less of something. A rule you state yourself (`/orgtomo:rule`) still applies at once |
+| The hook judged the shell, the file tools, web fetch, sub-agents and MCP tools | It also judges the `Skill` and `PowerShell` tools. A role uses only the Salesforce plugin skills on its list; a PowerShell command that names the Salesforce CLI, the engine or protected files is refused. Installed Salesforce plugins that are not the pinned pair keep their tools closed |
 
 Old completed work stays what it was. The upgrade gives it no new certification.
 
@@ -61,7 +64,7 @@ orgtomo migrate rollback
 
 This puts the backed-up state back, exactly as it was. The 0.4 store and the state files as they are now move to `.orgtomo/v4/history/<time>/`; nothing is deleted. After a rollback the workspace opens with Orgtomo 0.3 again (install it with `npm install -g github:khadda-ai/orgtomo#release/v0.3.0`).
 
-Two limits:
+Three limits:
 
 - **A rollback cannot undo what happened in an org.** If something was deployed or run in a sandbox after the upgrade, the rollback lists it and leaves the decision to you.
 - A rollback is refused while an action on an org is still open (started, result not known). Settle it first.
@@ -69,4 +72,4 @@ Two limits:
 
 ## Reading an old workspace without upgrading
 
-`orgtomo status`, `orgtomo evidence list`, the pages and the org map work on a 0.3 workspace as before. Any command that would change a ticket answers `MIGRATION_NEEDED`, before it changes anything.
+`orgtomo status`, `orgtomo evidence list`, the pages and the org map work on a 0.3 workspace as before. Any command that would change a ticket, evidence or an org answers `MIGRATION_NEEDED` and changes none of them. A command that only writes generated files again (`orgtomo sync`, `orgtomo story`) still runs. A command that counts (`orgtomo usage record`) has no store to count in and says so, with `orgtomo migrate plan` as the next step.

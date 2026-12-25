@@ -9,7 +9,7 @@ A team of AI coding agents that takes a Salesforce ticket from "what is being as
 
 ## What it is
 
-Orgtomo runs inside your coding agent. It was built and tested on [Claude Code](https://code.claude.com/docs). Since 0.3.0 it also writes the files for OpenAI Codex, Cursor, GitHub Copilot and Google Antigravity; those four are built from the vendors' documentation and are not yet run on the real host ([docs/HOSTS.md](docs/HOSTS.md)). You give it a ticket key. A lead agent hands the work to specialists, one stage at a time, and an engine decides after each stage whether the result is good enough to continue.
+Orgtomo runs inside your coding agent. It is written for [Claude Code](https://code.claude.com/docs): the files for it are generated and tested offline, and no real session is on record (what was observed on a real install is listed with its date in [docs/VERIFICATION.md](docs/VERIFICATION.md)). Since 0.3.0 it also writes the files for OpenAI Codex, Cursor, GitHub Copilot and Google Antigravity; those four are built from the vendors' documentation and are not yet run on the real host ([docs/HOSTS.md](docs/HOSTS.md)). You give it a ticket key. A lead agent hands the work to specialists, one stage at a time, and an engine decides after each stage whether the result is good enough to continue.
 
 It is built for Salesforce developers, admins and consultants who already do this work with an AI assistant by hand: paste the ticket, ask for an explanation, ask for a reproduction, ask for a plan, build, test, write the update. Orgtomo makes that sequence a system, and adds the parts that are easy to skip when doing it by hand.
 
@@ -117,7 +117,7 @@ orgtomo brain unknowns uat                       # where the map is blind
 orgtomo brain health uat                         # the map's own checks
 ```
 
-Every answer starts with counts. A link is `confirmed` (the source and the org's own dependency data agree), `proven` (one reader, exact file and line) or `inferred` (a weaker signal). The same answers are pictures in the control panel under **Org map**, and `Org-Xray.html` in the vault is a one-page report on the org.
+Every answer starts with counts. A link is `proven` (one reader, exact file and line) or `inferred` (a weaker signal). A third kind, `confirmed` (the source and the org's own dependency data agree), appears only when you switch the experimental dependency witness on (`brain.dependency_witness: true`, or `--dependencies`); it is off by default. The same answers are pictures in the control panel under **Org map**, and `Org-Xray.html` in the vault is a one-page report on the org.
 
 ## What you type
 
