@@ -379,6 +379,30 @@ test('upgrade: a store file that is already there is never replaced or removed b
   }
 });
 
+test('upgrade: a new store that does not match the old files is not switched to', () => {
+  // The stand-in faults make the import lose one evidence entry, or change the stage of one ticket, the way a defect in the import would.
+  for (const [fault, want] of [['migrate:lose-evidence', /tickets 4 of 4, evidence (\d+) of (\d+)/], ['migrate:bend-ticket', /Ticket BLK-3 did not arrive as it was/]]) {
+    const ws = makeV3Workspace();
+    try {
+      const { root } = ws;
+      const before = v3StateOf(root);
+      const old = histories(root);
+      let said = '';
+      assert.throws(() => withFault(fault, () => M.apply(root)), (e) => { said = e.message; return e.code === 'MIGRATION_MISMATCH' && want.test(e.message) && /Nothing was switched/.test(e.message); }, fault);
+      if (fault === 'migrate:lose-evidence') { const [, got, all] = want.exec(said); assert.equal(Number(got), Number(all) - 1, 'the message says how many arrived and how many there were'); }
+      assert.equal(readLayout(root).layout, 3, `${fault}: the workspace is still the old one`);
+      assert.ok(!fs.existsSync(path.join(root, '.orgtomo', 'layout.json')) && !fs.existsSync(path.join(root, '.orgtomo', 'v4', 'store.db')), `${fault}: nothing points at the store that does not match`);
+      assert.ok(!fs.existsSync(path.join(root, '.orgtomo', 'migrate.lock')), 'the lock is released');
+      assert.deepEqual(v3StateOf(root), before);
+      assert.deepEqual(histories(root), old);
+      // without the defect the next run finishes, with every entry
+      const r = M.apply(root);
+      assert.deepEqual([r.changed, r.tickets, r.receipts], [true, 4, Object.keys(V3_TICKETS).reduce((n, key) => n + JSON.parse(V3.files[`vault/tickets/${key}/evidence/index.json`] || '[]').length, 0)]);
+      assert.deepEqual(histories(root), old);
+    } finally { cleanupV3(ws); }
+  }
+});
+
 test('upgrade: the migrate command: plan for everyone, apply and rollback for a human only', () => {
   const ws = makeV3Workspace();
   try {

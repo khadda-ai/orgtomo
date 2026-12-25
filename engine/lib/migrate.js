@@ -223,6 +223,9 @@ export function apply(root) {
             counts.receipts += r.imported; counts.void_receipts += r.without_payload.length; counts.collisions += r.collisions.length;
           }
         }
+        // An import that loses an entry or changes a ticket (a defect, played by a test): the cross-check below has to stop it.
+        if (faultOn('migrate:lose-evidence')) s.run('DELETE FROM receipts WHERE rowid = (SELECT MIN(rowid) FROM receipts)');
+        if (faultOn('migrate:bend-ticket')) s.run("UPDATE tickets SET stage = 'open' WHERE key = (SELECT MIN(key) FROM tickets)");
       });
       // 3. cross-check before anything points at the new store
       const got = { tickets: Number(s.get('SELECT COUNT(*) AS n FROM tickets').n), receipts: Number(s.get('SELECT COUNT(*) AS n FROM receipts').n) };
