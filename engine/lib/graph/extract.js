@@ -315,6 +315,9 @@ export function extractComponent(sourceDir, c, ctx, api) {
       const o = ctx.object(c.name) || c.name;
       const label = { AssignmentRules: 'assignment rules', AutoResponseRules: 'auto-response rules', EscalationRules: 'escalation rules' }[c.type];
       emit('runs_on', objectRef(o), x.line, label, true);
+      // each rule of the set says whether it is active; a rule that does not say so is counted as such, not as active
+      const rules = kids(x, { AssignmentRules: 'assignmentRule', AutoResponseRules: 'autoResponseRule', EscalationRules: 'escalationRule' }[c.type]);
+      fact('rules', rules.length); fact('active_rules', rules.filter((r) => val(r, 'active') === 'true').length); fact('rules_without_flag', rules.filter((r) => val(r, 'active') === undefined).length);
       for (const ci of findAll(x, 'criteriaItems')) { const f = kids(ci, 'field')[0]; if (f) field(f.text, o, 'reads', f.line, 'rule criteria'); }
       for (const fm of findAll(x, 'formula')) formulaLinks(ctx, emit, o, fm.text, fm.line);
       for (const entry of findAll(x, 'ruleEntry')) {
@@ -329,6 +332,8 @@ export function extractComponent(sourceDir, c, ctx, api) {
       const o = object || ctx.object(val(x, 'SObjectType')) || val(x, 'SObjectType') || null;
       const label = { DuplicateRule: 'duplicate rule', EntitlementProcess: 'entitlement process', ApprovalProcess: 'approval process' }[c.type];
       if (o) emit('runs_on', objectRef(o), x.line, label, true);
+      // a duplicate rule says "isActive"; an entitlement process and an approval process say "active"
+      fact('active', c.type === 'DuplicateRule' ? val(x, 'isActive') : val(x, 'active'));
       for (const ci of findAll(x, 'criteriaItems')) { const f = kids(ci, 'field')[0]; if (f) field(f.text, o, 'reads', f.line, 'criteria'); }
       for (const fm of findAll(x, 'formula')) formulaLinks(ctx, emit, o, fm.text, fm.line);
       for (const t of findAll(x, 'emailTemplate')) emit('refers', `EmailTemplate:${t.text}`, t.line, undefined, false);

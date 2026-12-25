@@ -268,7 +268,7 @@ async function run() {
       if (sub === 'build') return print(B.buildBrain(root, cfg, pos[0] || cfg.pipeline.brain_base));
       // ---- the org graph: every answer starts with counts; add --ticket <KEY> to record an answer as evidence
       if (['find', 'card', 'links', 'neighbors', 'runs-on', 'impact', 'unknowns', 'health', 'map', 'witness', 'xray', 'graph-tests'].includes(sub)) {
-        const orgName = pos[0] && cfg.orgs.orgs?.[pos[0]] ? pos.shift() : B.packOrg(root, cfg);
+        const orgName = pos[0] && Object.hasOwn(cfg.orgs.orgs || {}, pos[0]) ? pos.shift() : B.packOrg(root, cfg);
         const cap = Math.max(1, Math.min(Number(opt.limit) || (sub === 'links' ? 30 : 25), 500));
         const asEvidence = (answer, summary) => {
           if (!opt.ticket || opt.ticket === true) return answer;
@@ -279,7 +279,7 @@ async function run() {
         if (sub === 'card') { const a = G.card(root, orgName, need(pos[0], 'component (Type:Name)')); return print(asEvidence(a, `${a.ref} in the org graph of ${orgName} (built ${String(a.built_at).slice(0, 10)})`)); }
         if (sub === 'links') { const a = G.links(root, orgName, need(pos[0], 'component (Type:Name)'), { dir: opt.dir === 'in' || opt.dir === 'out' ? opt.dir : 'both', kind: opt.kind === true ? undefined : opt.kind, limit: cap, offset: Number(opt.offset) || 0 }); return print(asEvidence(a, `${a.shown} of ${a.total} link(s) of ${a.ref} from the org graph of ${orgName}`)); }
         if (sub === 'neighbors') return print(G.neighborhood(root, orgName, need(pos[0], 'component (Type:Name)'), { limit: cap }));
-        if (sub === 'runs-on') { const a = G.runsOn(root, orgName, need(pos[0], 'object'), pos[1] || 'update'); return print(asEvidence(a, `What runs on ${a.object} (${a.event}) per the org graph of ${orgName}: ${a.steps.reduce((n, s) => n + s.items.length, 0)} component(s) in ${a.steps.length} step(s)`)); }
+        if (sub === 'runs-on') { const a = G.runsOn(root, orgName, need(pos[0], 'object'), pos[1] || 'update'); return print(asEvidence(a, `What runs on ${a.object} (${a.event}) per the org graph of ${orgName}: ${a.components} component(s) run in ${a.steps.length} step(s); ${a.not_running} more are configured and do not run; the status of ${a.status_not_known} is not known`)); }
         if (sub === 'impact') {
           const a = G.impact(root, orgName, need(pos[0], 'component (Type:Name)'), { depth: opt.depth === true ? undefined : opt.depth, kinds: opt.kind === true ? undefined : opt.kind });
           const shown = opt.detail ? a : { ...a, levels: a.levels.map((l) => (l.length > cap ? [...l.slice(0, cap), { more: l.length - cap, hint: 'add --detail or --limit <n> to see all' }] : l)), tests: a.tests.length > cap ? [...a.tests.slice(0, cap), { more: a.tests.length - cap }] : a.tests };

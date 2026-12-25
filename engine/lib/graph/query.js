@@ -13,13 +13,15 @@
 import { parseRef } from '../metadata.js';
 import { fail } from '../util.js';
 import { graphBuiltAnywhere, sqliteAvailable, withGraph } from './store.js';
-import { runsOnData, automationByObject } from './exec.js';
+import { runsOnData, automationByObject, runState } from './exec.js';
 import { defaultSemantic, S } from './semantics.js';
 import { openDirtyMarks } from '../snapshot-store.js';
 
 const KIND_RANK = ['writes', 'reads', 'dml', 'queries', 'calls', 'enqueues', 'runs_on', 'guarded_by', 'tests', 'extends', 'implements', 'uses', 'shows', 'lookup', 'includes', 'instance_of', 'version_of', 'grants', 'mutes', 'withholds', 'refers', 'part_of'];
 const rank = (kind) => { const i = KIND_RANK.indexOf(kind); return i < 0 ? KIND_RANK.length : i; };
 const CONF_RANK = { confirmed: 0, proven: 1, inferred: 2 };
+/** The kinds of component that are switched on or off as a whole. Only for these is "does it run" asked. */
+const RUN_TYPES = new Set(['Flow', 'FlowVersion', 'ApexTrigger', 'ValidationRule', 'DuplicateRule', 'EntitlementProcess', 'Workflow', 'AssignmentRules', 'AutoResponseRules', 'EscalationRules']);
 /** Links that carry a dependency further: if A calls B and B changes, A is touched too. */
 const CARRY = new Set(['calls', 'enqueues', 'extends', 'implements', 'uses', 'includes']);
 const BLIND = {
@@ -148,6 +150,21 @@ export function findAll(root, orgName, text, { limit = 25, snapshot } = {}) {
 export const find = (root, orgName, text, opts) => findAll(root, orgName, text, opts).items;
 
 /**
+ * The objects among a list of plain words. A word is an object when it is the API name of one, with or without
+ * the "__c" at the end ("case" is Case, "shipment" is Shipment__c). Letter case does not matter.
+ * @returns {{ref: string, name: string, word: string, in_source: boolean}[]} one row per object, with the word that named it
+ */
+export function objectsNamed(root, orgName, words, { snapshot } = {}) {
+  const want = [...new Set((words || []).map((w) => String(w).toLowerCase()).filter((w) => /^[a-z][a-z0-9_]*$/.test(w)))].slice(0, 80);
+  if (!want.length) return [];
+  return withGraph(root, orgName, (g) => {
+    const names = [...want, ...want.filter((w) => !w.includes('__')).map((w) => `${w}__c`)];
+    const rows = g.all(`SELECT ref, name, in_source FROM nodes WHERE type = 'CustomObject' AND ${NOT_HIDDEN} AND lower(name) IN (${names.map(() => '?').join(',')}) ORDER BY ref`, ...names);
+    return rows.map((r) => { const n = r.name.toLowerCase(); return { ref: r.ref, name: r.name, word: want.find((w) => w === n) || want.find((w) => `${w}__c` === n), in_source: Boolean(r.in_source) }; });
+  }, { snapshot });
+}
+
+/**
  * Is what the map says about a component still believed? A change that was reported for it (an admin activated
  * another version, a deployment was accepted, a poll saw a difference) makes it stale at once, before any refresh.
  */
@@ -201,6 +218,31 @@ export function links(root, orgName, ref, { dir = 'both', kind, limit = 60, offs
   }, { snapshot });
 }
 
+/** The most links one question reads to the end by itself. A list that is longer is cut, and the answer says so. */
+export const MAX_LINKS = 5000;
+
+/**
+ * Every link of a component, read page by page (links() hands out 500 at a time).
+ * `total` is what the map holds. `items` is shorter than that only when the list is longer than `max`,
+ * and then `truncated` is true: a caller must say so and must not report the part as the whole.
+ * @param {{dir?: string, kind?: string, snapshot?: string, max?: number}} opts
+ * @returns {{ref: string, dir: string, kind?: string, total: number, shown: number, truncated: boolean, items: object[], scope?: string}}
+ */
+export function linksAll(root, orgName, ref, { dir = 'in', kind, snapshot, max = MAX_LINKS } = {}) {
+  const most = Math.max(1, Math.min(Number(max) || MAX_LINKS, 100_000));
+  const items = [];
+  let first = null;
+  let total = 0;
+  while (items.length < most) {
+    const page = links(root, orgName, ref, { dir, kind, snapshot, limit: Math.min(500, most - items.length), offset: items.length });
+    first = first || page;
+    total = page.total;
+    items.push(...page.items);
+    if (!page.items.length || items.length >= total) break;
+  }
+  return { ref: first.ref, dir, kind: kind || undefined, total, shown: items.length, truncated: total > items.length, items, scope: first.scope };
+}
+
 /** The component with its nearest links, sized for a picture. */
 export function neighborhood(root, orgName, ref, { limit = 36, snapshot } = {}) {
   return withGraph(root, orgName, (g) => {
@@ -219,18 +261,22 @@ export function neighborhood(root, orgName, ref, { limit = 36, snapshot } = {}) 
   }, { snapshot });
 }
 
-/** What runs when a record of this object is saved (insert, update or delete), step by step. */
+/**
+ * What runs when a record of this object is saved (insert, update or delete), step by step.
+ * `steps` and `components` are about what runs. What is configured for the event and switched off is in
+ * `does_not_run` (counted in `not_running`); what has no stated status is in `not_known` (`status_not_known`).
+ */
 export function runsOn(root, orgName, object, event = 'update', { snapshot } = {}) {
   if (!['insert', 'update', 'delete'].includes(String(event || 'update').toLowerCase())) fail('The event is one of: insert, update, delete.', 'BAD_EVENT');
   return withGraph(root, orgName, (g) => {
     const r = runsOnData(g, object, event);
     // An object the map has never seen is an error, not an empty answer: "nothing runs here" must not come from a typing mistake.
-    if (!r.known_object && !r.steps.length) {
+    if (!r.known_object && !r.steps.length && !r.does_not_run.length && !r.not_known.length) {
       const near = suggestions(g, `CustomObject:${object}`).map((x) => parseRef(x).name);
       fail(`"${object}" is not an object the org graph knows.${near.length ? ` Did you mean: ${near.join(', ')}?` : ''} Check the name with: orgtomo brain find <org> <words>`, 'NOT_IN_GRAPH');
     }
     return {
-    org: orgName, built_at: g.meta('built_at'), components: r.steps.reduce((n, st) => n + st.items.length, 0), ...r,
+    org: orgName, built_at: g.meta('built_at'), components: r.steps.reduce((n, st) => n + st.items.length, 0), not_running: r.does_not_run.length, status_not_known: r.not_known.length, ...r,
     how_to_read: 'What a trigger reads, writes and saves includes its handler classes, three calls deep. A class is taken as a whole: the map does not know which of its methods a caller uses, so a step can list more than one save really does.',
     };
   }, { snapshot });
@@ -262,6 +308,9 @@ export function impact(root, orgName, ref, { depth = 2, kinds, snapshot } = {}) 
     const max = Math.max(1, Math.min(Number(depth) || 2, 4));
     const seen = new Set([n.ref]);
     const levels = [];
+    const states = new Map();
+    /** Whether the component a link comes from runs at all (see runState). A name with no node of its own has no status to read. */
+    const stateOf = (src) => { if (!states.has(src)) { const row = g.get('SELECT type, flags, facts FROM nodes WHERE ref = ?', src); states.set(src, row && RUN_TYPES.has(row.type) ? runState(parseNode(row)) : { runs: 'yes' }); } return states.get(src); };
     const tests = new Map();
     let frontier = [n.ref];
     let truncated = 0;
@@ -279,8 +328,12 @@ export function impact(root, orgName, ref, { depth = 2, kinds, snapshot } = {}) 
           seen.add(e.src);
           if (level.length >= 400) { truncated += 1; continue; }
           const item = { ref: e.src, via: { src: e.src, kind: e.kind, dst: e.dst }, confidence: e.confidence, semantic: e.semantic || defaultSemantic(e.kind) };
-          // a version of a flow that is not active is listed, and said not to run
-          if (e.src.startsWith('FlowVersion:')) item.not_running = true;
+          // A component that is switched off is still touched by a change, so it is listed. It is never labelled as
+          // something that runs: a draft, an obsolete or invalid flow, an inactive rule or trigger, a version that is
+          // not active. The label says so, and the label the link would have is kept next to it.
+          const state = stateOf(e.src);
+          if (state.runs === 'no') Object.assign(item, { not_running: true, would_be: item.semantic, semantic: state.semantic, why: state.why });
+          else if (state.runs === 'unknown') Object.assign(item, { status_not_known: true, would_be: item.semantic, semantic: S.UNKNOWN, why: state.why });
           level.push(item);
         }
       }
@@ -300,6 +353,7 @@ export function impact(root, orgName, ref, { depth = 2, kinds, snapshot } = {}) 
     if (!n.in_source) unknowns.push('This component\'s own file was not retrieved.');
     return {
       ref: n.ref, depth: levels.length, total: all.length, by_type: byType, direct_by_kind: byKind, inferred: all.filter((x) => x.confidence === 'inferred').length,
+      not_running: all.filter((x) => x.not_running).length, status_not_known: all.filter((x) => x.status_not_known).length,
       levels, tests: [...tests.values()].sort((a, b) => a.ref.localeCompare(b.ref)), truncated, unknowns, limits: limitsOf(g, n), built_at: g.meta('built_at'), scope: sc.note,
     };
   }, { snapshot });

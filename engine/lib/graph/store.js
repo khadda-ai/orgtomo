@@ -18,12 +18,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { exists, fail } from '../util.js';
+import { ownOrg } from '../paths.js';
 import { loadSqlite, sqliteAvailable } from '../sqlite.js';
 import { snapshotGraphFile } from '../snapshot-store.js';
 
 export { sqliteAvailable };
 
-export const graphFile = (root, orgName) => path.join(root, '.orgtomo', 'graph', `${orgName}.db`);
+/** The map file of an org of this workspace. A name that is not one of its orgs (a path, for example) has no map: UNKNOWN_ORG. */
+export const graphFile = (root, orgName) => path.join(root, '.orgtomo', 'graph', `${ownOrg(root, orgName)}.db`);
 export const graphBuilt = (root, orgName) => exists(graphFile(root, orgName));
 
 const SCHEMA = `
@@ -100,6 +102,8 @@ export function writeGraph(root, orgName, g, { file: target } = {}) {
  * @returns {{file: string, snapshot: object|null}}
  */
 export function locateGraph(root, orgName, { snapshot, file } = {}) {
+  // every question about a map starts here: the org is one of this workspace, whatever is asked and of which generation
+  ownOrg(root, orgName);
   if (file) return { file, snapshot: null };
   const local = graphFile(root, orgName);
   if (!snapshot || snapshot === 'local') {

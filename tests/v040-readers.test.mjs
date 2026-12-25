@@ -9,10 +9,10 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { makeWorkspace, cleanup, HERE } from './helpers.mjs';
-import { FREIGHT, writeTree, lineIn, flow, customObject, field, apex, permissionSet, fieldPermission, objectPermission } from './fixtures/graph-cases/freight.mjs';
+import { FREIGHT, writeTree, lineIn, flow, customObject, field, apex, rule, permissionSet, fieldPermission, objectPermission } from './fixtures/graph-cases/freight.mjs';
 import * as B from '../engine/lib/brain.js';
 import * as G from '../engine/lib/graph/query.js';
-import { explain, consumers, trace, sameName } from '../engine/lib/graph/explain.js';
+import { explain, consumers, consumersAll, trace, sameName } from '../engine/lib/graph/explain.js';
 import { fieldAccess, groupAccess } from '../engine/lib/graph/access.js';
 import { behaviour } from '../engine/lib/graph/behaviour.js';
 import { recordObservation, recordChange } from '../engine/lib/snapshots.js';
@@ -20,6 +20,7 @@ import { analyzeApex } from '../engine/lib/graph/apex.js';
 import { parseXml } from '../engine/lib/xml.js';
 import { analyzeFlow, flowTreeFromMetadata } from '../engine/lib/graph/flow.js';
 import { verifyGraph } from '../engine/lib/graph/verify.js';
+import { lanesSvg } from '../engine/lib/graph/svg.js';
 import { S, SEMANTICS, DEFINITE_WRITES, isSemantic, firstLabel, defaultSemantic } from '../engine/lib/graph/semantics.js';
 
 const SRC = 'source/dev/force-app/main/default';
@@ -271,6 +272,33 @@ test('apex: records handed over by a before trigger upgrade one parameter of one
     assert.equal(label('Depot__c.Region__c'), S.ASSIGNS, 'another parameter of the same method is another record');
     assert.equal(label('Depot__c.Capacity__c'), S.ASSIGNS, 'a method of the same name in an inner class was not called by the trigger');
   });
+});
+
+test('apex: a cast does not change which record it is: a value set through a cast of the records of a before trigger may be written', () => {
+  const trig = (events, body) => analyzeApex(`trigger T on Case (${events}) {\n${body}\n}`, { ...ctxOf(CASES), self: 'T' });
+  const writes = (r) => r.edges.filter((e) => e.kind === 'writes').map(short).sort();
+  // one entry, the whole list, an entry of the map, a list variable and a loop over the cast list: all of them are the records being saved
+  const before = trig('before insert, before update', [
+    "  Trigger.new[0].Status = 'a';",
+    "  ((Case) Trigger.new[0]).Reason = 'b';",
+    "  ((Case) Trigger.newMap.get(Trigger.new[0].Id)).Subject = 'c';",
+    "  for (Case c : (List<Case>) Trigger.new) { c.Origin = 'd'; }",
+    "  List<Case> rows = (List<Case>) Trigger.new;",
+    "  rows[0].Priority = 'e';",
+    "  ((Case) rows[0]).Type = 'f';",
+  ].join('\n'));
+  assert.deepEqual(writes(before), ['writes Case.Origin MAY_WRITE', 'writes Case.Priority MAY_WRITE', 'writes Case.Reason MAY_WRITE', 'writes Case.Status MAY_WRITE', 'writes Case.Subject MAY_WRITE', 'writes Case.Type MAY_WRITE']);
+  assert.ok(before.edges.filter((e) => e.kind === 'writes').every((e) => /the record a before trigger is saving/.test(e.detail || '')), 'each says why it counts as written');
+  // the same lines in an after trigger save nothing: the records are read-only there
+  const after = trig('after insert, after update', "  ((Case) Trigger.new[0]).Reason = 'b';\n  for (Case c : (List<Case>) Trigger.new) { c.Origin = 'd'; }");
+  assert.deepEqual(writes(after), ['writes Case.Origin ASSIGNS', 'writes Case.Reason ASSIGNS']);
+  // the old values are never what is saved, cast or not
+  assert.deepEqual(writes(trig('before update', "  ((Case) Trigger.old[0]).Reason = 'b';")), ['writes Case.Reason ASSIGNS']);
+  // outside a trigger: a cast of a record keeps its tie to the save that follows, and without a save it is an assignment
+  assert.deepEqual(of(read(inClass("  void f(SObject s, Case c) {\n    ((Case) c).Reason = 'x';\n    update c;\n  }")), 'writes'), ['writes Case.Reason MAY_WRITE']);
+  assert.deepEqual(of(read(inClass("  void f(Case c) {\n    ((Case) c).Reason = 'x';\n  }")), 'writes'), ['writes Case.Reason ASSIGNS']);
+  // a cast of something the reader does not follow (the result of a call) is still only an assignment
+  assert.deepEqual(of(read(inClass("  void f() {\n    ((Case) fetch()).Reason = 'x';\n  }\n  SObject fetch() { return null; }")), 'writes'), ['writes Case.Reason ASSIGNS']);
 });
 
 // ------------------------------------------------------------------ Apex
@@ -954,6 +982,60 @@ test('limit: a component loaded by a name built at run time is unknown', () => {
 
 // ------------------------------------------------------------------ one situation per test: order and access
 
+test('order: only what is active is listed as running; what is switched off is listed apart with the reason, and a status nobody stated is not known', () => {
+  const recFlow = (name, { status = 'Active', when = 'RecordBeforeSave' } = {}) => Object.values(flow(name, `    <processType>AutoLaunchedFlow</processType>\n    <start>\n        <object>Parcel__c</object>\n        <recordTriggerType>CreateAndUpdate</recordTriggerType>\n        <triggerType>${when}</triggerType>\n    </start>\n${status === null ? '' : `    <status>${status}</status>\n`}`))[0];
+  const offTrigger = apex('ParcelOffTrigger', 'trigger ParcelOffTrigger on Parcel__c (before insert) {\n}', { trigger: true });
+  const offMeta = Object.keys(offTrigger).find((f) => f.endsWith('-meta.xml'));
+  // a trigger whose -meta.xml file is not in the source: nothing states its status
+  const bareTrigger = Object.fromEntries(Object.entries(apex('ParcelBareTrigger', 'trigger ParcelBareTrigger on Parcel__c (before insert) {\n}', { trigger: true })).filter(([f]) => !f.endsWith('-meta.xml')));
+  smallOrg({
+    ...customObject('Parcel__c'), ...field('Parcel__c', 'Weight__c', '    <type>Number</type>\n    <precision>10</precision>\n    <scale>2</scale>'),
+    'flows/F_Active.flow-meta.xml': recFlow('F_Active'), 'flows/F_Draft.flow-meta.xml': recFlow('F_Draft', { status: 'Draft' }), 'flows/F_InvalidDraft.flow-meta.xml': recFlow('F_InvalidDraft', { status: 'InvalidDraft' }),
+    'flows/F_Obsolete.flow-meta.xml': recFlow('F_Obsolete', { status: 'Obsolete' }), 'flows/F_NoStatus.flow-meta.xml': recFlow('F_NoStatus', { status: null }), 'flows/After_Active.flow-meta.xml': recFlow('After_Active', { when: 'RecordAfterSave' }),
+    ...rule('Parcel__c', 'Weight_Is_Set', 'ISBLANK(Weight__c)', true), ...rule('Parcel__c', 'Old_Rule', 'Weight__c < 0', false),
+    ...apex('ParcelTrigger', 'trigger ParcelTrigger on Parcel__c (before insert, before update) {\n  for (Parcel__c p : Trigger.new) { p.Weight__c = 1; }\n}', { trigger: true }),
+    ...offTrigger, [offMeta]: offTrigger[offMeta].replace('<status>Active</status>', '<status>Inactive</status>'),
+    ...bareTrigger,
+  }, ({ root, cfg }) => {
+    const r = G.runsOn(root, 'dev', 'Parcel__c', 'insert');
+    const names = (n) => (r.steps.find((s) => s.step === n)?.items || []).map((i) => i.name);
+    // the steps hold what runs, and nothing else
+    assert.deepEqual([names('3'), names('4'), names('5'), names('14')], [['F_Active'], ['ParcelTrigger'], ['Parcel__c.Weight_Is_Set'], ['After_Active']]);
+    assert.ok(r.steps.every((s) => s.items.every((i) => i.status === 'Active')), 'every item of a step is active');
+    assert.equal(r.steps.find((s) => s.step === '3').ordered, true, 'one flow runs in this step: there is no order to doubt');
+    // the count counts what runs
+    assert.deepEqual([r.components, r.not_running, r.status_not_known], [4, 5, 2]);
+    assert.equal(r.components, r.steps.reduce((n, s) => n + s.items.length, 0));
+    // what is on the object and does not run: each with its place in the save and the reason
+    assert.deepEqual(r.does_not_run.map((i) => [i.ref, i.step, i.status, i.why]), [
+      ['Flow:F_Draft', '3', 'Draft', 'its status is Draft'], ['Flow:F_InvalidDraft', '3', 'InvalidDraft', 'its status is InvalidDraft'], ['Flow:F_Obsolete', '3', 'Obsolete', 'its status is Obsolete'],
+      ['ApexTrigger:ParcelOffTrigger', '4', 'Inactive', 'its status is Inactive'], ['ValidationRule:Parcel__c.Old_Rule', '5', 'Inactive', 'it is not active'],
+    ]);
+    // a status that no file states is not known: it is neither "runs" nor "does not run"
+    assert.deepEqual(r.not_known.map((i) => [i.ref, i.step, i.status, i.why]), [['Flow:F_NoStatus', '3', null, 'the flow file names no status'], ['ApexTrigger:ParcelBareTrigger', '4', null, 'the status of the trigger was not read: its -meta.xml file is not in the source']]);
+    // on an update, a trigger that is written for insert only is in none of the lists
+    const up = G.runsOn(root, 'dev', 'Parcel__c', 'update');
+    assert.ok(![...up.does_not_run, ...up.not_known].some((i) => /ParcelOffTrigger|ParcelBareTrigger/.test(i.ref)));
+    // "what is touched by a change": every one of them is listed, and none that does not run is labelled as running
+    const im = Object.fromEntries(G.impact(root, 'dev', 'CustomObject:Parcel__c').levels.flat().map((x) => [x.ref, x]));
+    assert.deepEqual([im['Flow:F_Active'].semantic, im['Flow:F_Active'].not_running, im['ValidationRule:Parcel__c.Weight_Is_Set'].semantic], [S.RUNS_ON, undefined, S.RUNS_ON]);
+    for (const name of ['F_Draft', 'F_InvalidDraft', 'F_Obsolete']) assert.deepEqual([im[`Flow:${name}`].semantic, im[`Flow:${name}`].not_running, im[`Flow:${name}`].would_be, /its status is/.test(im[`Flow:${name}`].why)], [S.DRAFT_ONLY, true, S.RUNS_ON, true], name);
+    assert.deepEqual([im['ValidationRule:Parcel__c.Old_Rule'].semantic, im['ValidationRule:Parcel__c.Old_Rule'].not_running, im['ApexTrigger:ParcelOffTrigger'].semantic, im['ApexTrigger:ParcelOffTrigger'].not_running], [S.INACTIVE, true, S.INACTIVE, true]);
+    assert.deepEqual([im['Flow:F_NoStatus'].semantic, im['Flow:F_NoStatus'].not_running, im['Flow:F_NoStatus'].status_not_known, im['Flow:F_NoStatus'].would_be], [S.UNKNOWN, undefined, true, S.RUNS_ON]);
+    // the three lists of a save say the same
+    const b = behaviour(root, cfg, 'dev', { object: 'Parcel__c', event: 'insert' });
+    assert.deepEqual(b.may_run.map((m) => m.ref), ['Flow:F_Active', 'ApexTrigger:ParcelTrigger', 'ValidationRule:Parcel__c.Weight_Is_Set', 'Flow:After_Active']);
+    assert.deepEqual(b.does_not_run.map((m) => m.ref), r.does_not_run.map((i) => i.ref));
+    assert.deepEqual(b.unknown.map((m) => [m.ref, m.why]), [['Flow:F_NoStatus', 'the flow file names no status; it may run here'], ['ApexTrigger:ParcelBareTrigger', 'the status of the trigger was not read: its -meta.xml file is not in the source; it may run here']]);
+    // the picture shows what does not run in a row of its own
+    const svg = lanesSvg(r);
+    assert.match(svg, /Configured here, does not run/);
+    assert.match(svg, /Status not known/);
+  });
+  // the labels say what they mean
+  assert.match(SEMANTICS.INACTIVE.means, /validation rule/);
+});
+
 test('order: two flows with the same trigger order value run in the order of their API names', () => {
   // two flows called B and A on one object, both with trigger order 5; the file of B is written first
   const ws = makeWorkspace();
@@ -1085,6 +1167,33 @@ test('access: a field permission without read on the object is denied', () => {
 });
 
 // ------------------------------------------------------------------ reachable from the command line
+
+test('limit: an answer that holds fewer links than the map says how many there are, and reading on gives the rest', () => {
+  const { root } = org();
+  const REF = 'CustomField:Shipment__c.Status__c';
+  const whole = consumers(root, 'dev', REF, { limit: 1000 });
+  const held = whole.items.length + whole.not_running.length;
+  assert.ok(held > 6, `${held} links`);
+  assert.deepEqual([whole.held, whole.read, whole.truncated, whole.limits.filter((l) => l.cut)], [held, held, false, []]);
+  // three at a time: each part says what the map holds and that it is a part
+  const first = consumers(root, 'dev', REF, { limit: 3 });
+  assert.deepEqual([first.held, first.read, first.offset, first.truncated], [held, 3, 0, true]);
+  assert.deepEqual(first.limits.filter((l) => l.cut).map((l) => [l.semantic, l.reason]), [[S.PARTIAL, `${held} link(s) point at this component in the map. ${3} are in this answer (from 0); ${held - 3} more were not read. Ask again with a higher limit (1000 at most) or from --offset 3.`]]);
+  const seen = [];
+  for (let offset = 0; offset < held; offset += 3) { const c = consumers(root, 'dev', REF, { limit: 3, offset }); seen.push(...c.items.map((i) => `${i.ref} ${i.kind}`), ...c.not_running.map((i) => `${i.ref} ${i.kind}`)); }
+  assert.deepEqual(seen.sort(), [...whole.items, ...whole.not_running].map((i) => `${i.ref} ${i.kind}`).sort(), 'nothing twice, nothing lost');
+  // read to the end in one question, with a ceiling that is said when it is met
+  const all = consumersAll(root, 'dev', REF);
+  assert.deepEqual([all.held, all.read, all.truncated, all.items.length, all.not_running.length], [held, held, false, whole.items.length, whole.not_running.length]);
+  const capped = consumersAll(root, 'dev', REF, { max: 4 });
+  assert.deepEqual([capped.held, capped.read, capped.truncated, capped.limits.filter((l) => l.cut).length], [held, 4, true, 1]);
+  // the links of one kind, page by page
+  const grants = G.linksAll(root, 'dev', 'CustomField:Shipment__c.Cost__c', { dir: 'in', kind: 'grants' });
+  assert.deepEqual([grants.total, grants.shown, grants.truncated], [grants.items.length, grants.items.length, false]);
+  assert.ok(grants.total >= 2);
+  const one = G.linksAll(root, 'dev', 'CustomField:Shipment__c.Cost__c', { dir: 'in', kind: 'grants', max: 1 });
+  assert.deepEqual([one.total, one.shown, one.truncated], [grants.total, 1, true]);
+});
 
 test('CLI: the exact answer, the consumers, the walk and the access question', () => {
   const { root } = org();

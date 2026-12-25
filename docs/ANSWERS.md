@@ -3,8 +3,12 @@
 Sometimes you do not want a change. You want to know something: who writes this field, who can see it, what runs when a case is saved. `orgtomo ask` answers such a question from what Orgtomo already holds about the org. It opens no ticket and changes nothing.
 
 ```
+orgtomo ask "What writes Case.Escalation_Reason__c?" --org uat
 orgtomo ask "Who can change Case.Escalation_Reason__c?" --org uat
+orgtomo ask "What runs when a case is saved?" --org uat
 ```
+
+Name a field as `Object.Field`. An object can be named the way you say it: "a case", "Case", "a Case record", and "shipment" for `Shipment__c`. A question about a save names the event: "is created", "is updated", "is deleted". "Is saved" does not say whether the record is new, so the answer is for an update and says so.
 
 The same service answers on every surface: the command line, the MCP tool `orgtomo_ask`, the panel, and a page in the vault (`--save`). They all give the same facts and the same status.
 
@@ -26,7 +30,7 @@ The same service answers on every surface: the command line, the MCP tool `orgto
 | Status | Meaning |
 |---|---|
 | `ANSWERED` | Every fact has a source, the org view is current, nothing was cut |
-| `PARTIAL` | Facts with sources, and something limits them: the answer was cut, the org view is out of date, or the org was never read (local files only) |
+| `PARTIAL` | Facts with sources, and something limits them: the answer was cut, the map holds more links than the answer read, the org view is out of date, or the org was never read (local files only) |
 | `UNKNOWN` | The map cannot show it. "Nothing found" is never reported as "none" |
 | `CONFLICT` | Your local files and the org, as it was read, say different things. Both statements are given |
 | `NEEDS_SCOPE` | The question does not say which org or which component. Candidates are listed |
@@ -43,7 +47,19 @@ The same service answers on every surface: the command line, the MCP tool `orgto
 
 A fact about a use also says `runs`: `false` for a draft or a version that is not active.
 
-A fact also has a state: `verified` (the local files and the org agree), `local-only`, `org-only`, `not-running` (a draft or a version that is not active), `stale` (something was reported changed after the org was read).
+A question about a save ("what runs when ...") lists what is active, step by step. A draft, an obsolete or invalid flow, an inactive rule and an inactive trigger come after that, each as a fact with `runs: false` and the reason. A component whose status no file states is in no fact: the answer names it in `gaps`, says that it is not known whether it runs, and is `PARTIAL`.
+
+A fact also has a state: `verified` (the local files and the org agree), `local-only`, `org-only`, `not-running` (a draft or a version that is not active), `stale` (something was reported changed after the org was read), `unverified` (no place stands behind it; see below).
+
+**No place, no fact.** Every fact names where it was seen: a file, or the read of the org. This rule is checked for every fact before the status is set. A statement with no place behind it is kept only as a `suggestion` and says so. `org-only` is said only with a read of the org as the source.
+
+What a component *is* (its label, its type) follows the same rule. It is stated from the component's own file, from the org as it was read, or from both. A name that other components use, and whose own file was never retrieved (a standard field such as `Id`, an object that is not in your source), has no such fact. The answer then lists who names it, says in `gaps` that its definition was not read, and is `PARTIAL` at most. With nobody naming it either, the answer is `UNKNOWN`.
+
+### Long lists
+
+A field can have hundreds of grants, and an object thousands of users. The answer reads every link the map holds for its subject and gives them to you in pages (`coverage`, and `next` with a cursor). It does not stop at the first few hundred and stay silent.
+
+There is one ceiling: 5,000 links for one component. When the map holds more, the answer says so in `gaps`, with both numbers and the command that reads the rest, and its status is `PARTIAL` on every page (`UNKNOWN` when the part it read holds nothing that answers the question). `complete` is then `false`.
 
 ## What it will not do
 
@@ -52,7 +68,8 @@ A fact also has a state: `verified` (the local files and the org agree), `local-
 - **Answer for several projects.** An answer is about one project and one org.
 - **Say "nothing uses this".** It lists the uses it found and the places the map cannot see: text built at run time, integrations, reports outside the read folders, record sharing.
 - **State a platform rule from memory.** A rule that is not in the verified list is answered with `UNKNOWN`. The list is in `engine/lib/answers.js` and its sources are in [VERIFICATION.md](VERIFICATION.md).
-- **Give you someone else's page.** A cursor works for the user it was given to, in the project it came from, for 15 minutes, and only while the map and the snapshot it rested on are unchanged.
+- **Give you someone else's page.** A cursor works for the user it was given to, in the project it came from, for 15 minutes, and only while the map and the snapshot it rested on are unchanged and no new change was reported for the org.
+- **Hand out an old answer as current.** The same question gets the stored answer only while nothing it rested on moved: the snapshot, the local map, the settings, and the changes reported for the org. After a reported change the answer is worked out again, and it says that the subject may be out of date.
 
 ## Local files and the org
 
@@ -84,13 +101,19 @@ Read these numbers with their limits. The org is invented and small. There are t
 | Locked (6 cases), first run | search in files | 4 | 0 | 8 | 2 |
 | | org map | 4 | 4 | 0 | 2 |
 | | this service | 6 | 5 | 1 | 0 |
+| Locked (6 cases), measured again, **not blind** | search in files | 4 | 0 | 8 | 2 |
+| | org map | 4 | 4 | 0 | 2 |
+| | this service | 6 | 6 | 0 | 0 |
+
+**What is blind and what is not.** Only the rows "first run" of the locked set are a blind result: the labels were locked before that run and had not been looked at. Everything measured on the locked set after that is not blind, because the set was seen. The rows "measured again" are such a run. They were taken on 2026-12-25, after the changes of this release to this service, to the map and to the scoring: a draft is said apart (`runs: false`), what is switched off is not listed as running, long lists are read to their end, a missing answer counts in precision and recall. The development set was measured again in the same run and gave the numbers of its three rows above. The labels of both sets are unchanged.
 
 What the rows say:
 
-- The search finds every real writer (recall 1.0 on both sets) and also names what is not one: a name in a comment, a name in a text in quotes, a reader, the field of the same name on another object. Asked whether a field is unused, it returns nothing and cannot say "unknown".
+- The search finds every real writer (recall 1.0 on both sets; precision 0.5 on the development set and 0.327 on the locked set, as the mean over 2 and 3 rows) and also names what is not one: a name in a comment, a name in a text in quotes, a reader, the field of the same name on another object. Asked whether a field is unused, it returns nothing and cannot say "unknown".
 - An abstention is counted as a result. On the cases where "unknown" or "which one do you mean" is the right answer, the map and this service abstained and were scored correct for it.
+- Precision and recall are the mean over the cases whose label names components; `mean_over` in the result says how many rows that is. No answer where one exists (an abstention, a refusal, a way that failed) found nothing: it counts with precision 0 and recall 0 and is not left out of the mean. No such row occurred in the runs of this table: for the map and for this service, precision and recall are 1.0 on both sets, over 4 rows of the development set and 3 rows of the locked set.
 - A kind of question a way cannot take (access and save order for the search; an ambiguous word, a request for a change and a platform rule for the map) is counted as not supported. There is no single score across kinds.
 - **The one miss on the locked set was real.** This service named a draft flow among the writers of a field. Its sentence said that the version does not run, but the fact did not say so in a field a program can read. That was fixed (`runs: false`) after the locked set had been looked at. The same set then gives 6 of 6, and that second number is not a blind result: the locked set was seen. A clean number needs a new locked set.
 - One label of the development set was corrected while building (it had left out an active validation rule and a queued job). That is what a development set is for; the history is in the file.
 
-Median time per question in that run: search 4.2 to 4.5 ms, map 0.7 ms, this service 8.7 to 10.4 ms, on the machine of the build. Size returned or read: the search read 86,862 and 115,816 characters of files for its three and four questions; this service returned 10,773 and 5,847 characters for six and six.
+Median time per question in the run of 2026-12-25: search 5.2 to 6.4 ms, map 0.8 to 1.1 ms, this service 10.6 to 11.9 ms, on the machine of the build. Times change from run to run and from machine to machine. Size returned or read in that run: the search read 87,723 and 116,964 characters of files for its three and four questions; this service returned 10,759 and 5,847 characters for six and six.

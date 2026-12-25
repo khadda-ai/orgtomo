@@ -68,7 +68,7 @@ A label never says more than a reader could see. Reading files finds what **may*
 | `READS_PARENT` | Reads a field of another record, reached through a relationship (`Depot__r.Region__c`) |
 | `QUERIES`, `QUERIES_CHILD` | Selects records or a field in a query; through a child relationship inside the query |
 | `ASSIGNS` | Sets a value in memory. No save of that record was seen, so nothing is known to reach the database |
-| `MAY_WRITE` | Sets a value that can reach the database: a save of the same record follows later in the same method (in a flow: a save element that can be reached from the assignment), or the record is the one being saved (a before-save flow, a before trigger, the parameter of a method that the before trigger hands its records to) |
+| `MAY_WRITE` | Sets a value that can reach the database: a save of the same record follows later in the same method (in a flow: a save element that can be reached from the assignment), or the record is the one being saved (a before-save flow, a before trigger, the parameter of a method that the before trigger hands its records to). A cast does not change which record it is: `((Case) Trigger.new[0]).Reason = ...` in a before trigger is `MAY_WRITE` like `Trigger.new[0].Reason = ...`, and a value set through a cast of a record variable is written when a save of that variable follows |
 | `MAY_PERSIST`, `MAY_DELETE` | Saves or deletes records of an object. Whether the branch runs is not known from the source |
 | `CALLS`, `CALL_CANDIDATE` | Runs another component; one of several classes a call through an interface can reach |
 | `SCHEDULES` | Starts work that runs later: a queueable, a batch, a scheduled job, a future method, a platform event |
@@ -89,7 +89,7 @@ When there is no link, the answer says which kind of "no" it is:
 | `NOT_SCANNED` | This kind of metadata is switched off in the configuration |
 | `STALE` | It was true when it was read and could not be checked again since |
 | `INDIRECT` | Reached only through another component (a dashboard through its report) |
-| `DRAFT_ONLY` | Only a version that is not active does this |
+| `DRAFT_ONLY` | Only a version that is not active does this. Also the label of a link of a flow whose file says Draft, InvalidDraft or Obsolete |
 | `CYCLE_TRUNCATED` | Following the links came back to a component already visited. The walk stopped there |
 | `SEPARATE_NODES` | Two components share a name and are different things: another object, or another namespace |
 
@@ -174,6 +174,7 @@ orgtomo brain xray <org>                     write the X-ray page again
 ```
 
 - The org can be left out; the build org's map is used.
+- An org is named as `orgs.yaml` of the workspace names it. A path (`../other/vault/orgs/dev`), a name in another letter case or a name the workspace does not have is refused with `UNKNOWN_ORG` before any file is read or written. This holds for every `brain` command, for the map behind it, and for the folder of an org in the vault.
 - Every answer starts with counts. Long lists are cut and say how many are left.
 - Add `--ticket <KEY>` to `card`, `links`, `impact` or `runs-on` to store the answer as evidence. The evidence id is returned.
 - A name that is not in the map gives a clear error with close names. Letter case does not matter. A bare name works when it is unique.
@@ -218,6 +219,8 @@ In the control panel (`orgtomo ui`), the **Org map** view shows the same answers
 
 Read it with these rules:
 
+- **Three lists, never mixed.** `steps` holds what runs: only components that are active. `components` counts those and nothing else. What is configured for the event and switched off is in `does_not_run`, each with its step and the reason (`its status is Draft`, `it is not active`); `not_running` counts them. What has no stated status is in `not_known` (`status_not_known` counts them): it is not said to run, and it is not said not to.
+- **What "active" means.** A flow runs when its status is `Active`; `Draft`, `InvalidDraft` and `Obsolete` do not run. A flow file with no status is not known. A trigger runs when its `-meta.xml` says `Active`; `Inactive` and `Deleted` do not, and a trigger with no meta file is not known. A validation rule, a duplicate rule and an entitlement process run when their file says they are active. Workflow, assignment, auto-response and escalation rules run when at least one of their rules is active. Nothing here is guessed: a status that no file states is "not known".
 - **Order inside a step.** Flows follow the documented rule: trigger order 1 to 1,000 first, then flows with no value, then 1,001 to 2,000, ties by API name. When two active flows share a trigger order value the step says which one is first (`ties`, for example `A_Shipment_Order_FIRST`). Two triggers on one event, Process Builder, and two or more active flows with no trigger order value have **no** order the map can state. The step says so.
 - **Next saves.** Each entry lists the other objects it saves, so you can follow the chain: `runs-on` for the next object.
 - **A class is taken as a whole.** For a trigger, the answer includes its handler classes, three calls deep. The map does not know which method a caller uses, so a step can list more than one save really does. Check the method before stating it as fact.
@@ -355,7 +358,7 @@ When the org refuses for its request limit, the facts are `STALE` and the org is
 A snapshot keeps, per flow, the active version and the latest version, each with its id, number, status, time of change, body and digest.
 
 - `Flow:<name>` in a snapshot map stands for what runs. It only has the links of the **active** version. Its card says `ACTIVE_21`.
-- A latest version that is not active is a component of its own, `FlowVersion:<name>@22`, flagged with its status (`draft`). `runs-on` never lists it. `explain` and `consumers` show what it does under "not active" (`DRAFT_ONLY`).
+- A latest version that is not active is a component of its own, `FlowVersion:<name>@22`, flagged with its status (`draft`). `runs-on` never lists it in a step; it is under `does_not_run`. `explain` and `consumers` show what it does under "not active" (`DRAFT_ONLY`).
 - A flow with no active version is `INACTIVE`: nothing of it runs, and it has no `runs_on` link.
 - Which version the retrieved file is: a file whose status is Active is the active version. Otherwise it is the latest version when its status agrees with what the org says about the latest. Otherwise it is used for neither.
 - When the retrieved file is not the active version, the org is asked for the body of the active version as data. When the org does not hand it out, the body is **unknown**: the flow has no links, an unknown says so, `runs-on` says that an active flow with an unknown body may run on the object, and `explain` answers `UNKNOWN`. The body of another version is never shown in its place.
@@ -413,7 +416,10 @@ Limits in numbers:
 | What | Limit |
 |---|---|
 | Places kept per link | The first 6; the link says how often it was seen |
-| `impact` | 4 levels at most (default 2), 400 components per level; the answer says how many were left out |
+| `impact` | 4 levels at most (default 2), 400 components per level; the answer says how many were left out. A component that is switched off is still listed, because a change touches it. It has `not_running: true`, the label `DRAFT_ONLY` or `INACTIVE` and the reason; the label its link would have is in `would_be`. One whose status nobody stated has `status_not_known: true` and the label `UNKNOWN`. Neither is ever labelled `RUNS_ON` |
 | `find` | Ranks the exact name first, then up to 4,000 other matches; the answer gives the total |
+| `links` | 500 links in one answer; `total` says how many the map holds, `--offset n` reads on |
+| `consumers` | 200 links by default, 1,000 with `--limit`. `held` is how many the map holds, `read` how many are in the answer. When there are more, `truncated` is true, `limits` has a `PARTIAL` row with the numbers, and `total` counts the part that was read |
+| `orgtomo ask`, the benchmark | Read every link (`linksAll`, `consumersAll` in `engine/lib/graph`), up to 5,000 for one component. Above that the answer says how many there are and how many it read |
 | `runs-on` | Follows a trigger's calls 3 levels deep, 60 classes at most |
 | Self-check "a sample of links" | 200 links by default. A link holds when its target is named on the cited line, or within 30 lines below it (80 for XML: inside the same element), or when the line shows the operation and the target comes from the variable's declared type |

@@ -21,8 +21,6 @@ import { observationsOf } from '../snapshot-inbox.js';
 import { snapshotsAvailable } from '../snapshot-store.js';
 import { S } from './semantics.js';
 
-const isActive = (item) => !item.status || item.status === 'Active';
-
 /**
  * The acceptance criteria of a ticket as business steps. Each one is joined to every component the ticket's
  * understanding names: the understanding does not say which component belongs to which criterion.
@@ -48,16 +46,18 @@ export function behaviour(root, cfg, orgName, { object, event = 'update', run = 
   const wanted = steps || (ticket ? stepsOfTicket(root, ticket) : []);
   return withGraph(root, orgName, (g) => {
     const data = runsOnData(g, object, event);
+    // the steps of a save hold only what is active (see runsOnData): each of those is a candidate
     const may = [];
-    const idle = [];
     for (const st of data.steps) for (const item of st.items) {
-      const base = { ref: item.ref, type: item.type, name: item.name, step: st.step, step_title: st.title };
-      if (!isActive(item)) { idle.push({ ...base, why: `its status is ${item.status}` }); continue; }
-      may.push({ ...base, semantic: S.CANDIDATE, order_known: st.ordered, entry: item.entry || undefined, asynchronous: st.step === '20' ? true : undefined, started_by: item.started_by || undefined, writes: item.writes?.length ? item.writes : undefined });
+      may.push({ ref: item.ref, type: item.type, name: item.name, step: st.step, step_title: st.title, semantic: S.CANDIDATE, order_known: st.ordered, entry: item.entry || undefined, asynchronous: st.step === '20' ? true : undefined, started_by: item.started_by || undefined, writes: item.writes?.length ? item.writes : undefined });
     }
-    // versions of a flow that are not active (a snapshot keeps them as separate components)
-    for (const v of g.all("SELECT ref, name, facts FROM nodes WHERE type = 'FlowVersion' AND lower(ifnull(object, '')) = lower(?) ORDER BY name", data.object)) idle.push({ ref: v.ref, type: 'FlowVersion', name: v.name, why: `a version that is not active (${JSON.parse(v.facts).status || 'status not known'})` });
-    const unknown = (data.unknown_flows || []).map((name) => ({ ref: `Flow:${name}`, why: 'its active version has a body the org did not hand out; it may run here' }));
+    // what is switched off, and the versions of a flow that are not active (a snapshot keeps them as separate components)
+    const idle = data.does_not_run.map((i) => ({ ref: i.ref, type: i.type, name: i.name, ...(i.step ? { step: i.step, step_title: i.step_title } : {}), why: i.why }));
+    // what may run and cannot be placed: a body the org did not hand out, a status nobody stated
+    const unknown = [
+      ...(data.unknown_flows || []).map((name) => ({ ref: `Flow:${name}`, why: 'its active version has a body the org did not hand out; it may run here' })),
+      ...data.not_known.map((i) => ({ ref: i.ref, type: i.type, name: i.name, step: i.step, step_title: i.step_title, why: `${i.why}; it may run here` })),
+    ];
 
     // what was seen, in this run and in the work it started
     const seen = run && snapshotsAvailable(root) ? observationsOf(root, orgName, run) : [];

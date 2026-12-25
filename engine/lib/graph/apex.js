@@ -919,7 +919,10 @@ export function analyzeApex(src, ctx) {
         const open = owner.v === ')' ? openOf(i - 2) : -1;
         const cast = open >= 0 && at(open + 1).v === '(' ? typeAt(toks, open + 2) : null;
         const castObject = cast && at(cast.end).v === ')' && !cast.baseQual ? ctx.object(cast.base) : null;
-        if (castObject) accessFrom(castObject, i, tk.line, null, null);
+        // A cast does not change which record it is. When the value under the cast is a record the reader follows (a
+        // record variable, an entry of a list, a record of the trigger), a value set through the cast is set on that
+        // record: a save of it, or a before trigger that is saving it, makes the assignment a write.
+        if (castObject) accessFrom(castObject, i, tk.line, recordIn({ from: open + 1, to: i - 2 })?.key || null, null);
         else unknown('unfollowed_access', `.${tk.v} is read or set on a value whose type the reader did not follow (the result of a call, an entry of a list, a cast to something that is not an object of the org).`, tk.line);
       }
       continue;

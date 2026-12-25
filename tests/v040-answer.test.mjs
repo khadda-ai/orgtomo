@@ -11,10 +11,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { makeWorkspace, cleanup, fakeState, HERE } from './helpers.mjs';
-import { FREIGHT, writeTree } from './fixtures/graph-cases/freight.mjs';
+import { FREIGHT, writeTree, permissionSet, fieldPermission } from './fixtures/graph-cases/freight.mjs';
+import * as G from '../engine/lib/graph/query.js';
 import * as B from '../engine/lib/brain.js';
 import * as SN from '../engine/lib/snapshots.js';
-import { ask, canonical, acceptAnswer, answerStats, renderAnswer, saveAnswer, termsOf, intentOf, PLATFORM_RULES, MAX_FACTS } from '../engine/lib/answers.js';
+import { ask, canonical, acceptAnswer, answerStats, renderAnswer, saveAnswer, groundFacts, termsOf, intentOf, PLATFORM_RULES, MAX_FACTS } from '../engine/lib/answers.js';
 import { callTyped, TYPED_TOOLS } from '../engine/lib/hosts/tools.js';
 import { checkBash } from '../engine/lib/guards/policy.js';
 import { readSfJournal } from './fixtures/sim.mjs';
@@ -111,6 +112,12 @@ test('routing: writers, readers, what runs and what a thing is are different que
   assert.ok(run.facts.length >= 3 && run.facts.every((f) => /^Step \d/.test(f.text)));
   assert.ok(run.facts.findIndex((f) => f.subject === 'Flow:Shipment_Before_Save') < run.facts.findIndex((f) => f.subject === 'Flow:A_Shipment_Order'));
   assert.match(run.gaps.join(' | '), /What really ran for one record is only known from a recorded run/);
+  // a draft flow on the object is not a step that runs: it is said apart, after what runs, with the reason
+  const idea = run.facts.find((f) => f.subject === 'Flow:Shipment_Draft_Idea');
+  assert.deepEqual([idea.runs, idea.state, idea.text], [false, 'not-running', 'Step 3 (Before-save flows): Flow:Shipment_Draft_Idea is configured here and does not run: its status is Draft.']);
+  assert.equal(run.facts.indexOf(idea), run.facts.length - 1);
+  assert.ok(run.facts.filter((f) => f !== idea).every((f) => f.runs === true && f.state !== 'not-running'));
+  assert.ok(!run.facts.some((f) => /trigger order null/.test(f.text)), 'a flow without a trigger order value is not given one');
   // a plain "what is" question: the definition first, with its file
   const about = ask(root, cfg, { question: 'Tell me about Shipment__c.Status__c', limit: 30 });
   assert.equal(about.kind, 'about');
@@ -119,6 +126,70 @@ test('routing: writers, readers, what runs and what a thing is are different que
   const ready = ask(root, cfg, { question: 'Is Shipment__c.Status__c ready to deploy?' });
   assert.match(ready.gaps.join(' | '), /decided by the gates of its ticket .* not here/);
   assert.ok(!ready.facts.some((f) => /\bready\b/i.test(f.text)));
+});
+
+test('routing: the example questions of the documentation are answered with facts, and an object named by a plain word is found', () => {
+  const doc = fs.readFileSync(path.join(HERE, '..', 'docs', 'ANSWERS.md'), 'utf8');
+  const examples = [...doc.matchAll(/^orgtomo ask "([^"]+)" --org ([a-z][a-z0-9_-]*)$/gm)].map((m) => ({ question: m[1], org: m[2] }));
+  assert.ok(examples.length >= 3, `the page shows ${examples.length} example question(s)`);
+  assert.ok(examples.some((e) => /^what runs when a case is saved\??$/i.test(e.question)), 'the page still offers the question about a save in plain words');
+  const ws = makeWorkspace({ production: null });
+  try {
+    const { root, cfg } = ws;
+    for (const o of new Set(examples.map((e) => e.org))) B.buildBrain(root, cfg, o);
+    for (const e of examples) {
+      const a = ask(root, cfg, { ...e, limit: 30 });
+      assert.ok(['ANSWERED', 'PARTIAL'].includes(a.status), `${e.question}: ${a.status} ${JSON.stringify(a.gaps[0])}`);
+      assert.ok(a.facts.some((f) => f.kind === 'configuration' && f.sources.length > 0), `${e.question}: no fact with a source`);
+    }
+    // an object is named the way people write it: "a case", "Case", "a Case record"
+    for (const q of ['what runs when a case is saved', 'What runs when a Case is saved?', 'What runs when Case is saved?', 'What runs on Case update?', 'What runs when a Case record is updated?', 'What happens when a case gets updated?']) {
+      const a = ask(root, cfg, { question: q, org: 'uat', limit: 30 });
+      assert.deepEqual([a.kind, a.subject, a.subject_how], ['runs', 'CustomObject:Case', 'the object named in the question'], q);
+      assert.deepEqual(subjects(a), ['ApexTrigger:CaseTrigger', 'Flow:Case_AfterSave_Notify_Owner', 'ValidationRule:Case.Require_Reason'], q);
+    }
+    // "saved" does not say whether the record is new: the answer is for an update and says so; "created" and "updated" need no such note
+    const saved = ask(root, cfg, { question: 'What runs when a case is saved?', org: 'uat', limit: 30 });
+    assert.match(saved.gaps.join(' | '), /The question does not say whether the record is new\. This is what runs when an existing Case record is updated\. For a new record, ask: what runs when Case is created\?/);
+    for (const q of ['What runs when a case is created?', 'What runs when a new case is inserted?', 'What runs when a Case record is updated?']) assert.ok(!ask(root, cfg, { question: q, org: 'uat', limit: 30 }).gaps.some((g) => /does not say whether the record is new/.test(g)), q);
+    // the event the question names is the event that is answered
+    const texts = (q) => ask(root, cfg, { question: q, org: 'uat', limit: 30 }).facts.map((f) => f.text).join(' | ');
+    assert.deepEqual([/Before triggers/.test(texts('What runs when a case is inserted?')), /Before triggers/.test(texts('What runs when a case is created?')), /Before triggers/.test(texts('What runs when a case is deleted?'))], [true, true, false], 'the trigger of this org runs before insert and before update, not on a delete');
+    // any other question that names nothing but an object is about that object
+    const about = ask(root, cfg, { question: 'Tell me about Case', org: 'uat' });
+    assert.deepEqual([about.subject, about.subject_how], ['CustomObject:Case', 'the object named in the question']);
+    // a word that is no object is still nothing: no guess
+    assert.equal(ask(root, cfg, { question: 'What runs when a parcel is saved?', org: 'uat' }).status, 'UNKNOWN');
+    assert.equal(ask(root, cfg, { question: 'What changed?', org: 'uat' }).status, 'NEEDS_SCOPE');
+  } finally { cleanup(ws); }
+  // the short form of a custom object, and a question whose main word is "runs" although it holds the word "update"
+  const { root, cfg } = files();
+  assert.equal(ask(root, cfg, { question: 'what happens when a shipment is saved' }).subject, 'CustomObject:Shipment__c');
+  assert.deepEqual(['What runs on Case update?', 'what fires when a shipment changes', 'What sets Shipment__c.Status__c when a shipment is created?', 'Which triggers update the status?'].map(intentOf), ['runs', 'runs', 'writers', 'writers']);
+});
+
+test('routing: a component whose status nobody stated is not said to run: the answer names it as not known and is a part', () => {
+  // the org and the local files hold the same tree; one trigger has no -meta.xml file, so nothing states whether it is active
+  const types = { pipeline: { brain: { types: ['ApexClass', 'ApexTrigger', 'Flow', 'CustomObject'], standard_objects: [] } } };
+  const bare = { 'triggers/ShipmentBareTrigger.trigger': 'trigger ShipmentBareTrigger on Shipment__c (before update) {\n}\n' };
+  const ask2 = (tree) => {
+    const ws = makeWorkspace({ production: null, overrides: types });
+    try {
+      writeTree(ws.orgDirs['t-dev'], tree);
+      writeTree(path.join(ws.root, SRC), tree);
+      fakeState(ws, { flows: { 't-dev': flowsOf(tree) } });
+      B.buildBrain(ws.root, ws.cfg, 'dev');
+      assert.equal(SN.refreshSnapshot(ws.root, ws.cfg, 'dev').status, 'published');
+      return ask(ws.root, ws.cfg, { question: 'What runs when Shipment__c is updated?', limit: 30 });
+    } finally { cleanup(ws); }
+  };
+  const whole = ask2(SMALL);
+  assert.deepEqual([whole.status, whole.gaps.filter((g) => /Whether it runs is not known/.test(g))], ['ANSWERED', []], 'control: every component on the object states its status');
+  const a = ask2({ ...SMALL, ...bare });
+  assert.equal(a.status, 'PARTIAL');
+  assert.ok(!a.facts.some((f) => f.subject === 'ApexTrigger:ShipmentBareTrigger'), 'it is in no fact: not as running, not as switched off');
+  assert.deepEqual(a.gaps.filter((g) => /Whether it runs is not known/.test(g)), ['ApexTrigger:ShipmentBareTrigger is configured for this save (step 4, Before triggers), and the status of the trigger was not read: its -meta.xml file is not in the source. Whether it runs is not known: it is not listed as running.']);
+  assert.deepEqual(subjects(a), subjects(whole), 'what runs is the same list as without it');
 });
 
 test('routing: a request to change something is refused, and a question about several projects or orgs asks which one', () => {
@@ -226,6 +297,51 @@ test('ranking: an answer that was cut says so, gives a way to go on, and is not 
   assert.equal(ask(root, cfg, { question: 'x y z', limit: 9999 }).coverage.shown <= MAX_FACTS, true);
 });
 
+test('ranking: a list that is longer than one read of the map is read to its end; when the answer reads only a part of it, the answer says so and is a part', () => {
+  const N = 230;
+  const sets = Object.assign({}, ...Array.from({ length: N }, (_, i) => permissionSet(`Freight_Set_${String(i).padStart(3, '0')}`, fieldPermission('Shipment__c.Status__c', true, true))));
+  const ws = makeWorkspace({ production: null });
+  try {
+    const { root, cfg } = ws;
+    writeTree(path.join(root, SRC), { ...SMALL, ...sets });
+    B.buildBrain(root, cfg, 'dev');
+    assert.equal(G.links(root, 'dev', FIELD, { dir: 'in', kind: 'grants', limit: 500 }).total, N, 'control: the map holds every grant');
+    const q = 'Who has access to Shipment__c.Status__c?';
+    const pages = (o) => { const seen = []; const gaps = new Set(); let a = ask(root, cfg, { question: q, limit: MAX_FACTS, ...o }); let guard = 0; for (;;) { seen.push(...a.facts); for (const g of a.gaps) gaps.add(g); if (!a.next || guard++ > 20) break; a = ask(root, cfg, { cursor: a.next.cursor, ...o }); } return { grants: new Set(seen.filter((f) => /grants read, edit on/.test(f.text)).map((f) => f.subject)), gaps: [...gaps], last: a }; };
+    // every grant is in the answer, over its pages, and nothing says that something was left out
+    const all = pages({});
+    assert.equal(all.grants.size, N);
+    assert.deepEqual(all.gaps.filter((g) => /this answer read the first/.test(g)), []);
+    // an answer that reads fewer links than the map holds says how many there are, how many it read and how to read the rest
+    const part = pages({ maxLinks: 100 });
+    assert.equal(part.grants.size, 100);
+    assert.deepEqual(part.gaps.filter((g) => /this answer read the first/.test(g)), [`${N} components hold a "grants" link to ${FIELD} in the map of dev; this answer read the first 100. The rest: orgtomo brain links dev ${FIELD} --dir in --kind grants --limit 500 --offset 100`]);
+    assert.equal(part.last.complete, false, 'the last page of a list that was not read to its end is not a complete answer');
+    assert.equal(part.last.status, 'PARTIAL');
+    assert.match(part.last.next_safe_action, /This answer did not read every link/);
+  } finally { cleanup(ws); }
+  // the same for the users of a component, where the answer fits on one page: fewer links read than the map holds is PARTIAL, never ANSWERED
+  const snap = withSnapshot();
+  try {
+    const { root, cfg } = snap;
+    const q = 'Tell me about Shipment__c.Status__c';
+    const whole = ask(root, cfg, { question: q, limit: 30 });
+    assert.deepEqual([whole.status, whole.complete, whole.gaps.filter((g) => /this answer read the first/.test(g))], ['ANSWERED', true, []]);
+    const cut = ask(root, cfg, { question: q, limit: 30, maxLinks: 2 });
+    assert.deepEqual([cut.status, cut.complete, cut.coverage.truncated], ['PARTIAL', false, false]);
+    assert.ok(cut.facts.length < whole.facts.length);
+    const said = new RegExp(`\\d+ link\\(s\\) point at ${FIELD.replace(/[.]/g, '\\.')} in the map of dev; this answer read the first 2\\. The rest: orgtomo brain consumers dev ${FIELD.replace(/[.]/g, '\\.')} --limit 1000`);
+    assert.match(cut.gaps.join(' | '), said);
+    // the two links that were read hold no writer: "what writes it" is then unknown, with the same sentence, and never an empty ANSWERED
+    const writers = ask(root, cfg, { question: 'What writes Shipment__c.Status__c?', limit: 30, maxLinks: 2 });
+    assert.deepEqual([writers.status, writers.facts.length], ['UNKNOWN', 0]);
+    assert.match(writers.gaps.join(' | '), said);
+    // the answer that read a part is not the stored answer of somebody who asks for all of it
+    const again = ask(root, cfg, { question: q, limit: 30 });
+    assert.deepEqual([again.status, again.facts.length, again.cost.cache], ['ANSWERED', whole.facts.length, 'hit']);
+  } finally { cleanup(snap); }
+});
+
 // ------------------------------------------------------------------ every fact is checked
 
 test('validation: the local files and the org are two statements, each with its time, its source and who read', () => {
@@ -312,6 +428,36 @@ test('validation: "nothing else", a rule of the platform without a verified refe
     assert.match(a.gaps[0], /No verified reference for this rule of the platform is on record .* It is not answered from memory/);
   }
   for (const r of PLATFORM_RULES) { assert.ok(r.source.ref.length > 10 && /^\d{4}-\d{2}-\d{2}$/.test(r.source.at), r.id); assert.ok(r.versions.every((v) => v.text.length > 30)); }
+});
+
+test('validation: what a component is, is only stated with the place its definition was seen; a name others use, with no file and no org read of its own, is a gap', () => {
+  const ws = withSnapshot();
+  const { root, cfg } = ws;
+  try {
+    // control: the field has a file, and the org as it was read holds it too: one statement, with both places
+    const known = ask(root, cfg, { question: 'Tell me about Shipment__c.Status__c', limit: 30 });
+    assert.deepEqual([known.status, known.facts[0].state, known.facts[0].sources.map((s) => s.type)], ['ANSWERED', 'verified', ['file', 'org']]);
+    assert.match(known.facts[0].sources[1].ref, new RegExp(`^snapshot ${known.scope.snapshot} of dev$`));
+    // the Id of the object: classes read it, and no file of its own was ever retrieved, from the local tree or from the org
+    const a = ask(root, cfg, { question: 'Tell me about CustomField:Shipment__c.Id', limit: 30 });
+    assert.equal(a.subject, 'CustomField:Shipment__c.Id');
+    assert.ok(!a.facts.some((f) => f.subject === a.subject), `no fact says what it is: ${JSON.stringify(a.facts.filter((f) => f.subject === a.subject))}`);
+    assert.ok(a.facts.length > 0 && a.facts.every((f) => f.sources.length > 0), 'who names it is still listed, each with its place');
+    assert.ok(a.facts.every((f) => f.state !== 'org-only' || f.sources.some((s) => s.type === 'org')), '"the org holds it" is never said without a read of the org');
+    assert.equal(a.status, 'PARTIAL', 'an answer that cannot say what its subject is, is not a whole answer');
+    assert.match(a.gaps.join(' | '), /CustomField:Shipment__c\.Id is named by other components, and its own definition was not read: .*the org, as it was read at .*, did not hand it out/);
+  } finally { cleanup(ws); }
+  // local files only: the definition is a local statement, and a name nobody defines and nobody uses in a way that counts is unknown
+  const local = files();
+  const mine = ask(local.root, local.cfg, { question: 'Tell me about Shipment__c.Status__c', limit: 30 });
+  assert.deepEqual([mine.facts[0].state, mine.facts[0].sources.map((s) => s.type)], ['local-only', ['file']], 'without a read of the org, nothing is "verified"');
+  const none = ask(local.root, local.cfg, { question: 'Tell me about CustomObject:Account', limit: 30 });
+  assert.deepEqual([none.status, none.facts.filter((f) => f.kind !== 'suggestion')], ['UNKNOWN', []]);
+  assert.match(none.gaps.join(' | '), /CustomObject:Account is named by other components, and its own definition was not read: .*the org was not read/);
+  // the rule itself, for any part of the service: no place, no fact
+  const made = groundFacts([{ id: 'F-1', kind: 'configuration', subject: 'X', text: 'X does a thing.', state: 'org-only', sources: [] }, { id: 'F-2', kind: 'configuration', subject: 'Y', text: 'Y does a thing.', state: 'org-only', sources: [{ type: 'file', ref: 'a.cls' }] }, { id: 'F-3', kind: 'platform-rule', subject: 'r', text: 'A rule.', state: 'verified', sources: [{ type: 'reference', ref: 'a guide' }] }]);
+  assert.deepEqual(made.map((f) => [f.kind, f.state]), [['suggestion', 'unverified'], ['configuration', 'unverified'], ['platform-rule', 'verified']]);
+  assert.match(made[0].text, /no file or org read stands behind this/);
 });
 
 // ------------------------------------------------------------------ one service, every surface
@@ -404,6 +550,30 @@ test('budgets: the cost of an answer is measured, the same question is not worke
     // the log holds the question with addresses masked, never in full
     const mail = ask(root, cfg, { question: 'What writes the field that holds dana.lee@customer.example on Shipment__c.Status__c?' });
     assert.ok(!JSON.stringify(mail).includes('dana.lee@customer.example'));
+  } finally { cleanup(ws); }
+});
+
+test('budgets: a stored answer is not handed out again once its subject was reported changed, and neither is the rest of a cut answer', () => {
+  const ws = withSnapshot();
+  const { root, cfg } = ws;
+  try {
+    const q = 'What writes Shipment__c.Status__c?';
+    const brief = (a) => [a.status, a.cost.cache, [...new Set(a.facts.map((f) => f.state))].sort(), a.gaps.some((g) => /may be out of date/.test(g))];
+    assert.deepEqual(brief(ask(root, cfg, { question: q, limit: 30 })), ['ANSWERED', 'miss', ['verified'], false]);
+    assert.deepEqual(brief(ask(root, cfg, { question: q, limit: 30 })), ['ANSWERED', 'hit', ['verified'], false], 'control: with nothing changed, the stored answer is used');
+    const cut = ask(root, cfg, { question: q, limit: 2 });
+    assert.match(cut.next.cursor, /^cur_/);
+    // somebody reports that the field was changed in the org. No file changes, the map is not built again, the org is not read again.
+    SN.recordChange(root, cfg, 'dev', { kind: 'human_confirmed', refs: [FIELD], source: 'terminal', payload: { note: 'the field was changed by hand' } });
+    assert.equal(SN.freshness(root, cfg, 'dev', [FIELD]).items[0].semantic, 'STALE');
+    const after = ask(root, cfg, { question: q, limit: 30 });
+    assert.deepEqual(brief(after), ['PARTIAL', 'miss', ['stale'], true], 'the same question is worked out again and says that the subject may be out of date');
+    assert.throws(() => ask(root, cfg, { cursor: cut.next.cursor }), (e) => e.code === 'STALE_CURSOR' && /a change was reported/.test(e.message));
+    // asked once more with nothing new: the answer that is stored now is the one that says "out of date"
+    assert.deepEqual(brief(ask(root, cfg, { question: q, limit: 30 })), ['PARTIAL', 'hit', ['stale'], true]);
+    // a change reported for another component of the same org is also a reason to work the answer out again: the stored one says nothing about it
+    SN.recordChange(root, cfg, 'dev', { kind: 'human_confirmed', refs: ['ApexClass:ShipmentService'], source: 'terminal', payload: { note: 'a writer was changed by hand' } });
+    assert.equal(ask(root, cfg, { question: q, limit: 30 }).cost.cache, 'miss');
   } finally { cleanup(ws); }
 });
 

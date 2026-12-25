@@ -30,10 +30,11 @@ import { projectOf } from './scope.js';
 import { org as getOrg, isProduction, buildOrg } from './config.js';
 import { currentBinding, policyRev, productionAccess } from './binding.js';
 import * as G from './graph/query.js';
-import { consumers, sameName } from './graph/explain.js';
+import { consumersAll, sameName } from './graph/explain.js';
 import { fieldAccess } from './graph/access.js';
 import { S, DEFINITE_WRITES } from './graph/semantics.js';
 import { freshness, currentSnapshot, pollChanges } from './snapshots.js';
+import { openDirtyMarks } from './snapshot-store.js';
 import { observedActor } from './decisions.js';
 import { redactInside } from './mask.js';
 import { maskAddress } from './guards/data.js';
@@ -66,10 +67,16 @@ const NEGATIVE = /\b(nothing|nobody|no one|no other|not used|unused|only|safe to
 const READY = /\b(ready|safe to (deploy|release|ship)|can (we|i) (deploy|release|ship)|good to go)\b/i;
 const INTENTS = [
   ['access', /\bwho\b.*\b(can|may|could|is able to|is allowed to|has access)\b|\b(access|permission|visible|visibility|fls)\b/i],
+  // "what runs on Case update", "what happens when ...": the question is about a save, also when it holds a word like "update"
+  ['runs', /\bwhat\s+(runs|happens|fires|executes)\b|\b(runs|happens|fires|executes)\s+(when|on|after|before)\b/i],
   ['writers', /\b(writes?|sets?|updates?|changes?|populates?|stamps?|modif(y|ies)|overwrites?|fills?)\b/i],
   ['runs', /\bwhat\b.*\b(runs|happens|fires|executes|triggers)\b|\border of\b|\bwhen .* (is|gets) (saved|created|updated|inserted|deleted)\b/i],
   ['readers', /\b(reads?|uses?|used|references?|referenced|depends?|consumers?|where is)\b/i],
 ];
+/** The event a question about a save names. A question that only says "saved" names none. */
+const EVENT_WORDS = [['insert', /\b(insert(ed|s|ing)?|creat(e|ed|es|ing|ion)|new)\b/i], ['delete', /\b(delet(e|ed|es|ing|ion)|remov(e|ed|es|ing|al))\b/i], ['update', /\b(updat(e|ed|es|ing)|edit(ed|s|ing)?|chang(e|ed|es|ing)|modif(y|ied|ies|ying))\b/i]];
+/** Words after the name of an object in "when a case is saved", "on Case update", "a Case record gets updated". */
+const SAVE_AFTER = /^\s+(?:records?\s+)?(?:(?:is|are|was|were|gets?|got)\s+)?(?:being\s+)?(?:sav|creat|updat|insert|delet|chang|edit|modif|remov)\w*/i;
 const STOP = new Set('a an and are as at be been by can could did do does for from has have how i if in into is it its may me my of on or our so than that the their them then there these they this to was we what when where which who whom whose why will with would you your field fields object objects component record records case org sandbox value values data change changes changed set sets write writes read reads update updates see edit view use uses used run runs happens after before save saved saving'.split(' '));
 
 /**
@@ -111,23 +118,48 @@ export function intentOf(text) {
 }
 
 /**
+ * The object a question names with a plain word: "a case", "Case", "shipment" (for Shipment__c).
+ * Every word of the question is looked up, also the ones that are too common to search for ("case", "order").
+ * Several objects in one question: the one the save is said of ("when a case is saved") is meant; without such a
+ * place the answer is the list, and the question must say which.
+ * @returns {{ref?: string, exact?: boolean, how?: string, by?: string, candidates: {ref: string, why: string, score: number}[]}}
+ */
+export function objectNamed(root, orgName, text, { snapshot } = {}) {
+  const t = String(text);
+  const words = [...new Set(t.match(/[A-Za-z][A-Za-z0-9_]*/g) || [])];
+  let found = [];
+  try { found = G.objectsNamed(root, orgName, words, { snapshot }); } catch { /* no map to ask */ }
+  if (!found.length) return { candidates: [] };
+  const how = 'the object named in the question';
+  if (found.length === 1) return { ref: found[0].ref, exact: true, how, by: 'object', candidates: [] };
+  const saved = found.filter((o) => [...t.matchAll(new RegExp(`\\b${o.word}\\b`, 'gi'))].some((m) => SAVE_AFTER.test(t.slice(m.index + m[0].length)) || /\b(on|for)\s+(an?\s+|the\s+)?$/i.test(t.slice(0, m.index))));
+  if (saved.length === 1) return { ref: saved[0].ref, exact: true, how, by: 'object', candidates: [] };
+  return { candidates: found.map((o) => ({ ref: o.ref, why: `the question holds the word "${o.word}", which is the name of this object`, score: 100 })) };
+}
+
+/**
  * Which component the question is about.
- * @returns {{ref?: string, exact?: boolean, how?: string, candidates: {ref: string, why: string, score: number}[]}}
+ * @returns {{ref?: string, exact?: boolean, how?: string, by?: string, candidates: {ref: string, why: string, score: number}[]}}
+ *   by: 'name' when the question holds the precise name (a reference, Object.Field, an API name), 'words' when it was found by a search
  */
 export function resolveSubject(root, orgName, terms, { snapshot } = {}) {
+  const found = resolveByName(root, orgName, terms, { snapshot });
+  return found.ref ? { ...found, by: found.by || 'words' } : found;
+}
+function resolveByName(root, orgName, terms, { snapshot } = {}) {
   const has = (ref) => { try { return G.card(root, orgName, ref, { snapshot }).ref; } catch { return null; } };
   // 1. an exact reference, or Object.Field: the precise name decides, whatever else has the same short name
-  for (const r of terms.refs) { const hit = has(r); if (hit) return { ref: hit, exact: true, how: 'named exactly', candidates: [] }; }
-  for (const d of terms.dotted) { const hit = has(`CustomField:${d}`); if (hit) return { ref: hit, exact: true, how: 'named as Object.Field', candidates: [] }; }
+  for (const r of terms.refs) { const hit = has(r); if (hit) return { ref: hit, exact: true, how: 'named exactly', by: 'name', candidates: [] }; }
+  for (const d of terms.dotted) { const hit = has(`CustomField:${d}`); if (hit) return { ref: hit, exact: true, how: 'named as Object.Field', by: 'name', candidates: [] }; }
   // 2. an API name: one component of that name is an exact match; several are homonyms, and the question must say which
   for (const a of terms.api) {
     const same = sameName(root, orgName, a, { snapshot });
     // a name with a namespace prefix is another name: "ns__Status__c" is not "Status__c"
     const nodes = (same?.nodes || []).filter((n) => parseRef(n.ref).name.split('.').pop() === a);
-    if (nodes.length === 1) return { ref: nodes[0].ref, exact: true, how: 'the only component with this API name', candidates: [] };
+    if (nodes.length === 1) return { ref: nodes[0].ref, exact: true, how: 'the only component with this API name', by: 'name', candidates: [] };
     if (nodes.length > 1) {
       const named = nodes.filter((n) => n.object && terms.words.concat(terms.api.map((x) => x.toLowerCase())).some((w) => n.object.toLowerCase().replace(/__c$/, '') === w.replace(/__c$/, '')));
-      if (named.length === 1) return { ref: named[0].ref, exact: true, how: `the component with this API name on ${named[0].object}`, candidates: [] };
+      if (named.length === 1) return { ref: named[0].ref, exact: true, how: `the component with this API name on ${named[0].object}`, by: 'name', candidates: [] };
       return { candidates: nodes.map((n) => ({ ref: n.ref, why: `has the API name ${a}${n.object ? ` on ${n.object}` : ''}${n.namespace ? ` (namespace ${n.namespace})` : ''}`, score: 100 })) };
     }
   }
@@ -149,23 +181,28 @@ const fid = (kind, text) => `F-${sha256(`${kind}|${text}`).slice(0, 10)}`;
 const fileSources = (proofs = []) => proofs.filter((p) => p.file).map((p) => ({ type: 'file', ref: p.file, line: p.line || undefined, detail: p.detail || undefined }));
 const mentionOnly = (item) => item.confidence === 'inferred' && (item.proofs || []).every((p) => p.witness === 'name-match' || /^named inside a text in quotes/.test(p.detail || ''));
 
-/** The users of a component in one view of the org (the local files, or a snapshot), as plain rows. */
-function usersIn(root, orgName, ref, snapshot) {
+/**
+ * The users of a component in one view of the org (the local files, or a snapshot), as plain rows.
+ * Every link is read, up to `max`. `held` is how many the map holds and `read` how many are in `rows`.
+ */
+function usersIn(root, orgName, ref, snapshot, max) {
   try {
-    const c = consumers(root, orgName, ref, { snapshot, limit: 400 });
-    return { ok: true, rows: [...c.items.map((i) => ({ ...i, runs: true })), ...c.not_running.map((i) => ({ ...i, runs: false, semantic: i.would_be || i.semantic }))], limits: c.limits, built_at: c.built_at };
-  } catch (e) { return { ok: false, why: e.message, rows: [], limits: [] }; }
+    const c = consumersAll(root, orgName, ref, { snapshot, max });
+    return { ok: true, rows: [...c.items.map((i) => ({ ...i, runs: true })), ...c.not_running.map((i) => ({ ...i, runs: false, semantic: i.would_be || i.semantic }))], limits: c.limits.filter((l) => !l.cut), built_at: c.built_at, held: c.held, read: c.read };
+  } catch (e) { return { ok: false, why: e.message, rows: [], limits: [], held: 0, read: 0 }; }
 }
+/** The sentence for a list of links the answer did not read to its end, with the command that reads the rest. */
+const notAllRead = (held, read, what, ref, orgName, how) => `${held} ${what} ${ref} in the map of ${orgName}; this answer read the first ${read}. The rest: ${how}`;
 const isWrite = (row) => DEFINITE_WRITES.includes(row.semantic) || row.semantic === S.ASSIGNS || ['writes', 'dml'].includes(row.kind);
 const verbOf = (row) => (DEFINITE_WRITES.includes(row.semantic) ? 'writes' : row.semantic === S.ASSIGNS ? 'assigns (no save of that value was seen in this component)' : ['writes', 'dml'].includes(row.kind) ? 'writes' : row.kind === 'grants' ? 'grants access to' : 'reads or refers to');
 
 /**
  * The facts about who uses a component, with the local files and the org kept apart.
- * @returns {{facts: object[], gaps: string[], conflict: boolean}}
+ * @returns {{facts: object[], gaps: string[], conflict: boolean, cut: string|null}} cut: the sentence that says the map holds more links than were read (the caller adds it when it uses these facts)
  */
-function usageFacts(root, cfg, orgName, ref, { want, head }) {
-  const local = usersIn(root, orgName, ref, undefined);
-  const live = head ? usersIn(root, orgName, ref, head.id) : null;
+function usageFacts(root, cfg, orgName, ref, { want, head, maxLinks }) {
+  const local = usersIn(root, orgName, ref, undefined, maxLinks);
+  const live = head ? usersIn(root, orgName, ref, head.id, maxLinks) : null;
   const keep = (r) => (want === 'writers' ? isWrite(r) : want === 'readers' ? !isWrite(r) && !['grants', 'withholds', 'mutes', 'shows'].includes(r.kind) : true);
   // one statement per component and per kind of use: it writes, it grants, or it reads (several read links of one component are one statement)
   const key = (r) => `${r.ref}|${isWrite(r) ? 'w' : ['grants', 'withholds', 'mutes'].includes(r.kind) ? r.kind : 'r'}|${r.runs ? 'runs' : 'idle'}`;
@@ -200,20 +237,62 @@ function usageFacts(root, cfg, orgName, ref, { want, head }) {
   if (!head) gaps.push(`There is no snapshot of ${orgName}: these statements are about your local files. To hear what the org itself holds: orgtomo snapshot refresh ${orgName}`);
   for (const l of local.limits) gaps.push(`${l.area}: ${l.reason}`);
   if (!local.ok) gaps.push(local.why);
-  // a fact without a place it was seen is not a fact
-  for (const f of facts) if (f.kind === 'configuration' && !f.sources.length) { f.kind = 'suggestion'; f.text = `${f.text} (no file or org read stands behind this link)`; }
-  return { facts, gaps, conflict };
+  // a list that was not read to its end: said, with the numbers, and the answer is a part. A link that was not read
+  // is in neither view, so "only the local files have this" cannot be told from "not read": no disagreement is claimed.
+  const short = [local, live].filter((v) => v && v.held > v.read).sort((a, b) => b.held - a.held)[0];
+  const cut = short ? notAllRead(short.held, short.read, 'link(s) point at', ref, orgName, `orgtomo brain consumers ${orgName} ${ref} --limit 1000`) : null;
+  return { facts, gaps, conflict: conflict && !cut, cut };
 }
 
-function accessFacts(root, cfg, orgName, ref, { head }) {
+/**
+ * The rule for every fact, whichever part of the service made it: a fact without a place it was seen is not a fact.
+ * It is kept as a place to look (a suggestion) and says so. And "the org holds this" is only said with a read of the
+ * org behind it.
+ * @param {object[]} facts changed in place
+ * @returns {object[]} the same list
+ */
+export function groundFacts(facts) {
+  for (const f of facts) {
+    const sources = f.sources || [];
+    if (f.kind !== 'suggestion' && !sources.length) { f.kind = 'suggestion'; f.state = 'unverified'; f.text = `${f.text} (no file or org read stands behind this)`; }
+    else if (f.state === 'org-only' && !sources.some((x) => x.type === 'org')) f.state = 'unverified';
+  }
+  return facts;
+}
+
+/**
+ * What a component is, with the place its own definition was seen: its file in the local source tree, the org as it
+ * was read, or both. A component that others name, and whose own file is in neither, has no definition here. That
+ * is a gap of the answer, never a fact.
+ * @returns {{fact: object|null, gap: string|null}}
+ */
+function definitionFact(root, orgName, ref, { head, reader }) {
+  const local = quietly(() => G.card(root, orgName, ref, { snapshot: 'local' }));
+  const live = head ? quietly(() => G.card(root, orgName, ref, { snapshot: head.id })) : null;
+  const inFiles = Boolean(local?.in_source && local.path);
+  const inOrg = Boolean(live?.in_source);
+  const readAt = head ? `${head.verified_at || head.ended_at}` : null;
+  if (!inFiles && !inOrg) return { fact: null, gap: `${ref} is named by other components, and its own definition was not read: no file of it is in your local files, and ${head ? `the org, as it was read at ${readAt}, did not hand it out` : 'the org was not read'}. What it is (its label, its type) is not stated here; only who names it.` };
+  const c = inFiles ? local : live;
+  const what = `${ref}${c.label ? ` ("${c.label}")` : ''}${c.facts?.field_type ? `, type ${c.facts.field_type}` : ''}`;
+  const text = inFiles && inOrg ? `${what}, defined in ${local.path}.`
+    : inFiles ? `${what}, defined in ${local.path}${head ? ` in your local files. The org, as it was read at ${readAt}, does not hold it.` : '.'}`
+      : `${what}, held by the org as it was read at ${readAt}. Your local files do not have it.`;
+  return { gap: null, fact: { id: fid('card', ref), kind: 'configuration', subject: ref, order: -1, text, state: inFiles && inOrg ? 'verified' : inFiles ? 'local-only' : 'org-only',
+    sources: [...(inFiles ? [{ type: 'file', ref: local.path }] : []), ...(inOrg ? [{ type: 'org', ref: `snapshot ${head.id} of ${orgName}`, at: readAt, by: reader || undefined }] : [])] } };
+}
+
+function accessFacts(root, cfg, orgName, ref, { head, maxLinks }) {
   const { type, name } = parseRef(ref);
   const facts = [];
   const gaps = [];
   const snapshot = head?.id;
+  let cut = false;
   for (const kind of ['grants', 'withholds', 'mutes']) {
-    let rows = [];
-    try { rows = G.links(root, orgName, ref, { dir: 'in', kind, limit: 200, snapshot }).items; } catch { /* no such link kind in this map */ }
-    for (const r of rows) {
+    let got = { items: [], total: 0, truncated: false };
+    try { got = G.linksAll(root, orgName, ref, { dir: 'in', kind, snapshot, max: maxLinks }); } catch { /* no such link kind in this map */ }
+    if (got.truncated) { cut = true; gaps.push(notAllRead(got.total, got.items.length, `components hold a "${kind}" link to`, ref, orgName, `orgtomo brain links ${orgName} ${ref} --dir in --kind ${kind} --limit 500 --offset ${got.items.length}`)); }
+    for (const r of got.items) {
       const verb = kind === 'grants' ? `grants ${r.detail || 'access'} on` : kind === 'mutes' ? 'takes away access to' : 'names without granting';
       facts.push({ id: fid('access', `${r.src}|${kind}|${r.detail || ''}`), kind: 'configuration', subject: r.src, text: `${r.src} ${verb} ${ref}. Who holds ${r.src} is not in metadata.`, state: head ? 'verified' : 'local-only', semantic: r.semantic,
         sources: [...fileSources(r.proofs), ...(head ? [{ type: 'org', ref: `snapshot ${head.id} of ${orgName}`, at: head.verified_at || head.ended_at }] : [])] });
@@ -233,27 +312,36 @@ function accessFacts(root, cfg, orgName, ref, { head }) {
     if (!personas.length) gaps.push(`No test user is described for ${orgName} (orgs.yaml: personas), so the answer lists the grants and cannot say what one user may do.`);
   }
   gaps.push('Record access (sharing rules, roles, manual shares) is not in the map: this is about the object and the field only.');
-  return { facts, gaps, conflict: false };
+  return { facts, gaps, conflict: false, cut };
 }
 
 function runFacts(root, orgName, objectName, event, { head }) {
   const r = G.runsOn(root, orgName, objectName, event, { snapshot: head?.id });
   const facts = [];
   const gaps = [];
-  if (!r.known_object) return { facts, gaps: [`${objectName} is not an object in the map of ${orgName}.`], conflict: false };
+  if (!r.known_object) return { facts, gaps: [`${objectName} is not an object in the map of ${orgName}.`], conflict: false, unsure: false };
+  const source = [{ type: head ? 'org' : 'file', ref: head ? `snapshot ${head.id} of ${orgName}` : `the local map of ${orgName}, built ${r.built_at}` }];
   let n = 0;
+  // what runs: the steps hold only components that are active
   for (const step of r.steps || []) {
     for (const it of step.items || []) {
       n += 1;
-      facts.push({ id: fid('runs', `${step.step}|${it.ref}`), kind: 'configuration', subject: it.ref, order: n, text: `Step ${step.step} (${step.title}): ${it.ref}${it.status ? `, ${it.status}` : ''}${it.order_known ? `, trigger order ${it.order}` : ''}${it.entry ? `, when ${it.entry}` : ''}${it.writes?.length ? `; writes ${it.writes.join(', ')}` : ''}.`,
-        // a flow that is not active is in the configuration and does not run
-        runs: !it.status || it.status === 'Active', state: it.status && it.status !== 'Active' ? 'not-running' : head ? 'verified' : 'local-only', sources: [{ type: head ? 'org' : 'file', ref: head ? `snapshot ${head.id} of ${orgName}` : `the local map of ${orgName}, built ${r.built_at}` }] });
+      facts.push({ id: fid('runs', `${step.step}|${it.ref}`), kind: 'configuration', subject: it.ref, order: n, text: `Step ${step.step} (${step.title}): ${it.ref}${it.status ? `, ${it.status}` : ''}${it.order_known && it.order ? `, trigger order ${it.order}` : ''}${it.entry ? `, when ${it.entry}` : ''}${it.writes?.length ? `; writes ${it.writes.join(', ')}` : ''}.`,
+        runs: true, state: head ? 'verified' : 'local-only', sources: source });
     }
     if (step.note && (step.items || []).length > 1) gaps.push(`Step ${step.step}: ${step.note}`);
   }
+  // what is configured for this save and switched off: said apart, after what runs, and never counted as running
+  for (const it of r.does_not_run || []) {
+    n += 1;
+    facts.push({ id: fid('runs', `off|${it.ref}`), kind: 'configuration', subject: it.ref, order: 10_000 + n, runs: false, state: 'not-running', sources: source,
+      text: `${it.step ? `Step ${it.step} (${it.step_title}): ` : ''}${it.ref} is configured here and does not run: ${it.why}.` });
+  }
+  // a status nobody stated: the component is named, and whether it runs is left open
+  for (const it of r.not_known || []) gaps.push(`${it.ref} is configured for this save${it.step ? ` (step ${it.step}, ${it.step_title})` : ''}, and ${it.why}. Whether it runs is not known: it is not listed as running.`);
   if (!head) gaps.push(`There is no snapshot of ${orgName}: which flow version is active in the org is not known here, only what the local files say.`);
   gaps.push('What really ran for one record is only known from a recorded run. This is what the configuration says would run.');
-  return { facts, gaps, conflict: false };
+  return { facts, gaps, conflict: false, unsure: (r.not_known || []).length > 0 };
 }
 
 function platformFacts(text, apiVersion) {
@@ -275,8 +363,14 @@ function platformFacts(text, apiVersion) {
 // ------------------------------------------------------------------ the service
 
 const apiVersionOf = (root, cfg) => { if (cfg.pipeline.api_version) return Number(cfg.pipeline.api_version); const f = path.join(root, cfg.pipeline.source_dir || 'source', cfg.pipeline.build_org, 'sfdx-project.json'); return exists(f) ? Number(readJson(f, {}).sourceApiVersion) : NaN; };
-/** What an answer rests on: the snapshot, the local map, the policy and the API version of the project. When one changes, a stored answer and an open cursor are no longer good. */
-const basisOf = (root, cfg, orgName, head) => sha256(JSON.stringify([head?.id || null, quietly(() => G.graphSummary(root, orgName).built_at), policyRev(cfg), String(apiVersionOf(root, cfg)), Object.keys(cfg.orgs?.orgs?.[orgName]?.personas || {})])).slice(0, 16);
+/** The changes that were reported for an org and are still open: which component, since when, by which event. */
+const reportedChanges = (root, orgName) => openDirtyMarks(root, orgName).map((m) => [String(m.ref).toLowerCase(), m.since, m.event_id ?? null, m.track ?? null]);
+/**
+ * What an answer rests on: the snapshot, the local map, the policy, the API version of the project, and the changes
+ * that were reported for the org since it was read. When one changes, a stored answer and an open cursor are no longer good:
+ * a stored answer that calls a component "verified" must not outlive the report that it was changed.
+ */
+const basisOf = (root, cfg, orgName, head, maxLinks = G.MAX_LINKS) => sha256(JSON.stringify([head?.id || null, quietly(() => G.graphSummary(root, orgName).built_at), policyRev(cfg), String(apiVersionOf(root, cfg)), Object.keys(cfg.orgs?.orgs?.[orgName]?.personas || {}), reportedChanges(root, orgName), ...(maxLinks === G.MAX_LINKS ? [] : [maxLinks])])).slice(0, 16);
 const quietly = (fn, otherwise = null) => { try { return fn(); } catch { return otherwise; } };
 const snippetOf = (root, cfg, src) => { try { const line = fs.readFileSync(path.join(root, src.ref), 'utf8').split('\n')[src.line - 1]; return line ? redactInside(line.trim().slice(0, 160), cfg.safety) : undefined; } catch { return undefined; } };
 const KIND_ORDER = { configuration: 0, 'observed-run': 1, 'platform-rule': 2, suggestion: 3 };
@@ -285,14 +379,17 @@ const KIND_ORDER = { configuration: 0, 'observed-run': 1, 'platform-rule': 2, su
  * Answer one question.
  * @param {string} root
  * @param {object} cfg
- * @param {{question?: string, org?: string, limit?: number, cursor?: string, live?: boolean, user?: string, allowOptional?: (w: {work: string}) => {ok: boolean, why?: string}}} q
+ * @param {{question?: string, org?: string, limit?: number, cursor?: string, live?: boolean, user?: string, maxLinks?: number, allowOptional?: (w: {work: string}) => {ok: boolean, why?: string}}} q
  *   cursor: continue an answer that was cut (the question is taken from the cursor)
+ *   maxLinks: the most links of one component that are read from the map for this answer (default and ceiling: MAX_LINKS of the map).
+ *             When the map holds more, the answer says how many, is PARTIAL, and names the command that reads the rest.
  *   live: ask the org first whether something changed since the snapshot (a read; never for production)
  *   allowOptional: asked before work that only makes the answer nicer (source lines, more candidates). Checks of the facts never ask.
  * @returns {object} the answer: status, kind, question, scope, facts, candidates, gaps, coverage, next, cost
  */
-export function ask(root, cfg, { question = '', org = null, limit = 12, cursor = null, live = false, user = observedActor(), allowOptional = () => ({ ok: true }) } = {}) {
+export function ask(root, cfg, { question = '', org = null, limit = 12, cursor = null, live = false, user = observedActor(), maxLinks = G.MAX_LINKS, allowOptional = () => ({ ok: true }) } = {}) {
   if (!hasStore(root)) fail('This workspace has no engine store yet. Run: orgtomo migrate plan', 'MIGRATION_NEEDED');
+  maxLinks = Math.max(1, Math.min(Math.floor(Number(maxLinks)) || G.MAX_LINKS, G.MAX_LINKS));
   const project = projectOf(root);
   const s = db(root);
   let offset = 0;
@@ -305,8 +402,8 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
     if (from.project !== project.projectId) fail('This cursor belongs to another project.', 'CURSOR_SCOPE');
     if (from.expires_at <= nowIso()) fail(`This cursor is older than ${CURSOR_MINUTES} minutes. Ask the question again.`, 'STALE_CURSOR');
     if (org && getOrg(cfg, org).name !== from.org) fail(`This cursor continues an answer about "${from.org}".`, 'CURSOR_SCOPE');
-    const still = basisOf(root, cfg, from.org, quietly(() => currentSnapshot(root, from.org)));
-    if (still !== from.basis) fail('What this answer rested on has changed since the cursor was given (the map was built again, the org was read again, or the settings changed). The rest of the old answer is not handed out. Ask the question again.', 'STALE_CURSOR');
+    const still = basisOf(root, cfg, from.org, quietly(() => currentSnapshot(root, from.org)), maxLinks);
+    if (still !== from.basis) fail('What this answer rested on has changed since the cursor was given (the map was built again, the org was read again, a change was reported for the org, or the settings changed). The rest of the old answer is not handed out. Ask the question again.', 'STALE_CURSOR');
     text = from.question; org = from.org; offset = from.offset; limit = from.page;
   }
   if (text.length < 3) fail('Ask a question in words.', 'BAD_QUESTION');
@@ -335,7 +432,7 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
   if (live && !isProduction(o)) looked = quietly(() => pollChanges(root, cfg, o.name), { ok: false, reason: 'the org could not be asked' });
   const head = quietly(() => currentSnapshot(root, o.name));
   if (head) { scope.snapshot = head.id; scope.read_at = head.verified_at || head.ended_at || null; scope.read_by = whoRead(root, o.name); }
-  const basis = basisOf(root, cfg, o.name, head);
+  const basis = basisOf(root, cfg, o.name, head, maxLinks);
 
   // 5. the same question, the same state of the org and of the files: the same answer
   const digest = sha256(text.toLowerCase().replace(/\s+/g, ' '));
@@ -354,11 +451,21 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
   let conflict = false;
   let candidates = [];
   let subject = null;
+  // something about the subject itself could not be shown: the answer is a part at most
+  let limited = false;
+  // the map holds more links than this answer read: the answer is a part, on every page of it
+  let notAll = false;
 
   const platform = platformFacts(text, apiVersionOf(root, cfg));
   all.push(...platform.facts); gaps.push(...platform.gaps);
 
-  const res = resolveSubject(root, o.name, terms, { snapshot: undefined });
+  let res = resolveSubject(root, o.name, terms, { snapshot: undefined });
+  // An object is often named by a plain word ("what runs when a case is saved"). A question about a save is about
+  // that object unless it holds a precise name. Any other question takes the object only when nothing else was found.
+  if (res.by !== 'name' && (intent === 'runs' || (!res.ref && !res.candidates.length))) {
+    const named = objectNamed(root, o.name, text, { snapshot: undefined });
+    if (named.ref || (named.candidates.length && !res.ref)) res = named;
+  }
   candidates = res.candidates;
   subject = res.ref || null;
   if (!subject && !platform.facts.length) {
@@ -372,21 +479,26 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
   if (subject) {
     const { type, name } = parseRef(subject);
     if (intent === 'access') {
-      const a = accessFacts(root, cfg, o.name, subject, { head });
-      const w = usageFacts(root, cfg, o.name, subject, { want: 'writers', head });
+      const a = accessFacts(root, cfg, o.name, subject, { head, maxLinks });
+      const w = usageFacts(root, cfg, o.name, subject, { want: 'writers', head, maxLinks });
       // "who can change it" has two halves: people (grants) and automation (writers). Both are given, apart.
-      all.push(...a.facts, ...(/\b(change|edit|update|write|modif|set)\w*\b/i.test(text) ? w.facts : []));
-      gaps.push(...a.gaps, ...w.gaps); conflict = conflict || w.conflict;
+      const alsoWriters = /\b(change|edit|update|write|modif|set)\w*\b/i.test(text);
+      all.push(...a.facts, ...(alsoWriters ? w.facts : []));
+      gaps.push(...a.gaps, ...w.gaps, ...(alsoWriters && w.cut ? [w.cut] : [])); conflict = conflict || w.conflict; notAll = notAll || a.cut || Boolean(alsoWriters && w.cut);
     } else if (intent === 'runs' && ['CustomObject', 'CustomField'].includes(type)) {
-      const event = /\b(insert|create|created|new)\b/i.test(text) ? 'insert' : /\b(delete|deleted|removed)\b/i.test(text) ? 'delete' : 'update';
-      const r = runFacts(root, o.name, type === 'CustomField' ? name.split('.')[0] : name, event, { head });
-      all.push(...r.facts); gaps.push(...r.gaps);
+      const said = EVENT_WORDS.find(([, re]) => re.test(text))?.[0] || null;
+      const objectName = type === 'CustomField' ? name.split('.')[0] : name;
+      const r = runFacts(root, o.name, objectName, said || 'update', { head });
+      all.push(...r.facts); gaps.push(...r.gaps); limited = limited || r.unsure;
+      // "saved" is a new record or an old one. The answer is for one of the two, and says which.
+      if (!said) gaps.push(`The question does not say whether the record is new. This is what runs when an existing ${objectName} record is updated. For a new record, ask: what runs when ${objectName} is created?`);
     } else {
-      const u = usageFacts(root, cfg, o.name, subject, { want: intent === 'writers' ? 'writers' : intent === 'readers' ? 'readers' : 'all', head });
-      all.push(...u.facts); gaps.push(...u.gaps); conflict = conflict || u.conflict;
-      if (intent === 'about') {
-        const c = quietly(() => G.card(root, o.name, subject));
-        if (c && !NEGATIVE.test(text)) all.unshift({ id: fid('card', subject), kind: 'configuration', subject, order: -1, text: `${subject}${c.label ? ` ("${c.label}")` : ''}${c.facts?.field_type ? `, type ${c.facts.field_type}` : ''}${c.path ? `, defined in ${c.path}` : ''}.`, state: c.in_source ? 'verified' : 'org-only', sources: c.path ? [{ type: 'file', ref: c.path }] : [] });
+      const u = usageFacts(root, cfg, o.name, subject, { want: intent === 'writers' ? 'writers' : intent === 'readers' ? 'readers' : 'all', head, maxLinks });
+      all.push(...u.facts); gaps.push(...u.gaps, ...(u.cut ? [u.cut] : [])); conflict = conflict || u.conflict; notAll = notAll || Boolean(u.cut);
+      if (intent === 'about' && !NEGATIVE.test(text)) {
+        const d = definitionFact(root, o.name, subject, { head, reader: scope.read_by });
+        if (d.fact) all.unshift(d.fact);
+        else { gaps.push(d.gap); limited = true; }
       }
     }
     // how old is what we know about it
@@ -394,6 +506,9 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
     if (fresh?.dirty) { gaps.push(`${subject} may be out of date in ${o.name}: ${fresh.dirty.reason} (since ${fresh.dirty.since}). Read the org again before relying on this: orgtomo snapshot refresh ${o.name}`); for (const f of all) if (f.state === 'verified') f.state = 'stale'; }
     if (looked && !looked.ok) gaps.push(`The org was asked just now and did not answer (${looked.reason || 'no reason given'}). Nothing counts as checked again.`);
   }
+
+  // no place, no fact: checked for every fact before anything is counted or a status is set
+  groundFacts(all);
 
   // 7. "nothing else", "unused", "only": the map can show users; it cannot show that there are none
   const negative = NEGATIVE.test(text);
@@ -419,7 +534,7 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
   if (conflict) status = 'CONFLICT';
   else if (negative && subject && !realFacts.length) status = 'UNKNOWN';
   else if (!realFacts.length) status = 'UNKNOWN';
-  else if (truncated || offset > 0 || !head || all.some((f) => f.state === 'stale')) status = 'PARTIAL';
+  else if (truncated || offset > 0 || !head || limited || notAll || all.some((f) => f.state === 'stale')) status = 'PARTIAL';
   else status = 'ANSWERED';
   if (negative && subject) gaps.unshift(realFacts.length ? 'The question asks whether nothing else is involved. The facts below show what is involved.' : `No use of ${subject} was found in what the map can read. That is not the same as "none": see the limits below.`);
   if (conflict) gaps.unshift(`The local files and ${o.name}, as it was read at ${scope.read_at}, do not say the same. Both statements are given. Find out which one is right before acting: orgtomo snapshot refresh ${o.name}, then compare.`);
@@ -428,8 +543,8 @@ export function ask(root, cfg, { question = '', org = null, limit = 12, cursor =
     kind: subject ? intent : platform.facts.length ? 'platform' : intent, status, question: shown, scope, subject, subject_how: res.how || null,
     facts: page, candidates, gaps: [...new Set(gaps)], skipped,
     coverage: { total, shown: page.length, from: offset, truncated },
-    complete: !truncated && offset === 0,
-    next_safe_action: conflict ? `orgtomo snapshot refresh ${o.name}` : truncated ? 'Read the rest with the cursor before concluding anything.' : !head ? `orgtomo snapshot refresh ${o.name}` : null,
+    complete: !truncated && offset === 0 && !notAll,
+    next_safe_action: conflict ? `orgtomo snapshot refresh ${o.name}` : truncated ? 'Read the rest with the cursor before concluding anything.' : notAll ? 'This answer did not read every link the map holds. Read the rest with the command its gaps name before concluding anything.' : !head ? `orgtomo snapshot refresh ${o.name}` : null,
   };
   if (!live && !skipped.length) s.tx(() => s.run('INSERT OR REPLACE INTO answer_cache (key, body, created_at) VALUES (?, ?, ?)', cacheKey, JSON.stringify(answer), nowIso()));
   return record(root, user, answer, { cache: 'miss', cursorFor: { text: shown, digest, project: project.projectId, org: o.name, basis, limit } });

@@ -20,7 +20,7 @@ const text = (v) => (v === undefined || v === true ? undefined : String(v));
 /** The words after the command, with the org taken out when the first word is one. */
 function words({ root, cfg, sub, pos }) {
   const args = [sub, ...pos].filter((x) => x !== undefined);
-  const orgName = args[0] && cfg.orgs.orgs?.[args[0]] ? args.shift() : B.packOrg(root, cfg);
+  const orgName = args[0] && Object.hasOwn(cfg.orgs.orgs || {}, args[0]) ? args.shift() : B.packOrg(root, cfg);
   return { orgName, args };
 }
 /** Store an answer as evidence of a ticket when --ticket is given. */
@@ -40,8 +40,8 @@ explainCmd.summary = 'What one component does with another, by exact label, or t
 
 export function consumersCmd(ctx) {
   const { orgName, args } = words(ctx);
-  const a = consumers(ctx.root, orgName, ctx.need(args[0], 'component (Type:Name)'), { snapshot: text(ctx.opt.snapshot), limit: Number(ctx.opt.limit) || undefined });
-  return withEvidence(ctx, orgName, 'brain', `${a.total} component(s) use ${a.ref}; ${a.not_running.length} more only in a version that does not run`, a);
+  const a = consumers(ctx.root, orgName, ctx.need(args[0], 'component (Type:Name)'), { snapshot: text(ctx.opt.snapshot), limit: Number(ctx.opt.limit) || undefined, offset: Number(ctx.opt.offset) || 0 });
+  return withEvidence(ctx, orgName, 'brain', `${a.total} component(s) use ${a.ref}; ${a.not_running.length} more only in a version that does not run${a.truncated ? `; this is the first ${a.read} of ${a.held} link(s), read on with --offset` : ''}`, a);
 }
 consumersCmd.summary = 'Who uses a component, grouped by label, with what does not run kept apart and where the map could not look.';
 

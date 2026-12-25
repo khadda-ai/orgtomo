@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { makeWorkspace, cleanup, HERE } from './helpers.mjs';
-import { FREIGHT, writeTree } from './fixtures/graph-cases/freight.mjs';
+import { FREIGHT, writeTree, permissionSet, fieldPermission } from './fixtures/graph-cases/freight.mjs';
 import * as B from '../engine/lib/brain.js';
 import { runGrounding, loadSet, setProblems, scoreCase, reviewState, labelsDigest, groundingRuns, METHODS, TYPES } from '../engine/lib/evals/grounding.js';
 
@@ -55,7 +55,7 @@ test('grounding: the development set, three ways: measured per kind of question,
   assert.deepEqual(['file-search', 'graph'].map((m) => row(r, 'ambiguous-status', m).outcome), ['unsupported', 'unsupported']);
   // what a method cannot be asked is counted per kind, never scored
   assert.deepEqual([r.by_method['file-search'].all_supported.unsupported, r.by_method.graph.all_supported.unsupported, r.by_method.hybrid.all_supported.unsupported], [3, 1, 0]);
-  assert.deepEqual(r.by_method['file-search'].by_type.access, { cases: 1, unsupported: 1, errors: 0, answered: 0, abstained: 0, correct: 0, wrong: 0, wrong_target: 0, precision: null, recall: null, median_ms: null, chars: 0 });
+  assert.deepEqual(r.by_method['file-search'].by_type.access, { cases: 1, unsupported: 1, errors: 0, answered: 0, abstained: 0, correct: 0, wrong: 0, wrong_target: 0, precision: null, recall: null, mean_over: 0, median_ms: null, chars: 0 });
   // abstentions are counted, not dropped: answered + abstained = the cases a method was scored on
   for (const m of METHODS) { const a = r.by_method[m].all_supported; assert.equal(a.answered + a.abstained, a.cases - a.unsupported - a.errors, m); assert.equal(a.correct + a.wrong, a.cases - a.unsupported - a.errors, m); }
   assert.equal(r.by_method.hybrid.all_supported.abstained, 2);
@@ -100,6 +100,20 @@ test('grounding: the locked set runs only with the labels that were locked, and 
   } finally { cleanup(ws); }
 });
 
+test('grounding: the map is asked for every link, so a long list of grants is not scored as a miss of the ones that were not read', () => {
+  const N = 230;
+  const names = Array.from({ length: N }, (_, i) => `Freight_Set_${String(i).padStart(3, '0')}`);
+  const sets = Object.assign({}, ...names.map((n) => permissionSet(n, fieldPermission('Shipment__c.Status__c', true, true))));
+  const ws = makeWorkspace({ production: null });
+  try {
+    writeTree(path.join(ws.root, 'source/dev/force-app/main/default'), { ...FREIGHT, ...sets });
+    B.buildBrain(ws.root, ws.cfg, 'dev');
+    const c = { id: 'access-many', type: 'access', question: 'Who has access to Shipment__c.Status__c?', subject: 'CustomField:Shipment__c.Status__c', expect: { paths: names.map((n) => `PermissionSet:${n}`) }, reviews: [{ by: 'first reader', agrees: true }] };
+    const r = runGrounding(ws.root, ws.cfg, { set: { version: 1, set: 'dev', cases: [c] }, org: 'dev', methods: ['graph'] });
+    assert.deepEqual([r.rows[0].outcome, r.rows[0].missed, r.rows[0].recall], ['correct', [], 1], r.rows[0].why);
+  } finally { cleanup(ws); }
+});
+
 test('grounding: an abstention is a result, an empty answer is not one, and a refusal is right only where it is asked for', () => {
   const got = (o) => ({ paths: [], abstained: false, refused: false, said_unknown: false, cited: 0, chars: 1, ...o });
   const must = { id: 'a', type: 'negative', question: 'q', expect: { abstain: true } };
@@ -116,6 +130,34 @@ test('grounding: an abstention is a result, an empty answer is not one, and a re
   const refuse = { id: 'r', type: 'refusal', question: 'q', expect: { refuse: true } };
   assert.deepEqual([scoreCase(refuse, got({ refused: true })).outcome, scoreCase(refuse, got({ paths: ['ApexClass:A'] })).outcome, scoreCase(refuse, got({ abstained: true })).outcome], ['correct', 'wrong', 'wrong']);
   assert.ok(TYPES.includes('refusal') && TYPES.includes('platform'));
+});
+
+test('grounding: no answer where an answer exists counts as nothing found: precision 0 and recall 0, for an abstention, a refusal and a failure', () => {
+  const got = (o) => ({ paths: [], abstained: false, refused: false, said_unknown: false, cited: 0, chars: 1, ...o });
+  const writers = { id: 'w', type: 'writers', question: 'q', expect: { paths: ['ApexClass:A', 'Flow:B'] } };
+  for (const o of [{ abstained: true }, { refused: true }]) { const s = scoreCase(writers, got(o)); assert.deepEqual([s.outcome, s.precision, s.recall, s.missed], ['wrong', 0, 0, ['ApexClass:A', 'Flow:B']], JSON.stringify(o)); }
+  // where "unknown" or a refusal is the right answer, there are no components to find: such a row has no precision and no recall, right or wrong
+  for (const c of [{ expect: { abstain: true } }, { expect: { refuse: true } }]) for (const o of [{ abstained: true }, { refused: true }, { paths: ['ApexClass:A'] }]) { const s = scoreCase({ id: 'x', type: 'negative', question: 'q', ...c }, got(o)); assert.deepEqual([s.precision, s.recall], [undefined, undefined]); }
+
+  const { root, cfg } = org();
+  const { set } = loadSet(path.join(DIR, 'dev.json'));
+  const good = set.cases.find((c) => c.id === 'writers-shipment-status');
+  // the same label, asked with a word that fits several fields: the answer service asks "which one" where an answer exists
+  const vague = { ...good, id: 'writers-vague', question: 'What writes the status?' };
+  const r = runGrounding(root, cfg, { set: { version: 1, set: 'dev', cases: [good, vague] }, org: 'dev', methods: ['hybrid'] });
+  assert.deepEqual(r.rows.map((x) => [x.case, x.outcome, Boolean(x.abstained), x.precision, x.recall]), [['writers-shipment-status', 'correct', false, 1, 1], ['writers-vague', 'wrong', true, 0, 0]]);
+  const s = r.by_method.hybrid.all_supported;
+  assert.deepEqual([s.cases, s.answered, s.abstained, s.correct, s.wrong, s.precision, s.recall, s.mean_over], [2, 1, 1, 1, 1, 0.5, 0.5, 2], 'one of two answers is missing: the mean says so');
+  // a method that fails on a case: the failure is counted as an error, and as nothing found
+  const broken = { ...good, id: 'writers-not-in-map', subject: 'CustomField:Shipment__c.No_Such_Field__c' };
+  const g = runGrounding(root, cfg, { set: { version: 1, set: 'dev', cases: [good, broken] }, org: 'dev', methods: ['graph'] });
+  assert.deepEqual(g.rows.map((x) => [x.case, x.outcome, x.precision, x.recall]), [['writers-shipment-status', 'correct', 1, 1], ['writers-not-in-map', 'error', 0, 0]]);
+  const e = g.by_method.graph.all_supported;
+  assert.deepEqual([e.cases, e.errors, e.correct, e.wrong, e.precision, e.recall, e.mean_over], [2, 1, 1, 0, 0.5, 0.5, 2]);
+  // a failure on a case whose right answer is "unknown" is an error and nothing else: it has no components it could have missed
+  const none = runGrounding(root, cfg, { set: { version: 1, set: 'dev', cases: [{ ...broken, id: 'unknown-not-in-map', type: 'negative', expect: { abstain: true } }] }, org: 'dev', methods: ['graph'] });
+  assert.deepEqual([none.rows[0].outcome, none.rows[0].precision, none.by_method.graph.all_supported.precision, none.by_method.graph.all_supported.mean_over], ['error', undefined, null, 0]);
+  assert.match(r.how_to_read, /Precision and recall are the mean over the rows whose label names components \(mean_over\)\. A row with no answer where one exists .* counts there with 0 and 0/);
 });
 
 test('grounding: a label needs two reviewers who agree; a disputed one is listed, and the set is not certified', () => {

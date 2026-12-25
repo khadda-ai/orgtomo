@@ -49,7 +49,7 @@ export const SEMANTICS = Object.freeze({
   // ---- VERSION
   ACTIVE: { group: 'VERSION', means: 'The version that runs. Written with its number: ACTIVE_21.' },
   DRAFT_ONLY: { group: 'VERSION', means: 'Only a version that is not active does this. Nothing that runs does.' },
-  INACTIVE: { group: 'VERSION', means: 'The flow has no active version. Nothing of it runs.' },
+  INACTIVE: { group: 'VERSION', means: 'The component is switched off: a flow with no active version, a validation rule, a trigger or a rule set that is not active. Nothing of it runs.' },
   REVOKE: { group: 'VERSION', means: 'Another version became active. Conclusions that rested on the old one are withdrawn. Written with the old number: REVOKE_21.' },
   HOLD_IDENTITY: { group: 'VERSION', means: 'The org name now answers as another org or another user. Nothing is refreshed until a human confirms.' },
   KEEP_NEWER: { group: 'VERSION', means: 'Something older arrived late. The newer fact stays.' },

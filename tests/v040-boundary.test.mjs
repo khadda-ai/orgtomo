@@ -608,3 +608,173 @@ test('bindings: when an org name answers as another org, the first read for a ti
   } finally { cleanup(ws); }
 });
 const getScope = (root, key, id) => listEvidence(root, key).find((e) => e.id === id)?.scope || {};
+
+// ------------------------------------------------------------------ an org is named, never pointed at
+
+test('projects: an org name is a name of this workspace, never a path: nothing of another project is read, and nothing is written into it', async () => {
+  const home = sharedHome();
+  const a = makeWorkspace({ company: 'Client A', home });
+  const b = makeWorkspace({ company: 'Client B', home });
+  const { explain, consumers } = await import('../engine/lib/graph/explain.js');
+  const { layout } = await import('../engine/lib/paths.js');
+  const { commandClass, callTool } = await import('../engine/lib/mcp-server.js');
+  const filesOf = (dir) => { const out = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else out.push(`${path.relative(dir, p)} ${fs.statSync(p).size}`); } }; walk(dir); return out.sort(); };
+  try {
+    use(b);
+    const classes = path.join(b.root, 'source', 'dev', 'force-app', 'main', 'default', 'classes');
+    fs.writeFileSync(path.join(classes, 'OnlyInProjectB.cls'), 'public class OnlyInProjectB { /* a rule of the other project */ }\n');
+    fs.writeFileSync(path.join(classes, 'OnlyInProjectB.cls-meta.xml'), '<?xml version="1.0" encoding="UTF-8"?>\n<ApexClass xmlns="http://soap.sforce.com/2006/04/metadata"><apiVersion>62.0</apiVersion><status>Active</status></ApexClass>\n');
+    B.buildBrain(b.root, b.cfg, 'dev');
+    assert.equal(B.brainFact(b.root, b.cfg, 'dev', 'ApexClass:OnlyInProjectB').ref, 'ApexClass:OnlyInProjectB', 'control: its own project reads it');
+    use(a);
+    B.buildBrain(a.root, a.cfg, 'dev');
+    B.buildBrain(a.root, a.cfg, 'uat');
+    const before = filesOf(path.join(b.root, 'vault'));
+    const intoB = path.relative(path.join(a.root, 'vault', 'orgs'), path.join(b.root, 'vault', 'orgs', 'dev'));
+    assert.ok(fs.existsSync(path.join(a.root, 'vault', 'orgs', intoB, '_index.json')), 'control: as a path, the name leads into the other project');
+    const REF = 'ApexClass:OnlyInProjectB';
+    const notAnOrg = (label, fn) => assert.throws(fn, (e) => e.code === 'UNKNOWN_ORG' || assert.fail(`${label}: expected UNKNOWN_ORG, got ${e.code}: ${e.message}`), label);
+    for (const name of [intoB, path.join(b.root, 'vault', 'orgs', 'dev'), '../x', 'dev/../uat', 'dev/', './dev', 'DEV', 'nowhere', '', 'constructor', '__proto__', 'toString', null, undefined]) {
+      const tag = JSON.stringify(name ?? String(name)).slice(0, 40);
+      // the Org Brain
+      notAnOrg(`brainFact ${tag}`, () => B.brainFact(a.root, a.cfg, name, REF));
+      notAnOrg(`search ${tag}`, () => B.search(a.root, a.cfg, name, ['OnlyInProjectB']));
+      notAnOrg(`brainStatus ${tag}`, () => B.brainStatus(a.root, a.cfg, name));
+      notAnOrg(`testsFor ${tag}`, () => B.testsFor(a.root, a.cfg, name, [REF]));
+      notAnOrg(`objectView ${tag}`, () => B.objectView(a.root, a.cfg, name, 'Case'));
+      notAnOrg(`drift into ${tag}`, () => B.drift(a.root, a.cfg, 'dev', name));
+      notAnOrg(`drift from ${tag}`, () => B.drift(a.root, a.cfg, name, 'dev'));
+      notAnOrg(`buildBrain ${tag}`, () => B.buildBrain(a.root, a.cfg, name));
+      // the folder of an org, and the map
+      notAnOrg(`orgVault ${tag}`, () => layout(a.root).orgVault(name));
+      notAnOrg(`card ${tag}`, () => G.card(a.root, name, REF));
+      notAnOrg(`find ${tag}`, () => G.findAll(a.root, name, 'OnlyInProjectB'));
+      notAnOrg(`links ${tag}`, () => G.links(a.root, name, REF));
+      notAnOrg(`impact ${tag}`, () => G.impact(a.root, name, REF));
+      notAnOrg(`runsOn ${tag}`, () => G.runsOn(a.root, name, 'Case'));
+      notAnOrg(`map ${tag}`, () => G.graphSummary(a.root, name));
+      notAnOrg(`graphExists ${tag}`, () => G.graphExists(a.root, name));
+      notAnOrg(`consumers ${tag}`, () => consumers(a.root, name, REF));
+      notAnOrg(`explain ${tag}`, () => explain(a.root, name, REF, 'CustomObject:Case'));
+    }
+    // the command line, as an agent would call it
+    const run = (args) => new Promise((resolve) => { const p = spawn(process.execPath, [path.join(HERE, '..', 'engine', 'cli.js'), ...args], { cwd: a.root, env: { ...process.env, ORGTOMO_WORKSPACE: a.root, ORGTOMO_HOME: a.home, ORGTOMO_ACTOR: 'tester' } }); let text = ''; p.stdout.on('data', (d) => { text += d; }); p.stderr.on('data', (d) => { text += d; }); p.on('close', (status) => resolve({ status, text })); });
+    for (const args of [['brain', 'fact', intoB, REF], ['brain', 'search', intoB, 'OnlyInProjectB'], ['brain', 'status', intoB], ['brain', 'object', intoB, 'Case'], ['brain', 'tests', intoB, REF], ['brain', 'drift', 'dev', intoB], ['brain', 'drift', intoB, 'dev']]) {
+      const r = await run(args);
+      assert.notEqual(r.status, 0, args.join(' '));
+      assert.match(r.text, /UNKNOWN_ORG/, args.join(' '));
+      assert.ok(!/OnlyInProjectB\.cls|"sha256"/.test(r.text), `${args.join(' ')} shows nothing of the other project: ${r.text.slice(0, 200)}`);
+    }
+    // through the MCP server, in strict mode, on a host nobody verified
+    process.env.ORGTOMO_MCP_MODE = 'strict';
+    delete process.env.ORGTOMO_HOST;
+    const viaMcp = await callTool('orgtomo_brain', { args: ['fact', intoB, REF] });
+    assert.equal(viaMcp.isError, true);
+    assert.ok(!/OnlyInProjectB\.cls/.test(viaMcp.content[0].text), viaMcp.content[0].text.slice(0, 200));
+    // nothing changed in the other project
+    assert.deepEqual(filesOf(path.join(b.root, 'vault')), before);
+    // control: the same questions with a name of this workspace are answered, and a drift report lands in this workspace
+    assert.equal(B.brainStatus(a.root, a.cfg, 'dev').exists, true);
+    const d = B.drift(a.root, a.cfg, 'dev', 'uat');
+    assert.equal(d.file, 'vault/orgs/uat/drift-vs-dev.md');
+    assert.ok(fs.existsSync(path.join(a.root, d.file)));
+    // a command that writes a file is not in the list of commands that only read
+    assert.notEqual(commandClass(['brain', 'drift', 'dev', 'uat']), 'read');
+    assert.deepEqual(['fact', 'search', 'status', 'card'].map((sub) => commandClass(['brain', sub, 'dev', 'x'])), ['read', 'read', 'read', 'read']);
+    const drifted = await callTool('orgtomo_brain', { args: ['drift', 'dev', 'uat'] });
+    assert.equal(drifted.isError, true, 'in strict mode on a host nobody verified, a command that writes is not run');
+  } finally { delete process.env.ORGTOMO_MCP_MODE; use(a); cleanup(a); use(b); cleanup(b); }
+});
+
+// ------------------------------------------------------------------ what a failed call says
+
+test('logins and production: the text of a failed CLI call is cleaned before it leaves the one place that starts the CLI', async () => {
+  const { runSf, safeCliText } = await import('../engine/lib/sfcli.js');
+  const { callTyped } = await import('../engine/lib/hosts/tools.js');
+  const SECRET = '00D5g000004XyZ1!AQEAQJ3xNotARealSessionValueForTestsOnly.abc';
+  const WHO = 'jordan.admin@other-company.example';
+  const said = `Session expired or invalid for ${WHO}: sid=${SECRET} retry at https://acme.my.salesforce.com/secur/frontdoor.jsp?sid=${SECRET}&retURL=%2Fhome or with otp=998877 and Authorization: Bearer ${SECRET}`;
+  // the rule itself: values go, the words a person needs stay
+  const clean = safeCliText(said);
+  for (const gone of [SECRET, 'AQEAQJ3x', WHO, 'jordan', '998877', 'frontdoor.jsp', 'retURL']) assert.ok(!clean.includes(gone), `"${gone}" is still in: ${clean}`);
+  assert.match(clean, /^Session expired or invalid for j\*\*\*\.a\*\*\*@o\*\*\*\.example: /, 'the words stay, and the user name keeps its shape only');
+  assert.match(clean, /https:\/\/acme\.my\.salesforce\.com \[login link removed\]/, 'which org the link was for is still readable');
+  for (const [text, gone] of [
+    [`{"accessToken":"${SECRET}","instanceUrl":"https://acme.my.salesforce.com"}`, SECRET], [`access_token: ${SECRET}`, SECRET], [`refresh token = 5Aep861NotARealRefreshValueForTestsOnly.xyz`, '5Aep861'],
+    [`Sfdx Auth Url force://PlatformCLI::5Aep861NotARealRefreshValueForTestsOnly@acme.my.salesforce.com`, '5Aep861'], [`a session ${SECRET} in the middle of a line`, 'AQEAQJ3x'], [`client_secret=1234567890ABCDEF`, '1234567890ABCDEF'],
+    [`Cookie: sid=${SECRET}; other=1`, 'AQEAQJ3x'], [`password: Hunter2Invented!`, 'Hunter2'], [`sessionId=${SECRET}`, 'AQEAQJ3x'],
+  ]) assert.ok(!safeCliText(text).includes(gone), `${text.slice(0, 40)} -> ${safeCliText(text)}`);
+  // a message with nothing to hide is handed on as it is, and so are the words the engine reads in a message
+  for (const plain of ["INVALID_FIELD: No such column 'Foo__c' on entity 'Case'", 'No authorization information found for t-dev.', 'The org cannot be found: expired access/refresh token', 'REQUEST_LIMIT_EXCEEDED: TotalRequests Limit exceeded.', 'sObject type Parcel__c is not supported', 'Deploy failed: 2 component(s), see https://help.example.test/articles/deploy for the list', '']) assert.equal(safeCliText(plain), plain);
+  assert.equal(safeCliText(null), '');
+
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  const key = 'SEC-9';
+  try {
+    // a CLI that fails with such a text: once as the JSON the CLI prints, once as plain text on its error output
+    const wrap = path.join(root, '_orgs', 'sf-wrap.mjs');
+    fs.writeFileSync(wrap, `#!/usr/bin/env node\nimport { spawnSync } from 'node:child_process';\nconst a = process.argv.slice(2);\nconst said = ${JSON.stringify(said)};\nif (a.some((x) => /FROM Account/.test(x))) { process.stdout.write(JSON.stringify({ status: 1, name: 'ERROR_HTTP_401', message: said })); process.exit(1); }\nif (a.some((x) => /FROM Contact/.test(x))) { process.stderr.write('Error (1): ' + said + '\\n'); process.exit(1); }\nconst r = spawnSync(process.execPath, [${JSON.stringify(path.join(HERE, 'fixtures', 'fake-sf.mjs'))}, ...a], { stdio: 'inherit' });\nprocess.exit(r.status ?? 1);\n`, { mode: 0o755 });
+    process.env.ORGTOMO_SF_BIN = wrap;
+    for (const from of ['Account', 'Contact']) {
+      const r = runSf(['data', 'query', '--query', `SELECT Id FROM ${from} LIMIT 1`, '--target-org', 't-dev']);
+      assert.equal(r.ok, false);
+      assert.match(r.message, /Session expired or invalid/, from);
+      for (const gone of [SECRET, 'AQEAQJ3x', WHO, '998877']) assert.ok(!JSON.stringify(r).includes(gone), `${from}: "${gone}" left runSf`);
+    }
+    // and so it reaches nothing that is built on it: the error an agent sees, the ticket, the learning log, the pages, an MCP answer
+    T.openTicket(root, cfg, { key });
+    let err = null;
+    for (let i = 0; i < 2; i++) { try { O.query(root, cfg, { org: 'dev', soql: 'SELECT Id FROM Account LIMIT 1', key, actor: 'tester' }); } catch (e) { err = e; T.noteToolFailure(root, cfg, key, 'org query', e); } }
+    assert.equal(err.code, 'SF_ERROR');
+    assert.match(err.message, /Query failed on "dev": Session expired or invalid/);
+    const t = T.loadTicket(root, key);
+    assert.equal(t.status, 'blocked');
+    assert.match(JSON.stringify(t.await), /Session expired or invalid/, 'the reason of the block still says what failed');
+    const answers = [err.message, JSON.stringify(t), callTyped('orgtomo_status', { ticket: key }, { root, cfg }).content[0].text, callTyped('orgtomo_work_queue', {}, { root, cfg }).content[0].text];
+    for (const text of answers) for (const gone of [SECRET, 'AQEAQJ3x', WHO, '998877']) assert.ok(!text.includes(gone), `"${gone}" in ${text.slice(0, 80)}`);
+    closeStore(root);
+    const hits = [];
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) { if (!['_orgs', 'source', '_home'].includes(e.name)) walk(p); } else { const s = fs.readFileSync(p).toString('latin1'); for (const gone of ['AQEAQJ3x', WHO, '998877']) if (s.includes(gone)) hits.push(`${gone} in ${path.relative(root, p)}`); } } };
+    walk(root);
+    assert.deepEqual(hits, [], 'no file of the workspace holds the session value, the code or the user name of the message');
+  } finally { cleanup(ws); }
+});
+
+test('logins and production: the login user name of an org is masked where an agent or an MCP caller reads a receipt', async () => {
+  const { callTyped } = await import('../engine/lib/hosts/tools.js');
+  const { addEvidence } = await import('../engine/lib/evidence.js');
+  const USER = 'maria.lopez@acme-corp.example';
+  const MASKED = 'm***.l***@a***.example';
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  const key = 'SEC-11';
+  try {
+    fakeState(ws, { usernames: { 't-dev': USER } });
+    T.openTicket(root, cfg, { key });
+    const r = O.query(root, cfg, { org: 'dev', soql: 'SELECT Id, Subject FROM Case LIMIT 5', key, actor: 'tester' });
+    // control: the engine keeps the name it was given by the org. It compares it with the live one before a write.
+    const stored = readEvidencePayload(root, key, r.evidence).scope;
+    assert.deepEqual([stored.principal, currentBinding(root, 'dev').principal], [USER, USER]);
+    // the typed tool shows who read in a masked form, and every other part of the scope as it is
+    const one = callTyped('orgtomo_evidence', { ticket: key, id: r.evidence }, { root, cfg });
+    assert.equal(one.isError, false);
+    assert.deepEqual(one.structuredContent.receipt.scope, { ...stored, principal: MASKED });
+    for (const text of [one.content[0].text, JSON.stringify(one.structuredContent)]) { assert.ok(!text.includes(USER)); assert.ok(!text.includes('maria')); }
+    assert.equal(one.structuredContent.sound, true, 'the receipt is still checked against what was stored');
+    // a saved result that names a login of its own (a persona, the user a session expected) is masked the same way, and paging counts the masked text
+    const payload = { expected: { org_id: stored.org_id, principal: USER }, sessions: [{ persona: 'Agent', principal: 'agent.user@acme-corp.example' }, { persona: 'Clerk', principal: 'clerk7' }], note: 'two sessions were opened' };
+    const ev = addEvidence(root, key, { kind: 'browser', org: 'dev', actor: 'tester', summary: 'Two sessions', payload, scope: { ...stored, persona: { name: 'Agent', principal: 'agent.user@acme-corp.example' } } });
+    const two = callTyped('orgtomo_evidence', { ticket: key, id: ev.id }, { root, cfg });
+    const shown = JSON.parse(two.structuredContent.payload.text);
+    assert.deepEqual([shown.expected.principal, shown.sessions.map((s) => s.principal), shown.note], [MASKED, ['a***.u***@a***.example', 'c***'], 'two sessions were opened']);
+    assert.deepEqual([two.structuredContent.receipt.scope.principal, two.structuredContent.receipt.scope.persona], [MASKED, { name: 'Agent', principal: 'a***.u***@a***.example' }]);
+    assert.equal(two.structuredContent.payload.total, two.structuredContent.payload.text.length);
+    assert.ok(!two.content[0].text.includes('acme-corp'), two.content[0].text.slice(0, 200));
+    // the list of receipts and the health of the scope show no user name either
+    assert.ok(!callTyped('orgtomo_evidence', { ticket: key }, { root, cfg }).content[0].text.includes(USER));
+    const health = callTyped('orgtomo_scope_health', {}, { root, cfg });
+    assert.ok(!health.content[0].text.includes(USER));
+    assert.equal(health.structuredContent.orgs.find((o) => o.org === 'dev').bound.user, MASKED);
+  } finally { cleanup(ws); }
+});
