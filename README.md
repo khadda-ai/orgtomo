@@ -263,7 +263,7 @@ The full list, with what each item was tested with and what could differ, is [do
 
 | Version | Date | Install it by name |
 |---|---|---|
-| 0.4.0 | 2026-12-24 | `npm install -g github:khadda-ai/orgtomo#release/v0.4.0` |
+| 0.4.0 | 2026-12-25 | `npm install -g github:khadda-ai/orgtomo#release/v0.4.0` |
 | 0.3.0 | 2026-12-22 | `npm install -g github:khadda-ai/orgtomo#release/v0.3.0` |
 | 0.2.0 | 2026-11-21 | `npm install -g github:khadda-ai/orgtomo#release/v0.2.0` |
 | 0.1.0 | 2026-11-20 | `npm install -g github:khadda-ai/orgtomo#release/v0.1.0` |
