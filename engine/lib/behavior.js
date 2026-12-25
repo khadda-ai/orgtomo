@@ -13,7 +13,8 @@
 // Two rules follow:
 //   - every file that changed since the build began belongs to a component
 //     the build declares; an undeclared file stops the build
-//   - a fact of a sensitive kind (an e-mail, a changed recipient, a grant, an
+//   - a fact of a sensitive kind (an e-mail, a changed recipient, a side effect
+//     that now happens in other cases than before, a grant, an
 //     elevated access mode, something asynchronous or outside the org, a
 //     removal, a changed API version or transaction behaviour) must be an
 //     effect the approved plan lists, or a human accepts exactly this change
@@ -31,7 +32,7 @@ import { listReceipts } from './receipts.js';
 import { exists, readJson, readText, writeJson, listFiles, sha256File, sha256, nowIso, uniq, SOURCE_IGNORE } from './util.js';
 
 /** Kinds of change that always need to be an approved effect or a human decision. */
-export const SENSITIVE = ['test-weakened', 'email', 'recipient-change', 'notification', 'callout', 'async', 'platform-event', 'grant', 'access-removal', 'elevated-access', 'record-delete', 'removal', 'rule-deactivated', 'api-version', 'transaction'];
+export const SENSITIVE = ['test-weakened', 'email', 'recipient-change', 'effect-condition', 'notification', 'callout', 'async', 'platform-event', 'grant', 'access-removal', 'elevated-access', 'record-delete', 'removal', 'rule-deactivated', 'api-version', 'transaction'];
 
 const baseFile = (root, key) => path.join(layout(root).state, 'base', `${key}.json`);
 const sourceRoot = (root, cfg) => path.join(root, cfg.pipeline.source_dir || 'source', buildOrg(cfg).name);
@@ -85,11 +86,16 @@ function flowModel(xml) {
   }
   for (const e of kids(root, 'subflows')) put('subflow', e, { cls: 'subflow', target: val(e, 'flowName') || '' });
   const start = kids(root, 'start')[0];
-  return { els, runInMode: val(root, 'runInMode') || '', scheduled: start ? findAll(start, 'scheduledPaths').length : 0, status: val(root, 'status') || '' };
+  // When the flow starts, and how it decides: the same e-mail action sent in more cases is another behaviour.
+  const leaf = (el) => ['stringValue', 'elementReference', 'booleanValue', 'numberValue', 'dateValue', 'dateTimeValue'].flatMap((t) => findAll(el, t)).map((x) => x.text).join(',');
+  const cond = (c) => `${val(c, 'leftValueReference') || val(c, 'field') || ''} ${val(c, 'operator') || ''} ${leaf(c)}`.trim();
+  const entry = start ? [`object ${val(start, 'object') || ''}`, `on ${val(start, 'recordTriggerType') || ''}`, `at ${val(start, 'triggerType') || ''}`, `logic ${val(start, 'filterLogic') || ''}`, `formula ${val(start, 'filterFormula') || ''}`, `only when changed ${val(start, 'doesRequireRecordChangedToMeetCriteria') || ''}`, `filters ${kids(start, 'filters').map(cond).sort().join(' ; ')}`].join(' | ') : '';
+  const decisions = kids(root, 'decisions').map((d) => `${val(d, 'name')}: ${kids(d, 'rules').map((r) => `${val(r, 'name')} [${val(r, 'conditionLogic') || ''}] ${kids(r, 'conditions').map(cond).join(' ; ')}`).join(' || ')}`).sort();
+  return { els, entry, decisions, runInMode: val(root, 'runInMode') || '', scheduled: start ? findAll(start, 'scheduledPaths').length : 0, status: val(root, 'status') || '' };
 }
 
 function flowFacts(ref, now, before) {
-  const a = before === null ? { els: new Map(), runInMode: '', scheduled: 0 } : flowModel(before);
+  const a = before === null ? { els: new Map(), entry: '', decisions: [], runInMode: '', scheduled: 0 } : flowModel(before);
   const b = flowModel(now);
   const out = [];
   for (const [k, e] of b.els) {
@@ -99,6 +105,13 @@ function flowFacts(ref, now, before) {
     else if (JSON.stringify(old) !== JSON.stringify(e)) out.push(fact(ref, k, '~', `${e.cls}-change`, e.fields || e.target || ''));
   }
   for (const [k, e] of a.els) if (!b.els.has(k)) out.push(fact(ref, k, '-', 'removal', `${e.kind} ${e.name} was removed`));
+  // A side effect that was there before and is still there, in a flow that now starts or decides differently.
+  const risky = (m) => [...m.els.values()].filter((e) => ['email', 'notification', 'callout', 'record-delete'].includes(e.cls));
+  if (before !== null && risky(a).length && risky(b).length) {
+    const what = uniq(risky(b).map((e) => `${e.cls} ${e.name}`)).join(', ');
+    if (a.entry !== b.entry) out.push(fact(ref, 'start', '~', 'effect-condition', `the flow starts in other cases than before, and it holds ${what}. Was: ${a.entry}. Now: ${b.entry}`));
+    if (a.decisions.join('\n') !== b.decisions.join('\n')) out.push(fact(ref, 'decisions', '~', 'effect-condition', `a decision of the flow changed, and the flow holds ${what}`));
+  }
   if (b.runInMode !== a.runInMode && /WithoutSharing/i.test(b.runInMode)) out.push(fact(ref, 'runInMode', '~', 'elevated-access', `runs as ${b.runInMode}`));
   if (b.scheduled > a.scheduled) out.push(fact(ref, 'scheduledPaths', '+', 'async', `${b.scheduled - a.scheduled} scheduled path(s) added`));
   return out;
@@ -113,6 +126,56 @@ const APEX_MARKS = [
   ['record-delete', /(?<![\w.])delete\s+[\w.\[\]]+\s*;|\bDatabase\s*\.\s*(delete|emptyRecycleBin)\s*\(/gi, 'deletes records'],
   ['transaction', /\bDatabase\s*\.\s*(insert|update|upsert|delete)\s*\([^;]*,\s*false\s*[,)]|\bDatabase\s*\.\s*(setSavepoint|rollback)\b/gi, 'changes how a failure inside the transaction is handled'],
 ];
+
+const RECIPIENT_SETTER = /\.\s*(setToAddresses|setCcAddresses|setBccAddresses|setTargetObjectId|setWhatId|setReplyTo|setOrgWideEmailAddressId|setTemplateId|setTreatTargetObjectAsRecipient)\s*\(/g;
+const CONTROL = /^(else\s+if|if|else|for|while|do|switch\s+on|when|try|catch|finally)\b/i;
+const squeeze = (x) => x.replace(/\s+/g, ' ').trim();
+
+/** Whom the e-mails of a file go to: every recipient setter with its arguments, as written. code: the source without comments and strings (same length as raw). */
+function recipientsOf(code, raw) {
+  const out = [];
+  for (const m of code.matchAll(RECIPIENT_SETTER)) {
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let end = Math.min(code.length, open + 400);
+    for (let i = open; i < code.length; i++) { if (code[i] === '(') depth += 1; else if (code[i] === ')') { depth -= 1; if (depth === 0) { end = i; break; } } }
+    out.push(`${m[1]}(${squeeze(raw.slice(open + 1, end))})`);
+  }
+  return out.sort();
+}
+
+/**
+ * For every call of a sensitive kind: the conditions it sits in (the if, else, loop and catch blocks around it), as written.
+ * Two files with the same number of e-mail calls differ here when a guard was removed or widened.
+ * @returns {Map<string, string[]>} kind -> one line per call, sorted
+ */
+function conditionsOf(code, raw) {
+  const marks = [];
+  for (const [kind, re] of APEX_MARKS) if (['email', 'callout', 'async', 'platform-event', 'record-delete'].includes(kind)) for (const m of code.matchAll(new RegExp(re.source, re.flags))) marks.push([m.index, kind]);
+  marks.sort((x, y) => x[0] - y[0]);
+  const out = new Map();
+  const stack = [];
+  // the text of a block header or of the words before a call, without the comment lines in front of it, with its string values
+  const header = (from, to) => { const lead = code.slice(from, to).length - code.slice(from, to).trimStart().length; const h = squeeze(raw.slice(from + lead, to)); return CONTROL.test(squeeze(code.slice(from + lead, to))) ? h : null; };
+  let last = 0;
+  let parens = 0;
+  let next = 0;
+  for (let i = 0; i < code.length && next < marks.length; i++) {
+    while (next < marks.length && marks[next][0] === i) {
+      const here = header(last, i); // "if (x) Messaging.sendEmail(...)" without braces
+      const chain = [...stack.filter(Boolean), ...(here ? [here] : [])];
+      const kind = marks[next][1];
+      out.set(kind, [...(out.get(kind) || []), chain.join(' > ') || 'always']);
+      next += 1;
+    }
+    const ch = code[i];
+    if (ch === '(') parens += 1;
+    else if (ch === ')') parens = Math.max(0, parens - 1);
+    else if (ch === '{') { stack.push(header(last, i)); last = i + 1; } else if (ch === '}') { stack.pop(); last = i + 1; } else if (ch === ';' && parens === 0) last = i + 1;
+  }
+  for (const [k, v] of out) out.set(k, v.sort());
+  return out;
+}
 
 function apexFacts(ref, now, before, { isTrigger }) {
   const out = [];
@@ -131,6 +194,20 @@ function apexFacts(ref, now, before, { isTrigger }) {
     const na = count(a, re);
     if (nb > na) out.push(fact(ref, kind, '+', kind, `${text} (${na} before, ${nb} now)`));
     else if (nb < na && kind !== 'transaction') out.push(fact(ref, kind, '-', kind === 'elevated-access' ? 'access-change' : 'behaviour-removed', `${text}: ${na} before, ${nb} now`));
+  }
+  if (before !== null) {
+    // The same number of calls can still be another behaviour: other recipients, or other cases in which the call is made.
+    const email = APEX_MARKS[0][1];
+    const ra = recipientsOf(a, before);
+    const rb = recipientsOf(b, now);
+    if (count(b, email) > 0 && count(a, email) > 0 && ra.join(' | ') !== rb.join(' | ')) out.push(fact(ref, 'email:recipients', '~', 'recipient-change', `was: ${ra.join('; ') || '(none set)'}; now: ${rb.join('; ') || '(none set)'}`));
+    const ca = conditionsOf(a, before);
+    const cb = conditionsOf(b, now);
+    for (const [kind, , text] of APEX_MARKS) {
+      const x = ca.get(kind);
+      const y = cb.get(kind);
+      if (x && y && x.length === y.length && x.join(' | ') !== y.join(' | ')) out.push(fact(ref, `${kind}:condition`, '~', 'effect-condition', `${text} in other cases than before. Was under: ${x.join(' | ')}. Now under: ${y.join(' | ')}`));
+    }
   }
   if (before !== null && !isTrigger) {
     const visible = (src) => new Set(methods(src).filter((m) => /\b(public|global)\b/.test(m.modifiers)).map((m) => m.name));

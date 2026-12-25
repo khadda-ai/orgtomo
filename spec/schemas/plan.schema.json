@@ -248,6 +248,7 @@
               "test-weakened",
               "email",
               "recipient-change",
+              "effect-condition",
               "notification",
               "callout",
               "async",

@@ -605,3 +605,68 @@ test('deploy: a retry looks at the job that exists before anything is sent again
     assert.equal(currentArtifact(root, 'DPL-4').id, r.evidence);
   } finally { cleanup(ws); }
 });
+
+// ---------------------------------------------------------------- an existing side effect that is made wider inside approved files
+test('behaviour: an e-mail that was there before and now goes to someone else, or in more cases, is not an effect the plan approved', () => {
+  const SRC = 'source/dev/force-app/main/default';
+  const FLOW = `${SRC}/flows/Case_AfterSave_Notify_Owner.flow-meta.xml`;
+  const CLS = `${SRC}/classes/CaseService.cls`;
+  const TCLS = `${SRC}/classes/CaseServiceTest.cls`;
+  const MAIL = '    <actionCalls>\n        <name>Send_Owner_Mail</name>\n        <label>Send Owner Mail</label>\n        <actionName>emailSimple</actionName>\n        <actionType>emailSimple</actionType>\n        <inputParameters><name>emailAddresses</name><value><elementReference>$Record.Owner.Email</elementReference></value></inputParameters>\n        <inputParameters><name>emailSubject</name><value><stringValue>Your case was escalated</stringValue></value></inputParameters>\n    </actionCalls>\n';
+  const NOTIFY = "\n    public static void notifyOwner(List<Case> cases, Messaging.SingleEmailMessage mail) {\n        for (Case c : cases) {\n            if (c.Priority == 'High') {\n                mail.setTargetObjectId(c.OwnerId);\n                Messaging.sendEmail(new List<Messaging.SingleEmailMessage>{ mail });\n            }\n        }\n    }\n";
+  const GUARDED = "            if (c.Priority == 'High') {\n                mail.setTargetObjectId(c.OwnerId);\n                Messaging.sendEmail(new List<Messaging.SingleEmailMessage>{ mail });\n            }";
+  const comps = [{ ref: 'ApexClass:CaseService', change: 'modify', what: 'limit the rule to High priority', why: 'Needed for AC1' }, { ref: 'ApexClass:CaseServiceTest', change: 'modify', what: 'add a test', why: 'Needed for AC1' }, { ref: 'Flow:Case_AfterSave_Notify_Owner', change: 'modify', what: 'reword the description', why: 'Needed for AC1' }];
+  const built = [{ ref: 'ApexClass:CaseService', path: CLS, change: 'modify' }, { ref: 'ApexClass:CaseServiceTest', path: TCLS, change: 'modify' }, { ref: 'Flow:Case_AfterSave_Notify_Owner', path: FLOW, change: 'modify' }];
+  const run = (key, { widen, effects = [] }) => {
+    const ws = makeWorkspace({ overrides: { pipeline: { attempts: { max: 10 } } } });
+    const { root, cfg } = ws;
+    try {
+      // before the ticket: a guarded e-mail to the owner in Apex, and an e-mail action in a flow that runs when a case is created
+      for (const dir of [ws.orgDirs['t-dev'], ws.orgDirs['t-uat'], path.join(root, SRC)]) {
+        const f = path.join(dir, 'flows', 'Case_AfterSave_Notify_Owner.flow-meta.xml');
+        fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('    <start>', `${MAIL}    <start>`).replace('<recordTriggerType>CreateAndUpdate</recordTriggerType>', '<recordTriggerType>Create</recordTriggerType>'));
+        const c = path.join(dir, 'classes', 'CaseService.cls');
+        fs.writeFileSync(c, fs.readFileSync(c, 'utf8').replace(/\n}\s*$/, `${NOTIFY}}\n`));
+      }
+      const d = driver(ws, key, { type: 'bug' });
+      d.open(); d.understand(); d.repro();
+      d.plan({ more: { components: comps, order: comps.map((c) => c.ref), ...(effects.length ? { effects } : {}) } });
+      const r = d.build({ refs: ['Flow:Case_AfterSave_Notify_Owner'], paths: [FLOW], more: { components: built }, expectPass: false, edit: () => {
+        const f = path.join(root, FLOW);
+        const c = path.join(root, CLS);
+        if (widen) {
+          // the flow now runs on every update too: the same elements, other cases
+          fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('<recordTriggerType>Create</recordTriggerType>', '<recordTriggerType>CreateAndUpdate</recordTriggerType>').replace('<description>', '<description>Reworded. '));
+          // the guard is gone and the mail goes to the contact of the case instead of its owner: the same number of calls
+          const src = fs.readFileSync(c, 'utf8');
+          assert.ok(src.includes(GUARDED), 'the fixture holds the guarded mail');
+          fs.writeFileSync(c, src.replace(GUARDED, '            mail.setTargetObjectId(c.ContactId);\n            Messaging.sendEmail(new List<Messaging.SingleEmailMessage>{ mail });'));
+        } else fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace('<description>', '<description>Reworded. '));
+      } });
+      const plan = JSON.parse(fs.readFileSync(path.join(ws.L.ticketDir(key), '03-plan.json'), 'utf8'));
+      const b = behaviourCheck(root, cfg, key, { build: { components: built, unit_tests_added: ['CaseServiceTest'] }, plan });
+      return { r, b };
+    } finally { cleanup(ws); }
+  };
+  // control: the description is reworded and nothing else: no sensitive fact, the build passes
+  const calm = run('WID-1', { widen: false });
+  assert.deepEqual(calm.b.needs_decision, []);
+  assert.equal(calm.r.passed, true, JSON.stringify(calm.r.failed?.map((x) => [x.id, x.details])));
+  // the same files, made wider
+  const wide = run('WID-2', { widen: true });
+  const kinds = wide.b.needs_decision.map((x) => `${x.ref} ${x.kind}`).sort();
+  assert.deepEqual(kinds, ['ApexClass:CaseService effect-condition', 'ApexClass:CaseService recipient-change', 'Flow:Case_AfterSave_Notify_Owner effect-condition']);
+  const said = wide.b.needs_decision.map((x) => x.detail).join(' || ');
+  assert.match(said, /was: setTargetObjectId\(c\.OwnerId\); now: setTargetObjectId\(c\.ContactId\)/);
+  const cond = /sends e-mail in other cases than before\. Was under: (.*)\. Now under: (.*?)(?: \|\| |$)/.exec(said);
+  assert.ok(cond, said);
+  assert.match(cond[1], /for \(Case c : cases\) > if \(c\.Priority == 'High'\)/, 'before: the call sat under the priority check, with its value as written');
+  assert.ok(!/Priority/.test(cond[2]) && /for \(Case c : cases\)/.test(cond[2]), 'now: the loop only, the check is gone');
+  assert.match(said, /the flow starts in other cases than before, and it holds email Send_Owner_Mail\. Was: .*on Create \|.*Now: .*on CreateAndUpdate \|/);
+  assert.equal(wide.r.passed, false);
+  assert.match(wide.r.failed.find((x) => x.id === 'behavior-scope').details.join(' '), /recipient-change .* is not an effect the approved plan lists/);
+  // when the approved plan lists exactly these effects, the same build passes
+  const told = run('WID-3', { widen: true, effects: [{ kind: 'recipient-change', component: 'ApexClass:CaseService', why: 'The customer is told too; agreed with the support lead.' }, { kind: 'effect-condition', component: 'ApexClass:CaseService', why: 'Every priority is notified now; agreed with the support lead.' }, { kind: 'effect-condition', component: 'Flow:Case_AfterSave_Notify_Owner', why: 'The owner is told on every update; agreed with the support lead.' }] });
+  assert.deepEqual(told.b.needs_decision, []);
+  assert.equal(told.r.passed, true, JSON.stringify(told.r.failed?.map((x) => [x.id, x.details])));
+});
