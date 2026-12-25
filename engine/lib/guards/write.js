@@ -13,7 +13,10 @@ import { HOST_CONTROL_PATHS } from '../hosts/index.js';
 const deny = (reason) => ({ decision: 'deny', reason });
 const ALLOW = { decision: 'allow' };
 /** True on a disk that does not tell letter case apart (the usual macOS and Windows disk). */
-const FOLDS = (() => { try { return fs.existsSync(os.homedir().toUpperCase()) && fs.existsSync(os.homedir().toLowerCase()); } catch { return false; } })();
+// Letter case never tells a protected path from another one. On many disks "Evidence" and "evidence" are the same folder, and
+// the guard cannot know on which disk every path of a command lies. Nothing an agent needs differs from a protected name only
+// by its letter case, so the rule is the same on every disk: the decision does not depend on the machine it runs on.
+const FOLDS = true;
 /** The real place of a path: links resolved for the deepest part that exists, the rest kept as written. */
 const realDeep = (p) => { let probe = p; const tail = []; for (;;) { try { return path.join(fs.realpathSync(probe), ...tail); } catch { const up = path.dirname(probe); if (up === probe) return p; tail.unshift(path.basename(probe)); probe = up; } } };
 

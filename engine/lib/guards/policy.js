@@ -81,7 +81,10 @@ const GIT_REWRITES = new Set(['clean', 'checkout', 'restore', 'switch', 'reset',
 const deny = (reason) => ({ decision: 'deny', reason });
 const allow = (extra = {}) => ({ decision: 'allow', ...extra });
 /** On a disk that does not tell letter case apart, .ORGTOMO is .orgtomo. */
-const FOLDS = (() => { try { return fs.existsSync(os.homedir().toUpperCase()) && fs.existsSync(os.homedir().toLowerCase()); } catch { return false; } })();
+// Letter case never tells a protected path from another one. On many disks "Evidence" and "evidence" are the same folder, and
+// the guard cannot know on which disk every path of a command lies. Nothing an agent needs differs from a protected name only
+// by its letter case, so the rule is the same on every disk: the decision does not depend on the machine it runs on.
+const FOLDS = true;
 const fold = (s) => (FOLDS ? String(s).toLowerCase() : String(s));
 const LOGINS_CLOSED = 'The Salesforce CLI login folders (~/.sf, ~/.sfdx and Orgtomo\'s own login folders) hold what logs in to your orgs. No command of an agent reads or writes them.';
 const SF_WORD = /(^|[^\w.-])(sf|sfdx)(?![\w.-])/;
@@ -535,6 +538,22 @@ function pieces(word) {
 }
 
 /**
+ * Could a word with wildcards name something inside this folder? Judged from the pattern itself, so the answer is the same
+ * whether or not the folder exists yet on this machine (a login folder appears with the first login).
+ */
+function patternReaches(word, cwd, dir) {
+  const parts = (p) => p.slice(path.parse(p).root.length).split(path.sep).filter(Boolean);
+  const have = parts(dir);
+  for (const w of braces(String(word).replace(/^~(?=\/|$)/, os.homedir()))) {
+    if (!/[*?[]/.test(w)) continue;
+    const want = parts(path.resolve(cwd, w));
+    if (want.length < have.length) continue; // the pattern ends above the folder: the walk rule judges a command that goes down from there
+    if (have.every((name, i) => (/[*?[]/.test(want[i]) ? partMatches(want[i], name) : fold(want[i]) === fold(name)))) return true;
+  }
+  return false;
+}
+
+/**
  * A reason when the command reaches for the Salesforce CLI logins, else null.
  * Reading them is never needed: the engine starts the CLI itself, and the files hold what logs in to an org.
  */
@@ -554,6 +573,7 @@ function touchesLogins(seg, cwd, root) {
     const relative = !/^(~|\/)/.test(w);
     if (relative && /^-/.test(w)) continue;
     if (relative && cwd === null) { if (/^(\.\/)*\.sf(?:dx)?(\/|$)/i.test(w)) return why; continue; }
+    if (/[*?[]/.test(w) && loginDirs().some((d) => patternReaches(w, cwd || root, d))) return why;
     for (const abs of expandWord(w, cwd || root)) {
       const lit = fold(abs);
       const r = fold(realDeep(abs));

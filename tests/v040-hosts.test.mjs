@@ -1988,3 +1988,23 @@ test('hook: a word of a person\'s note is an org only when the configuration has
     assert.equal(orgWord(cfg, ['dev'], 0), undefined, 'the word at the place of the ticket key is the key');
   } finally { cleanup(ws); }
 });
+
+test('guards: the answer does not depend on the machine: a pattern that could name a login folder, and a protected name in another letter case', () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  const was = process.env.HOME;
+  // a home folder in which nobody has logged in yet: no .sf and no .sfdx folder exists (a new machine, a build server)
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'orgtomo-nohome-'));
+  try {
+    process.env.HOME = empty;
+    assert.equal(os.homedir(), empty);
+    assert.ok(!fs.existsSync(path.join(empty, '.sf')) && !fs.existsSync(path.join(empty, '.sfdx')));
+    const judge = (cmd, agent = 'tester') => checkBash(cmd, { cfg, root, agent }).decision;
+    // the pattern is judged by what it could name, not by what happens to exist today
+    for (const cmd of ['head -c 200 ~/.sf*/*.json', 'cat ~/.sf?x/key.json', 'ls ~/.s[f]dx/*', 'cat ~/.sf*/config.json', 'tar czf /tmp/l.tgz ~/.sf*', 'cat $HOME/.sfdx/key.json', 'cat ~/.sfdx/key.json']) assert.equal(judge(cmd), 'deny', `should be denied: ${cmd}`);
+    // a pattern that cannot name them stays ordinary work (a star does not match a dot folder)
+    for (const cmd of ['ls ~/*', 'ls -d ~/*/', 'ls ~/Doc*']) assert.equal(judge(cmd), 'allow', `should be allowed: ${cmd}`);
+    // a protected name in another letter case is refused on every disk, also on one that keeps "Evidence" and "evidence" apart
+    for (const cmd of ["echo '{}' > vault/tickets/RV-1/Evidence/index.json", "echo '{}' > vault/tickets/RV-1/BACKUP/dev/a.cls", 'tar -xf /tmp/e.tar -C .ORGTOMO', "echo x > ORGTOMO.CONFIG/safety.yaml"]) assert.equal(judge(cmd), 'deny', `should be denied: ${cmd}`);
+  } finally { process.env.HOME = was; fs.rmSync(empty, { recursive: true, force: true }); cleanup(ws); }
+});
