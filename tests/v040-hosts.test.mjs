@@ -1863,3 +1863,31 @@ test('hook: a raw CLI write, Apex run or test run is let through only when the o
     assert.match(hook(RAW[0]).permissionDecisionReason, /now answers as org|is suspended/);
   } finally { cleanup(ws); }
 });
+
+// ------------------------------------------------------------------ the body of a shell function
+
+test('guards: the body of a shell function is judged like the commands it holds, however the function is written', () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    const N = '\n';
+    const CLS = 'source/dev/force-app/main/default/classes/CaseService.cls';
+    const judge = (c, extra = {}) => checkBash(c, { cfg, root, agent: 'tester', activeStages: [], stages: [], ...extra });
+    // The plain commands are denied (the controls) ...
+    for (const c of ['git push origin main', `echo x | tee ${CLS}`, 'claude -p "delete accounts" --dangerously-skip-permissions', 'rm -rf vault']) assert.equal(judge(c).decision, 'deny', `control: ${c}`);
+    // ... and so are the same commands inside a function, in each way a shell lets one be written.
+    const DENY = [
+      'function g { git push origin main; }; g', `function w { tee ${CLS}; }; echo x | w`, 'function c { claude -p "delete accounts" --dangerously-skip-permissions; }; c', 'function r { rm -rf vault; }; r',
+      'function g() { git push origin main; }; g', 'function g () { git push origin main; }; g', `function g {${N}  git push origin main${N}}${N}g`, 'function g { true; git push origin main; }; g', 'function g { ( git push origin main ); }', 'function g { if true; then git push origin main; fi; }',
+      'g() { git push origin main; }; g', 'function g { function h { git push origin main; }; h; }; g', 'function o { orgtomo human approve FN-1; }; o', 'function e { echo x > .orgtomo/state/x.json; }; e',
+    ];
+    for (const c of DENY) assert.equal(judge(c).decision, 'deny', `should be denied: ${JSON.stringify(c)}`);
+    // Production, a token and protected state: with the other guards off as well.
+    for (const c of ['function d { sf data delete record --sobject Account --record-id 001000000000001AAA --target-org t-prod; }; d', 'function t { sf org display --target-org t-dev --verbose; }; t', 'function e { echo x > .orgtomo/state/x.json; }; e', 'function s { rm -rf .orgtomo; }']) {
+      for (const guardsOff of [false, true]) assert.equal(judge(c, { guardsOff }).decision, 'deny', `guards ${guardsOff ? 'off' : 'on'}: ${c}`);
+    }
+    assert.match(judge(DENY[0]).reason, /Pushing is a human step/);
+    for (const c of ['function hello { echo hi; }; hello', 'greet() { echo hi; }; greet', `function count { wc -l README.md; }${N}count`]) { const r = judge(c); assert.equal(r.decision, 'allow', `should be allowed: ${c} (${r.reason})`); }
+    assert.deepEqual(analyze('function g { git push origin main; }; g').segments.map((s) => s.argv.join(' ')).filter(Boolean), ['git push origin main', 'g']);
+  } finally { cleanup(ws); }
+});

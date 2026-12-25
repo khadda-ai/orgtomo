@@ -288,6 +288,9 @@ function finish(argv, redirects, raw, result, depth, { wrapped = false } = {}) {
     const m = /^([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=(.*)$/s.exec(a[0] || ''); // X=1, X+=1, X[0]=1
     if (m) { env[m[1]] = m[2]; a.shift(); continue; }
     if (KEYWORDS.has(a[0])) { a.shift(); continue; } // a keyword does not hide the command: it still comes first
+    // function name { body }: the word "function" and the name are not a command. What follows is the first command of the body,
+    // and it is judged like any other (the rest of the body are commands of their own already).
+    if (a[0] === 'function' && a.length > 1) { a.splice(0, a[1] !== undefined && a[2] === '()' ? 3 : 2); continue; }
     if (WRAPPERS.has(base(a[0])) && a.length > 1) {
       const w = base(a.shift());
       behind = true;
