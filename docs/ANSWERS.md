@@ -101,14 +101,19 @@ Read these numbers with their limits. The org is invented and small. There are t
 | Locked (6 cases), first run | search in files | 4 | 0 | 8 | 2 |
 | | org map | 4 | 4 | 0 | 2 |
 | | this service | 6 | 5 | 1 | 0 |
+| Locked (6 cases), measured again, **not blind** | search in files | 4 | 0 | 8 | 2 |
+| | org map | 4 | 4 | 0 | 2 |
+| | this service | 6 | 6 | 0 | 0 |
+
+**What is blind and what is not.** Only the rows "first run" of the locked set are a blind result: the labels were locked before that run and had not been looked at. Everything measured on the locked set after that is not blind, because the set was seen. The rows "measured again" are such a run. They were taken on 2026-12-25, after the changes of this release to this service, to the map and to the scoring: a draft is said apart (`runs: false`), what is switched off is not listed as running, long lists are read to their end, a missing answer counts in precision and recall. The development set was measured again in the same run and gave the numbers of its three rows above. The labels of both sets are unchanged.
 
 What the rows say:
 
-- The search finds every real writer (recall 1.0 on both sets) and also names what is not one: a name in a comment, a name in a text in quotes, a reader, the field of the same name on another object. Asked whether a field is unused, it returns nothing and cannot say "unknown".
+- The search finds every real writer (recall 1.0 on both sets; precision 0.5 on the development set and 0.327 on the locked set, as the mean over 2 and 3 rows) and also names what is not one: a name in a comment, a name in a text in quotes, a reader, the field of the same name on another object. Asked whether a field is unused, it returns nothing and cannot say "unknown".
 - An abstention is counted as a result. On the cases where "unknown" or "which one do you mean" is the right answer, the map and this service abstained and were scored correct for it.
-- Precision and recall are the mean over the cases whose label names components; `mean_over` in the result says how many rows that is. No answer where one exists (an abstention, a refusal, a way that failed) found nothing: it counts with precision 0 and recall 0 and is not left out of the mean. No such row occurred in the runs of this table.
+- Precision and recall are the mean over the cases whose label names components; `mean_over` in the result says how many rows that is. No answer where one exists (an abstention, a refusal, a way that failed) found nothing: it counts with precision 0 and recall 0 and is not left out of the mean. No such row occurred in the runs of this table: for the map and for this service, precision and recall are 1.0 on both sets, over 4 rows of the development set and 3 rows of the locked set.
 - A kind of question a way cannot take (access and save order for the search; an ambiguous word, a request for a change and a platform rule for the map) is counted as not supported. There is no single score across kinds.
 - **The one miss on the locked set was real.** This service named a draft flow among the writers of a field. Its sentence said that the version does not run, but the fact did not say so in a field a program can read. That was fixed (`runs: false`) after the locked set had been looked at. The same set then gives 6 of 6, and that second number is not a blind result: the locked set was seen. A clean number needs a new locked set.
 - One label of the development set was corrected while building (it had left out an active validation rule and a queued job). That is what a development set is for; the history is in the file.
 
-Median time per question in that run: search 4.2 to 4.5 ms, map 0.7 ms, this service 8.7 to 10.4 ms, on the machine of the build. Size returned or read: the search read 86,862 and 115,816 characters of files for its three and four questions; this service returned 10,773 and 5,847 characters for six and six.
+Median time per question in the run of 2026-12-25: search 5.2 to 6.4 ms, map 0.8 to 1.1 ms, this service 10.6 to 11.9 ms, on the machine of the build. Times change from run to run and from machine to machine. Size returned or read in that run: the search read 87,723 and 116,964 characters of files for its three and four questions; this service returned 10,759 and 5,847 characters for six and six.
