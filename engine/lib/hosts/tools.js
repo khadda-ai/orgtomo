@@ -139,7 +139,7 @@ const DEFS = {
     },
   },
   orgtomo_evidence: {
-    description: 'The receipts of a ticket (what the engine itself observed). With "id": one receipt, whether it is still sound, and its saved result. Results are the masked ones the engine stored. Read-only.',
+    description: 'The receipts of a ticket (what the engine itself observed). With "id": one receipt, whether it is still sound, and its saved result. Results are the masked ones the engine stored. The login user name of an org is masked. Read-only.',
     inputSchema: obj({ ticket: KEY, id: { type: 'string', pattern: '^E[0-9]{3,}$', maxLength: 12, description: 'Receipt id, for example E012' }, kind: { type: 'string', enum: KINDS, description: 'Only receipts of this kind' }, limit: LIMIT, offset: OFFSET, payload_offset: { type: 'integer', minimum: 0, maximum: 100_000_000, description: 'With "id": where to go on in a long saved result. Use the value of payload.next.payload_offset from the answer before.' } }, ['ticket']),
     outputSchema: OUT({ receipts: { type: 'array' }, receipt: { type: 'object' }, payload: { type: 'object' } }),
     list: 'receipts',
@@ -148,9 +148,14 @@ const DEFS = {
       if (a.id) {
         const r = getReceipt(root, a.ticket, a.id) || fail(`No receipt ${a.id} on ${a.ticket}.`, 'NO_RECEIPT');
         const v = verifyReceipt(root, a.ticket, a.id);
-        const text = v.ok ? JSON.stringify(v.payload ?? null) : '';
+        // The login user name of an org is not shown to a caller: that somebody read is useful, the address is not.
+        // The engine keeps the full name in its own records (it compares it with the live one before a write); it is
+        // masked here, where an agent or an MCP caller reads it, in the scope and wherever the saved result names one.
+        const hideUser = (u) => (typeof u !== 'string' || !u ? u : u.includes('@') ? maskAddress(u) : `${u[0]}***`);
+        const hidden = (x) => (Array.isArray(x) ? x.map(hidden) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).map(([k, y]) => [k, k === 'principal' ? hideUser(y) : hidden(y)])) : x);
+        const text = v.ok ? JSON.stringify(hidden(v.payload ?? null)) : '';
         const from = Math.min(a.payload_offset || 0, text.length);
-        const head = { receipt: { id: r.id, kind: r.kind, org: r.org, actor: r.actor, at: r.at, ok: r.ok, status: r.status, summary: String(r.summary || '').slice(0, 400), command: String(r.command || '').slice(0, 1000), scope: r.scope }, sound: v.ok, ...(v.ok ? {} : { not_sound_because: v.reason }) };
+        const head = { receipt: { id: r.id, kind: r.kind, org: r.org, actor: r.actor, at: r.at, ok: r.ok, status: r.status, summary: String(r.summary || '').slice(0, 400), command: String(r.command || '').slice(0, 1000), scope: hidden(r.scope) }, sound: v.ok, ...(v.ok ? {} : { not_sound_because: v.reason }) };
         // The text is sent inside JSON, where a quote or a line break takes two characters. So the part is sized by what the answer weighs, not by its own length.
         const build = (n) => { const part = text.slice(from, from + n); const more = from + part.length < text.length; return { ...head, payload: { text: part, offset: from, shown: part.length, total: text.length, truncated: more, next: more ? { payload_offset: from + part.length } : null, ...(more ? { note: `The saved result is ${text.length} characters; ${part.length} are here. For the next part call again with payload_offset ${from + part.length}.` } : {}) } }; };
         let n = Math.max(200, MAX_CHARS - 1500);

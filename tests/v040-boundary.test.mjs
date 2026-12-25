@@ -655,3 +655,41 @@ test('logins and production: the text of a failed CLI call is cleaned before it 
     assert.deepEqual(hits, [], 'no file of the workspace holds the session value, the code or the user name of the message');
   } finally { cleanup(ws); }
 });
+
+test('logins and production: the login user name of an org is masked where an agent or an MCP caller reads a receipt', async () => {
+  const { callTyped } = await import('../engine/lib/hosts/tools.js');
+  const { addEvidence } = await import('../engine/lib/evidence.js');
+  const USER = 'maria.lopez@acme-corp.example';
+  const MASKED = 'm***.l***@a***.example';
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  const key = 'SEC-11';
+  try {
+    fakeState(ws, { usernames: { 't-dev': USER } });
+    T.openTicket(root, cfg, { key });
+    const r = O.query(root, cfg, { org: 'dev', soql: 'SELECT Id, Subject FROM Case LIMIT 5', key, actor: 'tester' });
+    // control: the engine keeps the name it was given by the org. It compares it with the live one before a write.
+    const stored = readEvidencePayload(root, key, r.evidence).scope;
+    assert.deepEqual([stored.principal, currentBinding(root, 'dev').principal], [USER, USER]);
+    // the typed tool shows who read in a masked form, and every other part of the scope as it is
+    const one = callTyped('orgtomo_evidence', { ticket: key, id: r.evidence }, { root, cfg });
+    assert.equal(one.isError, false);
+    assert.deepEqual(one.structuredContent.receipt.scope, { ...stored, principal: MASKED });
+    for (const text of [one.content[0].text, JSON.stringify(one.structuredContent)]) { assert.ok(!text.includes(USER)); assert.ok(!text.includes('maria')); }
+    assert.equal(one.structuredContent.sound, true, 'the receipt is still checked against what was stored');
+    // a saved result that names a login of its own (a persona, the user a session expected) is masked the same way, and paging counts the masked text
+    const payload = { expected: { org_id: stored.org_id, principal: USER }, sessions: [{ persona: 'Agent', principal: 'agent.user@acme-corp.example' }, { persona: 'Clerk', principal: 'clerk7' }], note: 'two sessions were opened' };
+    const ev = addEvidence(root, key, { kind: 'browser', org: 'dev', actor: 'tester', summary: 'Two sessions', payload, scope: { ...stored, persona: { name: 'Agent', principal: 'agent.user@acme-corp.example' } } });
+    const two = callTyped('orgtomo_evidence', { ticket: key, id: ev.id }, { root, cfg });
+    const shown = JSON.parse(two.structuredContent.payload.text);
+    assert.deepEqual([shown.expected.principal, shown.sessions.map((s) => s.principal), shown.note], [MASKED, ['a***.u***@a***.example', 'c***'], 'two sessions were opened']);
+    assert.deepEqual([two.structuredContent.receipt.scope.principal, two.structuredContent.receipt.scope.persona], [MASKED, { name: 'Agent', principal: 'a***.u***@a***.example' }]);
+    assert.equal(two.structuredContent.payload.total, two.structuredContent.payload.text.length);
+    assert.ok(!two.content[0].text.includes('acme-corp'), two.content[0].text.slice(0, 200));
+    // the list of receipts and the health of the scope show no user name either
+    assert.ok(!callTyped('orgtomo_evidence', { ticket: key }, { root, cfg }).content[0].text.includes(USER));
+    const health = callTyped('orgtomo_scope_health', {}, { root, cfg });
+    assert.ok(!health.content[0].text.includes(USER));
+    assert.equal(health.structuredContent.orgs.find((o) => o.org === 'dev').bound.user, MASKED);
+  } finally { cleanup(ws); }
+});
