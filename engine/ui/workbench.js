@@ -138,16 +138,21 @@ const SCREENS = {
   },
 };
 
+/**
+ * The screens by name, as a map. A name that comes from the address of the page is looked up here and nowhere else:
+ * a map holds only what was put into it, so a word such as "constructor" finds nothing.
+ */
+const SCREEN_BY_NAME = new Map(Object.entries(SCREENS));
+
 /** The nodes of one workbench screen for the place app.js gives them. */
 export async function screen(name, pidArg, ...rest) {
   const pid = await selectFor(pidArg);
   if (!pid) return [failure(new Error('This machine has no Orgtomo project the panel can read.'))];
-  // the name comes from the address of the page: only a screen that exists is called, never another property of the object
-  const draw = Object.prototype.hasOwnProperty.call(SCREENS, name) && typeof SCREENS[name] === 'function' ? SCREENS[name] : null;
-  if (!draw) return [failure(new Error('The panel has no such screen.'))];
+  const draw = SCREEN_BY_NAME.get(String(name));
+  if (typeof draw !== 'function') return [failure(new Error('The panel has no such screen.'))];
   return (await draw(pid, ...rest)).filter(Boolean);
 }
-export const isWorkbench = (name) => Object.prototype.hasOwnProperty.call(SCREENS, name);
+export const isWorkbench = (name) => SCREEN_BY_NAME.has(String(name));
 export const loadingNode = () => build(loadingBox(currentWords()), dispatch)[0];
 
 /** Carry out what a control asks for. Every action is one of the fixed list in vnode.js. */
