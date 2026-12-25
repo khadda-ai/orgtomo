@@ -1,0 +1,209 @@
+// What a stage is judged against stays what was accepted: files that were checked or approved, receipts that still verify,
+// a failure that is not set aside by doing a step again. Offline: stand-in CLI, invented org.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { makeWorkspace, cleanup, writeOut } from './helpers.mjs';
+import { driver } from './fixtures/delivery.mjs';
+import * as T from '../engine/lib/ticket.js';
+import * as O from '../engine/lib/org.js';
+import { addEvidence } from '../engine/lib/evidence.js';
+import { evidenceDir } from '../engine/lib/receipts.js';
+import { assertClaim } from '../engine/lib/claims.js';
+import { buildPack } from '../engine/lib/deploypack.js';
+import { repairStatus } from '../engine/lib/repair.js';
+
+const PATIENT = { pipeline: { attempts: { max: 50 } } };
+const code = (c) => (e) => e.code === c;
+const why = (r, id) => (r.failed || []).filter((g) => g.id === id).flatMap((g) => g.details).join(' | ');
+const ids = (r) => (r.failed || []).map((g) => g.id);
+const SRC = 'source/dev/force-app/main/default';
+const CLS = `${SRC}/classes/CaseService.cls`;
+const TCLS = `${SRC}/classes/CaseServiceTest.cls`;
+const TRG = `${SRC}/triggers/CaseTrigger.trigger`;
+
+test('inputs: a plan that is changed after a person approved it is not the plan the build is measured against', () => {
+  const three = [{ ref: 'ApexClass:CaseService', path: CLS, change: 'modify' }, { ref: 'ApexClass:CaseServiceTest', path: TCLS, change: 'modify' }, { ref: 'ApexTrigger:CaseTrigger', path: TRG, change: 'modify' }];
+  const run = (key, change) => {
+    const ws = makeWorkspace({ overrides: PATIENT });
+    try {
+      const d = driver(ws, key, { type: 'bug' });
+      d.open(); d.understand(); d.repro(); d.plan();
+      const f = path.join(ws.L.ticketDir(key), '03-plan.json');
+      assert.ok(T.loadTicket(ws.root, key).stages.plan.approved.digest, 'the approval is an approval of one exact file');
+      if (change) {
+        const plan = JSON.parse(fs.readFileSync(f, 'utf8'));
+        plan.components.push({ ref: 'ApexTrigger:CaseTrigger', change: 'modify', what: 'added after the approval', why: 'none' });
+        plan.order.push('ApexTrigger:CaseTrigger');
+        fs.writeFileSync(f, JSON.stringify(plan, null, 2));
+      }
+      const touch = (root) => { const t = path.join(root, TRG); fs.writeFileSync(t, `// ${new Date().toISOString().slice(0, 10)} | ${key} | Orgtomo | not in the approved plan\n${fs.readFileSync(t, 'utf8')}`); };
+      const r = d.build({ edit: touch, paths: [TRG], refs: ['ApexTrigger:CaseTrigger'], more: { components: three }, expectPass: false });
+      return { r, stage: T.loadTicket(ws.root, key).stage };
+    } finally { cleanup(ws); }
+  };
+  // control: the plan as approved; the third component is caught as not planned
+  const control = run('INP-1', false);
+  assert.equal(control.r.passed, false);
+  assert.ok(ids(control.r).includes('scope-check') && !ids(control.r).includes('stage-inputs'), JSON.stringify(ids(control.r)));
+  // the plan was widened after the approval: the build is refused because its input is not what was approved
+  const changed = run('INP-2', true);
+  assert.equal(changed.r.passed, false);
+  assert.match(why(changed.r, 'stage-inputs'), /03-plan\.json was changed since a person approved it \(stage "plan"\)/);
+  assert.equal(changed.stage, 'build', 'the ticket did not move on');
+});
+
+test('inputs: on a bug ticket a removed reproduction does not switch off the look at what showed the bug', () => {
+  const ws = makeWorkspace({ overrides: PATIENT });
+  try {
+    const key = 'INP-3';
+    const d = driver(ws, key, { type: 'bug' });
+    d.open(); d.understand(); d.repro(); d.plan(); d.build();
+    // control: the reproduction is there and the report leaves out the look at it
+    const control = d.test({ recheck: false, expectPass: false });
+    assert.equal(control.passed, false);
+    assert.match(why(control, 'false-green'), /showed the bug .* The same check was not made again on this build/);
+    // the file is removed, and the report says "not applicable"
+    const repro = path.join(ws.L.ticketDir(key), '02-repro.json');
+    const kept = fs.readFileSync(repro, 'utf8');
+    const r = d.test({ recheck: false, expectPass: false, mutate: (report) => { fs.rmSync(repro); report.repro_rerun = { outcome: 'not_applicable', proof: [] }; } });
+    assert.equal(r.passed, false);
+    assert.match(why(r, 'stage-inputs'), /02-repro\.json is missing since/);
+    assert.match(why(r, 'rerun'), /this is a bug ticket and 02-repro\.json is missing/);
+    assert.match(why(r, 'false-green'), /this is a bug ticket and 02-repro\.json is missing/);
+    // the file is put back as it was accepted, the look is made: the stage passes
+    fs.writeFileSync(repro, kept);
+    assert.equal(d.test().passed, true);
+  } finally { cleanup(ws); }
+});
+
+test('reproduction: a failing check that belongs to no criterion of the ticket does not reproduce the bug', () => {
+  const ws = makeWorkspace({ overrides: PATIENT });
+  try {
+    const { root, cfg } = ws;
+    const key = 'INP-4';
+    const d = driver(ws, key, { type: 'bug' });
+    d.open(); d.understand();
+    // two honest reads of another field, each asserted without a criterion: both say FAIL, and neither is about this ticket
+    const other = [];
+    for (let i = 0; i < 2; i++) {
+      const seen = O.observeRecord(root, cfg, { org: 'dev', object: 'Case', id: '500000000000001AAA', fields: ['Subject'], key, actor: 'reproducer' });
+      const c = assertClaim(root, key, { subject: '500000000000001AAA', field: 'Subject', operator: 'equals', expected: 'A subject nobody typed', receipt: seen.evidence, org: 'dev' }, { actor: 'reproducer' });
+      assert.equal(c.outcome, 'FAIL');
+      other.push(c.id);
+    }
+    const r = d.repro({ expectPass: false, more: { checks: other } });
+    assert.equal(r.passed, false);
+    assert.match(why(r, 'repro-proof'), new RegExp(`${other[0]} is not tied to an acceptance criterion of this ticket \\(AC1\\)`));
+    // control: the same driver with checks of the criterion passes
+    assert.equal(d.repro().passed, true);
+  } finally { cleanup(ws); }
+});
+
+test('lead check: a run that failed, a result that is gone and a note are not a check', () => {
+  const ws = makeWorkspace({ overrides: PATIENT });
+  try {
+    const { root, cfg } = ws;
+    const key = 'INP-5';
+    const d = driver(ws, key, { type: 'bug' });
+    d.open(); d.understand(); d.repro(); d.plan(); d.build();
+    const tr = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key, actor: 'tester' });
+    const rr = O.query(root, cfg, { org: 'dev', soql: "SELECT Id FROM Case WHERE Subject = 'Orgtomo retest medium case' LIMIT 1", key, actor: 'tester' }).evidence;
+    writeOut(ws, key, '05-qa', { key, org: 'dev', results: [{ test: 'T1', covers: ['AC1'], outcome: 'blocked', proof: [tr.evidence] }], regression: [{ name: 'CaseServiceTest.appliesEscalationInBulk', outcome: 'pass', evidence: tr.evidence }], repro_rerun: { outcome: 'still_failing', proof: [rr] }, bulk: { tested: false, records: 0 }, verdict: 'fail', failures: [{ test: 'T1', why: 'The Medium priority test case could not be created: the record type is missing in dev.', suspected_stage: 'build', kind: 'missing-data' }], claims: [{ id: 'C1', text: 'The test class ran.', proof: [tr.evidence], basis: 'measured' }] });
+    const s = T.submit(root, cfg, key, 'test', { actor: 'tester' });
+    assert.equal(s.passed, true, JSON.stringify(s.failed));
+    const check = (evidence) => () => T.leadVerify(root, cfg, key, 'test', { claim: 'C1', evidence, result: 'match', actor: 'lead' });
+    // a run that failed
+    const failed = addEvidence(root, key, { kind: 'soql', org: 'dev', actor: 'lead', ok: false, command: 'SELECT Id FROM Case LIMIT 1', summary: 'Query failed on dev: the org did not answer', payload: { error: 'timeout' } });
+    assert.throws(check(failed.id), (e) => e.code === 'BAD_EVIDENCE' && /is a run that failed/.test(e.message));
+    // a run that worked, and its saved result is removed afterwards
+    const gone = O.query(root, cfg, { org: 'dev', soql: 'SELECT Id FROM Case LIMIT 1', key, actor: 'lead' }).evidence;
+    fs.rmSync(path.join(evidenceDir(root, key), `${gone}.json`));
+    assert.throws(check(gone), (e) => e.code === 'BAD_EVIDENCE' && /the saved result of .* is missing/.test(e.message));
+    // a note
+    const note = addEvidence(root, key, { kind: 'human', actor: 'lead', summary: 'I looked and it is fine', payload: { note: 'fine' } });
+    assert.throws(check(note.id), (e) => e.code === 'BAD_EVIDENCE' && /is "human" evidence/.test(e.message));
+    assert.equal(T.loadTicket(root, key).stages.test.status, 'awaiting_lead', 'nothing was confirmed');
+    // control: a query the Lead ran itself, as it was saved
+    const good = O.query(root, cfg, { org: 'dev', soql: 'SELECT Id FROM Case LIMIT 1', key, actor: 'lead' }).evidence;
+    assert.equal(T.leadVerify(root, cfg, key, 'test', { claim: 'C1', evidence: good, result: 'match', actor: 'lead' }).hold, 'missing_fixture');
+  } finally { cleanup(ws); }
+});
+
+test('target: a retest that failed is not set aside by making the pack again, and what failed there is looked at again', () => {
+  const ws = makeWorkspace({ overrides: PATIENT });
+  try {
+    const { root, cfg } = ws;
+    const key = 'INP-6';
+    const d = driver(ws, key, { type: 'bug' });
+    d.open(); d.understand(); d.repro(); d.round();
+    d.pack(); d.deployed('uat'); d.parity('uat');
+    assert.equal(d.retest('uat', { fail: true }).target_failed, 'uat');
+    const target = () => T.loadTicket(root, key).handoff.targets[0];
+    assert.equal(target().status, 'failed');
+    // the pack is not made again over the failure, by the command or by the step behind it
+    assert.throws(() => buildPack(root, cfg, key), (e) => e.code === 'WRONG_STAGE' && /The retest in uat failed .* A new pack does not undo that/.test(e.message));
+    assert.throws(() => T.markPackReady(root, cfg, key, { digest: 'x' }), code('WRONG_STAGE'));
+    assert.deepEqual([target().status, T.loadTicket(root, key).status], ['failed', 'running']);
+    // the build org behaves correctly: the difference is in the target; a person removes it
+    assert.equal(d.reproduceInBuild({ shows: false }).outcome, 'PASS');
+    T.targetOnlyFailure(root, cfg, key, { reason: 'In uat the validation rule Reason_Needs_Priority is switched off; in dev it is on.', kind: 'parity_drift', actor: 'reproducer' });
+    T.human.resume(root, cfg, key, { note: 'Switched on in uat by the admin of that org.', source: 'terminal' });
+    assert.equal(target().status, 'parity_ok');
+    // a passing report that does not look at what failed is refused
+    const lazy = d.retest('uat', { again: false });
+    assert.equal(lazy.passed, false);
+    assert.match(why(lazy, 'false-green'), /failed in uat earlier \(AC1: Escalation_Reason__c was "Auto", expected null\)\. The same expectation was not checked again in uat since/);
+    // the same expectation, read and asserted again: accepted
+    assert.equal(d.retest('uat').passed, true);
+    assert.equal(repairStatus(root, cfg, T.loadTicket(root, key)).used, 0, 'no repair was used for a difference of the target');
+  } finally { cleanup(ws); }
+});
+
+test('target: a retest report that keeps failing its checks stops for a person, like every other stage', () => {
+  const ws = makeWorkspace();
+  try {
+    const { root } = ws;
+    const key = 'INP-7';
+    const d = driver(ws, key, { type: 'bug' });
+    d.open(); d.understand(); d.repro(); d.round();
+    d.pack(); d.deployed('uat'); d.parity('uat');
+    const noChecks = (report) => { report.results[0].checks = []; report.matrix = []; };
+    const first = d.retest('uat', { mutate: noChecks });
+    assert.deepEqual([first.passed, first.escalated || false, first.attempts], [false, false, 1]);
+    assert.match(first.next, /attempt 2 of 2/);
+    const second = d.retest('uat', { mutate: noChecks });
+    assert.deepEqual([second.passed, second.escalated, second.attempts], [false, true, 2]);
+    const t = T.loadTicket(root, key);
+    assert.equal(t.status, 'escalated');
+    assert.match(fs.readFileSync(path.join(ws.L.ticketDir(key), 'escalation.md'), 'utf8'), /The retest report for uat failed its gates 2 time\(s\)/);
+    assert.throws(() => d.retest('uat'), /escalated/);
+  } finally { cleanup(ws); }
+});
+
+test('pack: a new component that travels without a permission set or a profile is said in the manifest', () => {
+  const ws = makeWorkspace({ overrides: PATIENT });
+  try {
+    const { root } = ws;
+    const key = 'INP-8';
+    const NEW = `${SRC}/classes/CaseEscalationUtil.cls`;
+    const d = driver(ws, key, { type: 'bug' });
+    d.open(); d.understand(); d.repro();
+    const two = [{ ref: 'ApexClass:CaseService', change: 'modify', what: 'limit the rule to High priority', why: 'Needed for AC1' }, { ref: 'ApexClass:CaseServiceTest', change: 'modify', what: 'add a Medium priority test', why: 'Needed for AC1' }];
+    d.plan({ more: { components: [...two, { ref: 'ApexClass:CaseEscalationUtil', change: 'new', what: 'holds the priority check', why: 'Needed for AC1' }], order: ['ApexClass:CaseEscalationUtil', 'ApexClass:CaseService', 'ApexClass:CaseServiceTest'] } });
+    d.build({ refs: ['ApexClass:CaseEscalationUtil'], paths: [NEW],
+      edit: () => {
+        fs.writeFileSync(path.join(root, NEW), `/**\n * @description Says whether a case priority is the one that is escalated.\n */\n// ${new Date().toISOString().slice(0, 10)} | ${key} | Orgtomo | new\npublic with sharing class CaseEscalationUtil {\n    public static Boolean isHigh(String priority) {\n        return priority == 'High';\n    }\n}\n`);
+        fs.writeFileSync(path.join(root, `${NEW}-meta.xml`), '<?xml version="1.0" encoding="UTF-8"?>\n<ApexClass xmlns="http://soap.sforce.com/2006/04/metadata">\n    <apiVersion>62.0</apiVersion>\n    <status>Active</status>\n</ApexClass>\n');
+      },
+      more: { components: [{ ref: 'ApexClass:CaseService', path: CLS, change: 'modify' }, { ref: 'ApexClass:CaseServiceTest', path: TCLS, change: 'modify' }, { ref: 'ApexClass:CaseEscalationUtil', path: NEW, change: 'new' }] } });
+    d.test(); d.review();
+    const p = d.pack();
+    const m = JSON.parse(fs.readFileSync(path.join(root, p.dir, 'manifest.json'), 'utf8'));
+    assert.deepEqual([m.access.in_pack, m.access.new_without_access], [[], ['ApexClass:CaseEscalationUtil']]);
+    assert.match(m.access.review, /New components are in this pack and no permission set or profile is\. Decide who gets access in the target, and how\./);
+    assert.match(fs.readFileSync(path.join(root, p.dir, 'MANIFEST.md'), 'utf8'), /New components are in this pack and no permission set or profile is/);
+  } finally { cleanup(ws); }
+});

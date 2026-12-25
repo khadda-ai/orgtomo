@@ -27,6 +27,7 @@ export function driver(ws, key, { type = 'bug', reportedAs = null } = {}) {
   const { root } = ws;
   const cfg = () => ws.cfg;
   let builds = 0;
+  const failedIn = new Set(); // target orgs where a retest failed
   const dir = () => ws.L.ticketDir(key);
   const q = (actor, soql = 'SELECT Id, Subject FROM Case LIMIT 5', org = 'dev') => O.query(root, cfg(), { org, soql, key, actor }).evidence;
   const submit = (stage, actor) => T.submit(root, cfg(), key, stage, { actor });
@@ -162,17 +163,27 @@ export function driver(ws, key, { type = 'bug', reportedAs = null } = {}) {
       return { ...p, ...T.recordParity(root, cfg(), key, p) };
     },
     /** The retest in the target org. fail: the org holds the wrong value, the engine's check says FAIL, the report says so. */
-    retest(org, { fail = false, mutate = null, cover = {} } = {}) {
+    retest(org, { fail = false, mutate = null, cover = {}, again = true } = {}) {
       O.canary(root, cfg(), org);
       const tr = O.apexTest(root, cfg(), { org, classes: ['CaseServiceTest'], key, actor: 'tester' });
       if (!fail) {
         const cov = coverMatrix(ws, key, { org, ...cover });
+        // What failed in this org earlier is looked at again, the same way: the record is read and the same expectation is asserted.
+        // again: false is a tester who leaves that out.
+        if (failedIn.has(org) && again) {
+          targetHolds(null);
+          const seen = O.observeRecord(root, cfg(), { org, object: 'Case', id: TARGET_CASE, fields: ['Escalation_Reason__c'], key, actor: 'tester' });
+          const c = assertClaim(root, key, { acceptance: 'AC1', subject: TARGET_CASE, field: 'Escalation_Reason__c', operator: 'equals', expected: null, receipt: seen.evidence, org }, { actor: 'tester' });
+          if (c.outcome !== 'PASS') throw new Error(`the look at what failed earlier in ${org} is ${c.outcome}: ${c.reasons.join('; ')}`);
+          cov.checks.push(c.id);
+        }
         const report = { key, org, matrix: cov.matrix, results: [{ test: 'T1', covers: ['AC1'], outcome: 'pass', proof: [tr.evidence], checks: cov.checks }], regression: [{ name: TEST, outcome: 'pass', evidence: tr.evidence }], repro_rerun: { outcome: 'fixed', proof: [tr.evidence] }, bulk: { tested: true, records: 200, proof: [tr.evidence] }, verdict: 'pass', failures: [], claims: [{ id: 'C1', text: `CaseServiceTest passes in ${org} after the deploy.`, proof: [tr.evidence] }] };
         if (mutate) mutate(report, cov, { run: tr.evidence });
         writeOut(ws, key, `05-qa-${org}`, report);
         return submit('handoff', 'tester');
       }
       targetHolds('Auto');
+      failedIn.add(org);
       const seen = O.observeRecord(root, cfg(), { org, object: 'Case', id: TARGET_CASE, fields: ['Escalation_Reason__c'], key, actor: 'tester' });
       const c = assertClaim(root, key, { acceptance: 'AC1', subject: TARGET_CASE, field: 'Escalation_Reason__c', operator: 'equals', expected: null, receipt: seen.evidence, org }, { actor: 'tester' });
       writeOut(ws, key, `05-qa-${org}`, { key, org, results: [{ test: 'T1', covers: ['AC1'], outcome: 'fail', proof: [seen.evidence], checks: [c.id] }], regression: [{ name: TEST, outcome: 'pass', evidence: tr.evidence }], repro_rerun: { outcome: 'still_failing', proof: [seen.evidence] }, bulk: { tested: false, records: 0 }, verdict: 'fail', failures: [{ test: 'T1', why: `A Medium case in ${org} still gets the reason Auto after the deploy.`, suspected_stage: 'build', kind: 'assertion', proof: [seen.evidence] }], claims: [{ id: 'C1', text: `A Medium case in ${org} carries the reason Auto after the deploy.`, proof: [seen.evidence] }] });

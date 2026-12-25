@@ -7,6 +7,7 @@ import { layout } from './paths.js';
 import { loadSpec, loopMax, approvalStages, org as getOrg, isProduction, buildOrg } from './config.js';
 import { runGates, collectProof } from './gates.js';
 import { listEvidence, readEvidencePayload } from './evidence.js';
+import { verifyReceipt } from './receipts.js';
 import { contextPack, packTerms } from './brain.js';
 import { refreshPages } from './pages.js';
 import { describeContract } from './schema.js';
@@ -245,6 +246,33 @@ function ctxFor(root, cfg, t, def, output) {
   };
 }
 
+/** Kinds of evidence that are not a look at the org, the source or the org map. */
+const NOT_A_CHECK = ['human', 'doc', 'answer', 'scope', 'canary'];
+
+/**
+ * Files of earlier stages that are not the files that passed their checks, or that a person approved.
+ * A gate reads earlier outputs (the plan, the reproduction, the build). They count only as they were when they were accepted.
+ * @returns {object[]} one failing gate result, or none
+ */
+function changedInputs(root, t, before) {
+  const dir = layout(root).ticketDir(t.key);
+  const details = [];
+  const look = (name, want, how, stage) => {
+    const f = path.join(dir, `${name}.json`);
+    const now = exists(f) ? fileDigest(f) : null;
+    if (now !== want) details.push(`${name}.json ${now ? 'was changed' : 'is missing'} since ${how} (stage "${stage}"). What was accepted is not what is there now. Put the accepted file back, or let the stage be done again: orgtomo human reject ${t.key} <why> or a changed requirement`);
+  };
+  for (const def of stagesFor(root, t)) {
+    if (def.id === before) break;
+    const st = t.stages?.[def.id];
+    if (!def.output || !st || st.status !== 'done') continue;
+    const want = st.approved?.digest || st.checked_digest;
+    if (want) look(def.output, want, st.approved?.digest ? 'a person approved it' : 'it passed its checks', def.id);
+    for (const [name, digest] of Object.entries(st.with || {})) look(name, digest, 'the stage that used it passed its checks', def.id);
+  }
+  return details.length ? [{ id: 'stage-inputs', type: 'integrity', ok: false, details, why: 'A stage is judged against the plan, the reproduction and the build as they were accepted. A file that was changed or removed afterwards backs nothing.' }] : [];
+}
+
 function writeGateReport(root, t, stage, results, extra = '') {
   const lines = results.map((r) => `### ${r.ok ? 'PASS' : 'FAIL'}  ${r.id}  (${r.type})\n\n${r.why}\n${r.details.map((d) => `\n- ${d}`).join('')}\n`);
   writeText(path.join(layout(root).ticketDir(t.key), `verify-${stage}.md`), `${formatFrontmatter({ type: 'gate-report', ticket: t.key, stage, passed: results.every((r) => r.ok), at: nowIso(), attempt: t.stages[stage]?.attempts || 1 })}# Gate report: ${stage}\n\n${extra}${lines.join('\n')}`);
@@ -274,7 +302,7 @@ export function submit(root, cfg, key, stageId, { actor } = {}) {
 
   const ctx = ctxFor(root, cfg, t, def, def.output);
   if (ctx.contract?.__invalid_json) ctx.contract = null;
-  const results = runGates(ctx, def.gates || []);
+  const results = [...changedInputs(root, t, stageId), ...runGates(ctx, def.gates || [])];
   writeGateReport(root, t, stageId, results);
   const failed = results.filter((r) => !r.ok && !r.skipped);
   const needsHuman = failed.find((r) => r.needs_human);
@@ -302,6 +330,8 @@ export function submit(root, cfg, key, stageId, { actor } = {}) {
   if (stageId === 'test' && ctx.contract?.org) { try { writeManifest(root, cfg, key, ctx.contract, results); } catch { /* the manifest is a record for the comparison of orgs; the gates decided */ } }
   // What passed the gates is this exact file. An approval later is an approval of this digest.
   st.checked_digest = fileDigest(path.join(layout(root).ticketDir(key), `${def.output}.json`));
+  // The build was judged with the baseline as it was then: later stages read the same baseline.
+  if (stageId === 'build') { const base = path.join(layout(root).ticketDir(key), '00-baseline.json'); if (exists(base)) st.with = { '00-baseline': fileDigest(base) }; }
   if (st.attempts === 1) observe(root, { ticket: key, stage: stageId, agent: def.owner, kind: 'good', source: 'gate', signature: `first-pass:${stageId}`, fact: `All ${results.length} gates of ${stageId} passed on the first attempt.` });
   if (stageId === 'review') {
     for (const f of (ctx.contract.findings || []).filter((x) => x.severity !== 'minor')) {
@@ -332,6 +362,14 @@ export function leadVerify(root, cfg, key, stageId, { claim, evidence, result, n
   if (!e) fail(`Evidence ${evidence} is not in the ledger. Run the check with an orgtomo command so it is recorded.`);
   if (e.at < st.submitted_at) fail(`Evidence ${evidence} is older than the submission. The check must be done again, now.`);
   if (actor === 'lead' && e.actor !== 'lead') fail(`Evidence ${evidence} was produced by "${e.actor}". The Lead must run the check itself.`);
+  // A check is something that ran, worked, and is still on record as it was.
+  if (result === 'match') {
+    if (e.ok === false) fail(`Evidence ${evidence} is a run that failed (${e.summary || e.kind}). A failed run shows nothing; run the check again.`, 'BAD_EVIDENCE');
+    // What the Lead looked at: the org, the source, or the map of the org. A note, a page of documentation or a stored answer is not a look.
+    if (NOT_A_CHECK.includes(e.kind)) fail(`Evidence ${evidence} is "${e.kind}" evidence. The Lead's check is something the Lead read or ran itself: a query, a record read, a test run, a retrieve, a look at the org map or at a file.`, 'BAD_EVIDENCE');
+    const v = verifyReceipt(root, key, evidence);
+    if (!v.ok) fail(`Evidence ${evidence} cannot stand behind the check: ${v.reason || 'its saved result does not verify'}. Run the check again.`, 'BAD_EVIDENCE');
+  }
   st.lead_check = { claim, evidence, result, note: note || '', at: nowIso() };
   if (result === 'mismatch') {
     st.status = 'gates_failed';
@@ -528,6 +566,7 @@ function nextHandoff(root, cfg, t) {
 export function markPackReady(root, cfg, key, { digest = null } = {}) {
   const t = forWrite(root, key);
   const target = t.handoff?.targets[t.handoff.index] || fail(`Ticket ${key} is not in handoff.`);
+  if (!['pending', 'pack_ready'].includes(target.status)) fail(`The target ${target.org} is "${target.status}" for ${key}. A pack is marked ready only before a deploy was confirmed there.`, 'WRONG_STAGE');
   target.status = 'pack_ready';
   target.pack = { digest, at: nowIso() };
   delete target.parity_hold;
@@ -604,7 +643,7 @@ function submitRetest(root, cfg, t, { actor }) {
   if (ctx.contract?.__invalid_json) ctx.contract = null;
   // The same assurance as in the build org: the gates of the test stage, applied to the report of the target org.
   const testGates = stagesOf(root).find((s) => s.id === 'test')?.gates || ['contract', 'evidence', 'assertion-referee', 'claim-proof', 'data-safe'];
-  const results = runGates(ctx, testGates);
+  const results = [...changedInputs(root, t, 'handoff'), ...runGates(ctx, testGates)];
   const wrongOrg = ctx.contract && ctx.contract.org !== target.org ? [{ id: 'org', type: 'org-check', ok: false, details: [`the retest must run in ${target.org}, the contract says ${ctx.contract.org}`], why: 'Retest runs in the target org.' }] : [];
   // Both runs must belong to the same plan, the same build and the same requirement, and the run here must not have left out what the build org ran.
   const link = [];
@@ -617,7 +656,17 @@ function submitRetest(root, cfg, t, { actor }) {
   const all = [...results, ...wrongOrg, ...link];
   writeGateReport(root, t, `handoff-${target.org}`, all);
   const failed = all.filter((r) => !r.ok);
-  if (failed.length) { save(root, t, { event: 'gates_failed', stage: `handoff-${target.org}`, gates: failed.map((r) => r.id) }); return { passed: false, failed, next: `Fix what verify-handoff-${target.org}.md lists and submit again.` }; }
+  if (failed.length) {
+    // The same limit as in every other stage: a report that keeps failing its checks is not handed in without end.
+    target.attempts = (target.attempts || 0) + 1;
+    const max = Number(cfg.pipeline.attempts?.max ?? 2);
+    if (target.attempts >= max) {
+      escalate(root, cfg, t, `The retest report for ${target.org} failed its gates ${target.attempts} time(s): ${failed.map((r) => r.id).join(', ')}.`);
+      return { passed: false, failed, escalated: true, attempts: target.attempts, next: `Stop. Read vault/tickets/${t.key}/escalation.md to the human.` };
+    }
+    save(root, t, { event: 'gates_failed', stage: `handoff-${target.org}`, gates: failed.map((r) => r.id) });
+    return { passed: false, failed, attempts: target.attempts, next: `Fix what verify-handoff-${target.org}.md lists and submit again (attempt ${target.attempts + 1} of ${max}).` };
+  }
   if (ctx.contract.verdict !== 'pass') {
     const c = ctx.contract;
     const cls = classifyFailure(root, t, 'handoff', c, target.org);

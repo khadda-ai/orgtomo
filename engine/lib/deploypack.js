@@ -131,6 +131,9 @@ export function buildPack(root, cfg, key) {
   const o = getOrg(cfg, target.org);
   const dir = layout(root).ticketDir(key);
   if (target.status === 'deployed' || target.status === 'parity_ok') fail(`The deploy to ${target.org} is already confirmed for ${key}. A new pack is made only after that deploy is set aside.`, 'WRONG_STAGE');
+  // A retest that failed is not set aside by making the pack again. It ends through a confirmed failure (a repair), a difference of the org (a hold), or a person.
+  if (target.status === 'failed') fail(`The retest in ${target.org} failed for ${key} (${(target.failure?.acceptance || []).join(', ') || 'see the report'}). A new pack does not undo that. Go on with: orgtomo next ${key}`, 'WRONG_STAGE');
+  if (!['pending', 'pack_ready'].includes(target.status)) fail(`The target ${target.org} is "${target.status}" for ${key}. No pack is made now.`, 'WRONG_STAGE');
   const build = readJson(path.join(dir, '04-build.json'));
   const plan = { manual_steps: [], rollback: '', data_changes: [], ...readJson(path.join(dir, '03-plan.json'), {}) };
   const qa = readJson(path.join(dir, '05-qa.json'), { results: [] });
@@ -186,7 +189,7 @@ export function buildPack(root, cfg, key) {
   const ACCESS_TYPES = ['PermissionSet', 'PermissionSetGroup', 'Profile', 'MutingPermissionSet'];
   const NEEDS_ACCESS = ['CustomField', 'CustomObject', 'ApexClass', 'ApexPage', 'CustomTab', 'CustomApplication', 'CustomPermission'];
   const accessIn = live.filter((c) => ACCESS_TYPES.includes(parseRef(c.ref).type)).map((c) => c.ref);
-  const created = live.filter((c) => c.change === 'create' && NEEDS_ACCESS.includes(parseRef(c.ref).type) && !/Test$/.test(parseRef(c.ref).name)).map((c) => c.ref);
+  const created = live.filter((c) => c.change === 'new' && NEEDS_ACCESS.includes(parseRef(c.ref).type) && !/Test$/.test(parseRef(c.ref).name)).map((c) => c.ref);
   const regression = plan.regression_tests || [];
   const suite = [...new Set([...tests, ...regression])].sort();
   const all = cfg.pipeline.targets || [];

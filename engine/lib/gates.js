@@ -202,11 +202,15 @@ export const GATES = {
       const byId = new Map(listClaims(ctx.root, ctx.key).map((x) => [x.id, x]));
       const who = ctx.ticket.reported_as || (c.actor && !/^admin/i.test(c.actor) ? c.actor : null);
       const failing = [];
+      const criteria = new Set([...(ctx.read('01-understanding')?.acceptance_criteria || []), ...(ctx.read('00-ticket')?.acceptance_criteria || [])].map((a) => a.id));
       if (!(c.checks || []).length) problems.push('no failing check: observe the symptom, assert the EXPECTED behaviour (orgtomo claim assert ...), and name the claim under "checks". The engine must answer FAIL for a bug to count as reproduced');
       for (const id of c.checks || []) {
         const cl = byId.get(id);
         if (!cl) { problems.push(`${id} is not a claim the engine checked`); continue; }
         if (cl.status !== 'current') { problems.push(`${id} was withdrawn or replaced; observe and assert again`); continue; }
+        // A failing check about something else is not this bug. The check names the criterion of this ticket that it shows failing;
+        // the same check has to pass on the build later, so a check that has nothing to do with the fix never turns the ticket green.
+        if (!cl.acceptance || !criteria.has(cl.acceptance)) { problems.push(`${id} is not tied to an acceptance criterion of this ticket (${[...criteria].join(', ') || 'none recorded'}). A failing check about something else does not reproduce this bug: assert the expected behaviour of the criterion (orgtomo claim assert ${ctx.key} --ac <AC id> ...)`); continue; }
         if (cl.outcome === 'PASS') problems.push(`${id} says PASS: the expected behaviour holds there, so this does not reproduce the bug`);
         else if (cl.outcome === 'HOLD') problems.push(`${id} could not be checked: ${cl.reasons[0]}`);
         else if (cl.scope.org && isProduction(getOrg(ctx.cfg, cl.scope.org))) problems.push(`${id} was observed in production`);
@@ -345,8 +349,11 @@ export const GATES = {
   },
 
   reviewFindings(ctx) {
-    const f = path.join(ctx.dir, 'platform-findings.json');
-    const open = (exists(f) ? readJson(f).findings : []).filter((x) => x.severity === 'review');
+    // Worked out again from the build, not read from the file next to it: a file can be changed or removed.
+    const build = ctx.read('04-build');
+    if (!build) return failG('04-build.json not found, so the points the engine left for the Reviewer cannot be worked out.');
+    const plan = ctx.read('03-plan');
+    const open = platformChecks(ctx.root, { components: build.components, before: beforeOf(ctx), effects: plan?.effects || [] }).findings.filter((x) => x.severity === 'review');
     if (!open.length) return pass(['the engine left no point for the Reviewer']);
     const said = new Map((ctx.contract.engine_findings || []).map((x) => [x.id, x]));
     const problems = open.filter((x) => !said.has(x.id)).map((x) => `${x.id}: the engine found this and the review does not answer it (engine_findings: fixed, accepted or not-applicable, with a note). ${x.text}`);
@@ -556,7 +563,21 @@ export const GATES = {
     // 1. Red before green: what the reproduction showed failing is looked at again, the same way, and passes now.
     const repro = ctx.read('02-repro');
     const b = buildOrg(ctx.cfg).name;
-    if (repro?.mode === 'bug' && c.org === b) {
+    const isBug = reproModeFor(ctx.ticket) === 'bug';
+    if (isBug && (!repro || repro.mode !== 'bug')) problems.push('this is a bug ticket and 02-repro.json is missing or is not a reproduction any more: what showed the bug cannot be looked at again');
+    // In a target org: an expectation that failed there earlier (before the deploy or the change a person made) is checked again, and passes now.
+    if (c.org && c.org !== b) {
+      const earlier = claims.filter((x) => x.outcome === 'FAIL' && x.scope.org === c.org && !isFresh(x));
+      const sameWish = (red) => (x) => x.acceptance === red.acceptance && (x.field || '') === (red.field || '') && x.operator === red.operator && JSON.stringify(x.expected) === JSON.stringify(red.expected) && (x.scope.want?.persona || null) === (red.scope.want?.persona || null);
+      const told = new Set();
+      for (const red of earlier) {
+        const k = [red.acceptance, red.field, red.operator, JSON.stringify(red.expected)].join('|');
+        if (told.has(k) || live.some((x) => sameWish(red)(x) && x.outcome === 'PASS')) continue;
+        told.add(k);
+        problems.push(`${red.id} failed in ${c.org} earlier (${red.acceptance || 'no criterion'}: ${red.field || red.subject} was ${JSON.stringify(red.actual)}, expected ${JSON.stringify(red.expected)}). The same expectation was not checked again in ${c.org} since. Observe and assert it again: only then is it known that this failure is gone`);
+      }
+    }
+    if (isBug && repro?.mode === 'bug' && c.org === b) {
       const byId = new Map(claims.map((x) => [x.id, x]));
       for (const id of repro.checks || []) {
         const red = byId.get(id);
@@ -585,7 +606,9 @@ export const GATES = {
   rerun(ctx) {
     const repro = ctx.read('02-repro');
     const c = ctx.contract;
-    if (!repro || repro.mode !== 'bug') return pass(['not a bug ticket']);
+    // Whether this is a bug is decided by the route of the ticket. A missing file does not make it another kind of ticket.
+    if (reproModeFor(ctx.ticket) !== 'bug') return pass(['not a bug ticket']);
+    if (!repro || repro.mode !== 'bug') return failG('this is a bug ticket and 02-repro.json is missing or is not a reproduction any more. Without it nobody can say that the bug is gone.');
     const problems = [];
     if (c.repro_rerun.outcome === 'not_applicable') problems.push('this is a bug ticket: the reproduction must be executed again after the build');
     const build = ctx.read('04-build');

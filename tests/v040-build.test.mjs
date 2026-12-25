@@ -425,22 +425,37 @@ test('platform: the plan says how the rules are met, and the Reviewer answers wh
     assert.equal(r.passed, true, JSON.stringify(r.failed?.map((f) => [f.id, f.details])));
   } finally { cleanup(ws); }
   // the review
-  const ws2 = makeWorkspace();
+  const ws2 = makeWorkspace({ overrides: { pipeline: { attempts: { max: 10 } } } });
   try {
     const { root, cfg } = ws2;
     const d = driver(ws2, 'PLT-2', { type: 'feature' });
-    d.open(); d.understand(); d.repro(); d.plan(); d.build(); d.test();
-    // the build left a point for the Reviewer
+    d.open(); d.understand(); d.repro(); d.plan();
+    // the class comes without the file that holds its API version: the engine cannot know its access mode and leaves that to the Reviewer
+    d.build({ edit: (r) => fs.rmSync(path.join(r, 'source/dev/force-app/main/default/classes/CaseService.cls-meta.xml')) });
+    d.test();
     const file = path.join(ws2.L.ticketDir('PLT-2'), 'platform-findings.json');
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).versions, { 'ApexClass:CaseService': 62, 'ApexClass:CaseServiceTest': 62 }, 'the API version of each class is read from its own file');
-    fs.writeFileSync(file, JSON.stringify({ versions: { 'ApexClass:CaseService': 62 }, findings: [{ id: 'ApexTrigger:CaseTrigger:recursion-risk:1', rule: 'recursion-risk', severity: 'review', ref: 'ApexTrigger:CaseTrigger', line: 1, text: 'the trigger on Case updates records after save and has no guard against running again on its own update' }] }));
+    const left = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual(left.versions, { 'ApexClass:CaseService': null, 'ApexClass:CaseServiceTest': 62 }, 'the API version of each class is read from its own file');
+    const open = left.findings.filter((x) => x.severity === 'review');
+    assert.deepEqual(open.map((x) => [x.ref, x.rule]), [['ApexClass:CaseService', 'api-version-unknown']]);
+    const point = open[0].id;
     const e = O.query(root, cfg, { org: 'dev', soql: 'SELECT Id FROM Case LIMIT 1', key: 'PLT-2', actor: 'reviewer' }).evidence;
     const review = (extra) => ({ key: 'PLT-2', verdict: 'approve', rubric: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12'].map((id) => ({ id, result: 'pass', proof: [e] })), findings: [], claims: [{ id: 'C1', text: 'The change is limited to the two planned classes.', proof: [e] }], ...extra });
+    const unanswered = () => { const r = T.submit(root, cfg, 'PLT-2', 'review', { actor: 'reviewer' }); return [r.passed, (r.failed.find((x) => x.id === 'review-findings')?.details || []).join(' ')]; };
     writeRaw(ws2, 'PLT-2', '06-review', review({}));
-    let r = T.submit(root, cfg, 'PLT-2', 'review', { actor: 'reviewer' });
-    assert.equal(r.passed, false);
-    assert.match(r.failed.find((f) => f.id === 'review-findings').details[0], /ApexTrigger:CaseTrigger:recursion-risk:1: the engine found this and the review does not answer it/);
-    writeRaw(ws2, 'PLT-2', '06-review', review({ engine_findings: [{ id: 'ApexTrigger:CaseTrigger:recursion-risk:1', disposition: 'not-applicable', note: 'The trigger runs before save and updates nothing itself; checked in the source.' }] }));
+    let got = unanswered();
+    assert.equal(got[0], false);
+    assert.ok(got[1].includes(`${point}: the engine found this and the review does not answer it`), got[1]);
+    // the points are worked out from the build again: the file next to it is only a copy for the Reviewer.
+    // An emptied copy and a removed copy change nothing.
+    fs.writeFileSync(file, JSON.stringify({ versions: {}, findings: [] }));
+    got = unanswered();
+    assert.ok(!got[0] && got[1].includes(point), 'an emptied copy does not make the point go away');
+    fs.rmSync(file);
+    got = unanswered();
+    assert.ok(!got[0] && got[1].includes(point), 'a removed copy does not make the point go away');
+    let r;
+    writeRaw(ws2, 'PLT-2', '06-review', review({ engine_findings: [{ id: point, disposition: 'accepted', note: 'The class is deployed with the API version of the package; the missing file is restored in the next change.' }] }));
     r = T.submit(root, cfg, 'PLT-2', 'review', { actor: 'reviewer' });
     assert.equal(r.passed, true, JSON.stringify(r.failed?.map((f) => [f.id, f.details])));
   } finally { cleanup(ws2); }
