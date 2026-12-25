@@ -174,6 +174,7 @@ orgtomo brain xray <org>                     write the X-ray page again
 ```
 
 - The org can be left out; the build org's map is used.
+- An org is named as `orgs.yaml` of the workspace names it. A path (`../other/vault/orgs/dev`), a name in another letter case or a name the workspace does not have is refused with `UNKNOWN_ORG` before any file is read or written. This holds for every `brain` command, for the map behind it, and for the folder of an org in the vault.
 - Every answer starts with counts. Long lists are cut and say how many are left.
 - Add `--ticket <KEY>` to `card`, `links`, `impact` or `runs-on` to store the answer as evidence. The evidence id is returned.
 - A name that is not in the map gives a clear error with close names. Letter case does not matter. A bare name works when it is unique.

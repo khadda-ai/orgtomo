@@ -523,3 +523,80 @@ test('guards: an agent cannot steer the engine through its own variables, and a 
     assert.deepEqual([].concat(errs(strict, { key: 'A-1' })), []);
   } finally { cleanup(ws); }
 });
+
+// ------------------------------------------------------------------ an org is named, never pointed at
+
+test('projects: an org name is a name of this workspace, never a path: nothing of another project is read, and nothing is written into it', async () => {
+  const home = sharedHome();
+  const a = makeWorkspace({ company: 'Client A', home });
+  const b = makeWorkspace({ company: 'Client B', home });
+  const { explain, consumers } = await import('../engine/lib/graph/explain.js');
+  const { layout } = await import('../engine/lib/paths.js');
+  const { commandClass, callTool } = await import('../engine/lib/mcp-server.js');
+  const filesOf = (dir) => { const out = []; const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else out.push(`${path.relative(dir, p)} ${fs.statSync(p).size}`); } }; walk(dir); return out.sort(); };
+  try {
+    use(b);
+    const classes = path.join(b.root, 'source', 'dev', 'force-app', 'main', 'default', 'classes');
+    fs.writeFileSync(path.join(classes, 'OnlyInProjectB.cls'), 'public class OnlyInProjectB { /* a rule of the other project */ }\n');
+    fs.writeFileSync(path.join(classes, 'OnlyInProjectB.cls-meta.xml'), '<?xml version="1.0" encoding="UTF-8"?>\n<ApexClass xmlns="http://soap.sforce.com/2006/04/metadata"><apiVersion>62.0</apiVersion><status>Active</status></ApexClass>\n');
+    B.buildBrain(b.root, b.cfg, 'dev');
+    assert.equal(B.brainFact(b.root, b.cfg, 'dev', 'ApexClass:OnlyInProjectB').ref, 'ApexClass:OnlyInProjectB', 'control: its own project reads it');
+    use(a);
+    B.buildBrain(a.root, a.cfg, 'dev');
+    B.buildBrain(a.root, a.cfg, 'uat');
+    const before = filesOf(path.join(b.root, 'vault'));
+    const intoB = path.relative(path.join(a.root, 'vault', 'orgs'), path.join(b.root, 'vault', 'orgs', 'dev'));
+    assert.ok(fs.existsSync(path.join(a.root, 'vault', 'orgs', intoB, '_index.json')), 'control: as a path, the name leads into the other project');
+    const REF = 'ApexClass:OnlyInProjectB';
+    const notAnOrg = (label, fn) => assert.throws(fn, (e) => e.code === 'UNKNOWN_ORG' || assert.fail(`${label}: expected UNKNOWN_ORG, got ${e.code}: ${e.message}`), label);
+    for (const name of [intoB, path.join(b.root, 'vault', 'orgs', 'dev'), '../x', 'dev/../uat', 'dev/', './dev', 'DEV', 'nowhere', '', 'constructor', '__proto__', 'toString', null, undefined]) {
+      const tag = JSON.stringify(name ?? String(name)).slice(0, 40);
+      // the Org Brain
+      notAnOrg(`brainFact ${tag}`, () => B.brainFact(a.root, a.cfg, name, REF));
+      notAnOrg(`search ${tag}`, () => B.search(a.root, a.cfg, name, ['OnlyInProjectB']));
+      notAnOrg(`brainStatus ${tag}`, () => B.brainStatus(a.root, a.cfg, name));
+      notAnOrg(`testsFor ${tag}`, () => B.testsFor(a.root, a.cfg, name, [REF]));
+      notAnOrg(`objectView ${tag}`, () => B.objectView(a.root, a.cfg, name, 'Case'));
+      notAnOrg(`drift into ${tag}`, () => B.drift(a.root, a.cfg, 'dev', name));
+      notAnOrg(`drift from ${tag}`, () => B.drift(a.root, a.cfg, name, 'dev'));
+      notAnOrg(`buildBrain ${tag}`, () => B.buildBrain(a.root, a.cfg, name));
+      // the folder of an org, and the map
+      notAnOrg(`orgVault ${tag}`, () => layout(a.root).orgVault(name));
+      notAnOrg(`card ${tag}`, () => G.card(a.root, name, REF));
+      notAnOrg(`find ${tag}`, () => G.findAll(a.root, name, 'OnlyInProjectB'));
+      notAnOrg(`links ${tag}`, () => G.links(a.root, name, REF));
+      notAnOrg(`impact ${tag}`, () => G.impact(a.root, name, REF));
+      notAnOrg(`runsOn ${tag}`, () => G.runsOn(a.root, name, 'Case'));
+      notAnOrg(`map ${tag}`, () => G.graphSummary(a.root, name));
+      notAnOrg(`graphExists ${tag}`, () => G.graphExists(a.root, name));
+      notAnOrg(`consumers ${tag}`, () => consumers(a.root, name, REF));
+      notAnOrg(`explain ${tag}`, () => explain(a.root, name, REF, 'CustomObject:Case'));
+    }
+    // the command line, as an agent would call it
+    const run = (args) => new Promise((resolve) => { const p = spawn(process.execPath, [path.join(HERE, '..', 'engine', 'cli.js'), ...args], { cwd: a.root, env: { ...process.env, ORGTOMO_WORKSPACE: a.root, ORGTOMO_HOME: a.home, ORGTOMO_ACTOR: 'tester' } }); let text = ''; p.stdout.on('data', (d) => { text += d; }); p.stderr.on('data', (d) => { text += d; }); p.on('close', (status) => resolve({ status, text })); });
+    for (const args of [['brain', 'fact', intoB, REF], ['brain', 'search', intoB, 'OnlyInProjectB'], ['brain', 'status', intoB], ['brain', 'object', intoB, 'Case'], ['brain', 'tests', intoB, REF], ['brain', 'drift', 'dev', intoB], ['brain', 'drift', intoB, 'dev']]) {
+      const r = await run(args);
+      assert.notEqual(r.status, 0, args.join(' '));
+      assert.match(r.text, /UNKNOWN_ORG/, args.join(' '));
+      assert.ok(!/OnlyInProjectB\.cls|"sha256"/.test(r.text), `${args.join(' ')} shows nothing of the other project: ${r.text.slice(0, 200)}`);
+    }
+    // through the MCP server, in strict mode, on a host nobody verified
+    process.env.ORGTOMO_MCP_MODE = 'strict';
+    delete process.env.ORGTOMO_HOST;
+    const viaMcp = await callTool('orgtomo_brain', { args: ['fact', intoB, REF] });
+    assert.equal(viaMcp.isError, true);
+    assert.ok(!/OnlyInProjectB\.cls/.test(viaMcp.content[0].text), viaMcp.content[0].text.slice(0, 200));
+    // nothing changed in the other project
+    assert.deepEqual(filesOf(path.join(b.root, 'vault')), before);
+    // control: the same questions with a name of this workspace are answered, and a drift report lands in this workspace
+    assert.equal(B.brainStatus(a.root, a.cfg, 'dev').exists, true);
+    const d = B.drift(a.root, a.cfg, 'dev', 'uat');
+    assert.equal(d.file, 'vault/orgs/uat/drift-vs-dev.md');
+    assert.ok(fs.existsSync(path.join(a.root, d.file)));
+    // a command that writes a file is not in the list of commands that only read
+    assert.notEqual(commandClass(['brain', 'drift', 'dev', 'uat']), 'read');
+    assert.deepEqual(['fact', 'search', 'status', 'card'].map((sub) => commandClass(['brain', sub, 'dev', 'x'])), ['read', 'read', 'read', 'read']);
+    const drifted = await callTool('orgtomo_brain', { args: ['drift', 'dev', 'uat'] });
+    assert.equal(drifted.isError, true, 'in strict mode on a host nobody verified, a command that writes is not run');
+  } finally { delete process.env.ORGTOMO_MCP_MODE; use(a); cleanup(a); use(b); cleanup(b); }
+});

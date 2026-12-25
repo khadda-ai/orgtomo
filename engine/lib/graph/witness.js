@@ -23,6 +23,7 @@ import path from 'node:path';
 import { org as getOrg } from '../config.js';
 import { orgCall, recordCounts } from '../org.js';
 import { readJson, writeJson, nowIso, fail } from '../util.js';
+import { ownOrg } from '../paths.js';
 
 const CAP = 2000;
 const SOURCE_TYPES = ['ApexClass', 'ApexTrigger', 'Flow'];
@@ -31,7 +32,7 @@ const OBJECT_SUFFIXES = ['__c', '__mdt', '__e', '__b', '__x'];
 const id15 = (id) => String(id || '').slice(0, 15);
 const withNs = (ns, name) => (ns ? `${ns}__${name}` : name);
 
-export const witnessFile = (root, orgName) => path.join(root, '.orgtomo', 'graph', `${orgName}.witness.json`);
+export const witnessFile = (root, orgName) => path.join(root, '.orgtomo', 'graph', `${ownOrg(root, orgName)}.witness.json`);
 export const readWitness = (root, orgName) => readJson(witnessFile(root, orgName), null);
 
 /**

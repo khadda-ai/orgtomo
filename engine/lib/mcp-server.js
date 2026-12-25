@@ -92,7 +92,7 @@ export function cliArgs(name, a = {}) {
 const READS = {
   version: true, help: true, status: true, next: true, doctor: true,
   contract: ['show'], evidence: ['list', 'show'], claim: [undefined, 'list', 'show', 'status'], jobs: [undefined, 'list'], effects: [undefined, 'list', 'show'],
-  brain: ['find', 'card', 'links', 'neighbors', 'runs-on', 'impact', 'unknowns', 'map', 'graph-tests', 'status', 'search', 'fact', 'object', 'tests', 'drift'],
+  brain: ['find', 'card', 'links', 'neighbors', 'runs-on', 'impact', 'unknowns', 'map', 'graph-tests', 'status', 'search', 'fact', 'object', 'tests'],
   hosts: [undefined, 'list', 'conformance', 'fixture'], skills: [undefined, 'inventory', 'owners', 'settings', 'route', 'controls', 'candidate'],
   models: [undefined, 'list', 'catalogue'], people: ['list', 'show', 'brief'], meetings: ['plan', 'list', 'pending'], learn: ['list', 'patterns', 'observations'],
   discover: [undefined, 'status', 'next'], browser: [undefined, 'status'], migrate: [undefined, 'status', 'plan'],
