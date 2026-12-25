@@ -94,10 +94,9 @@ flowchart TB
   end
   S1 == "you approve the plan" ==> S2
   S2 == "you approve the result" ==> S3
-  S2 -. "a failed test or a requested change: back to plan" .-> S1
 ```
 
-A ticket that fails its test goes back to the plan twice at most, then it stops and asks you. In the hand-over you deploy, one org at a time, and Orgtomo checks each org after you. A ticket that only asks a question takes a route of its own: the stage `ask` answers it with its sources, and nothing is built or changed.
+A failed test or a change the reviewer asks for sends the ticket back to `plan`: twice at most, then it stops and asks you. In the hand-over you deploy, one org at a time, and Orgtomo checks each org after you. A ticket that only asks a question takes a route of its own: the stage `ask` answers it with its sources, and nothing is built or changed.
 
 Stages, gates and contracts are data (`spec/stages.yaml`, `spec/gates.yaml`, `spec/schemas/`). The engine interprets them.
 
