@@ -8,6 +8,7 @@ import { loadSpec, loopMax, approvalStages, org as getOrg, isProduction, buildOr
 import { runGates, collectProof } from './gates.js';
 import { listEvidence, readEvidencePayload } from './evidence.js';
 import { verifyReceipt } from './receipts.js';
+import { DEMO_MARKER } from '../demo/sim-sf.mjs';
 import { contextPack, packTerms } from './brain.js';
 import { refreshPages } from './pages.js';
 import { describeContract } from './schema.js';
@@ -16,7 +17,7 @@ import { validateContract } from './schema.js';
 import { redactInside } from './mask.js';
 import { parseRef } from './metadata.js';
 import { readTicket, readTickets, ticketExists, writeTicket } from './ticketstore.js';
-import { openStore } from './store.js';
+import { openStore, readLayout } from './store.js';
 import { productionAccess } from './binding.js';
 import { invalidate, listClaims, currentArtifact, claimStands } from './claims.js';
 import { decide, repairStatus, repairCap, repairsUsed, lineageOf, openLineage, FAILURE_KINDS } from './repair.js';
@@ -245,6 +246,12 @@ function ctxFor(root, cfg, t, def, output) {
     read: (name) => { const c = readContract(root, t.key, name); return c && !c.__invalid_json ? c : null; },
   };
 }
+
+/**
+ * Who may approve or reject: a person, through a channel of their own. One more case: in a demo project the demo decides as a
+ * simulated person, and writes that into the note. The source "demo" counts nowhere else.
+ */
+const decisionSource = (root, source) => trustedHumanSource(source) || (source === 'demo' && (() => { try { return readLayout(root).demo?.marker === DEMO_MARKER; } catch { return false; } })());
 
 /** Kinds of evidence that are not a look at the org, the source or the org map. */
 const NOT_A_CHECK = ['human', 'doc', 'answer', 'scope', 'canary'];
@@ -868,6 +875,7 @@ function approvalLog(root, rec) {
 
 export const human = {
   approve(root, cfg, key, { note = '', source = 'terminal', digest = null } = {}) {
+    if (!decisionSource(root, source)) fail(`An approval is given by a human: in a terminal of their own, in the UI, or with /orgtomo:approve. "${source}" is none of these, so nothing is recorded.`, 'HUMAN_ONLY');
     const t = forWrite(root, key);
     if (t.status !== 'awaiting_human' || t.await?.kind !== 'approval') fail(`Nothing on ${key} is waiting for approval (status: ${t.status}${t.await ? `, waiting for: ${t.await.kind}` : ''}).`);
     const def = stageDef(root, t.await.stage);
@@ -897,6 +905,7 @@ export const human = {
     return { approved: def.id, decision: d.id, ...finishStage(root, cfg, t, def) };
   },
   reject(root, cfg, key, { note = '', source = 'terminal' } = {}) {
+    if (!decisionSource(root, source)) fail(`A rejection is given by a human: in a terminal of their own, in the UI, or with /orgtomo:reject. "${source}" is none of these, so nothing is recorded.`, 'HUMAN_ONLY');
     const t = forWrite(root, key);
     if (t.status !== 'awaiting_human' || t.await?.kind !== 'approval') fail(`Nothing on ${key} is waiting for approval.`);
     if (!note.trim()) fail('Say why you reject it, so the team can fix exactly that.');

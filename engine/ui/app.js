@@ -47,9 +47,9 @@ const views = {
       return card(title, h('div', { class: 'chips' }, items.length ? items.map((x) => h('span', { class: 'chip' }, x, h('button', { title: `Remove ${x}`, 'aria-label': `Remove ${x}`, onclick: () => setCfg('safety', path, items.filter((y) => y !== x)) }, '×'))) : h('span', { class: 'muted' }, 'None')),
         h('div', { class: 'row' }, h('div', { class: 'grow' }, input), h('button', { onclick: add }, 'Add')));
     };
-    return [head('Safety', 'Production is read-only and masked. That rule has no switch.'),
+    return [head('Safety', 'Production is never written. That rule has no switch. By default it is not connected at all; a read needs the setting production.access in safety.yaml, and is then masked.'),
       card('Orgs', table(['Org', 'Alias', 'Role', 'What agents may do', 'E-mail check'], S.orgs.map((o) => [h('strong', {}, o.name), h('code', {}, o.alias), pill(o.role, o.role === 'production' ? 'bad' : o.role === 'build' ? 'good' : 'plain'),
-        { production: 'Read only, masked', build: 'Build, deploy, test data', test: 'Retest with test data; humans deploy', reference: 'Read only' }[o.role],
+        { production: 'Never written. Read only when safety.yaml allows it, masked', build: 'Build, deploy, test data', test: 'Retest with test data; humans deploy', reference: 'Read only' }[o.role],
         o.role === 'production' ? h('span', { class: 'muted' }, 'not applicable') : h('div', { class: 'row' }, pill(o.canary ? o.canary.status : 'not checked', o.canary?.status === 'blocked' ? 'good' : 'warn'),
           h('button', { class: 'small', title: 'Setup > Deliverability shows No access or System email only', onclick: () => act({ verb: 'canary', org: o.name, status: 'blocked' }) }, 'Mail is off'), h('button', { class: 'small', onclick: () => act({ verb: 'canary', org: o.name, status: 'enabled' }) }, 'Mail is on'))])),
       h('p', { class: 'muted' }, 'Orgs are edited in orgtomo.config/orgs.yaml. The first write to a sandbox asks the org itself whether it is one.')),

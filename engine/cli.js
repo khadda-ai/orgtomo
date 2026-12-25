@@ -151,6 +151,8 @@ async function run() {
   // Called by other hosts, not by people. Both must answer outside a workspace and with a broken configuration.
   if (cmd === 'hook') return hostHook(parseArgs(argv.slice(1)).opt.host);
   if (cmd === 'mcp') return serveMcp();
+  // A demo project is made in a new folder, so its command works where no workspace is.
+  if (cmd === 'demo') { const { default: demo } = await import('./lib/commands/demo.js'); return print(await demo({ root: null, cfg: null, sub, pos, opt, requireHuman })); }
   const root = requireWorkspace();
   if (cmd === 'doctor') return print(doctor(root, { orgs: argv.includes('--orgs') }));
   // A command of the registry is one word ("claim") or two ("brain freshness"); two words win.

@@ -33,7 +33,7 @@ export function driver(ws, key, { type = 'bug', reportedAs = null } = {}) {
   const submit = (stage, actor) => T.submit(root, cfg(), key, stage, { actor });
   const must = (stage, actor) => { const r = submit(stage, actor); if (!r.passed) throw new Error(`${stage} did not pass: ${JSON.stringify(r.failed?.map((f) => [f.id, f.details]))}`); return r; };
   const lead = (stage) => { const t = T.loadTicket(root, key); return t.stage === stage && t.stages[stage]?.status === 'awaiting_lead' ? T.leadVerify(root, cfg(), key, stage, { claim: 'C1', evidence: q('lead'), result: 'match', actor: 'lead' }) : null; };
-  const approve = (stage) => { const t = T.loadTicket(root, key); return t.status === 'awaiting_human' && t.await?.kind === 'approval' && t.await.stage === stage ? T.human.approve(root, cfg(), key, { note: `${stage} is fine`, source: 'test' }) : null; };
+  const approve = (stage) => { const t = T.loadTicket(root, key); return t.status === 'awaiting_human' && t.await?.kind === 'approval' && t.await.stage === stage ? T.human.approve(root, cfg(), key, { note: `${stage} is fine`, source: 'terminal' }) : null; };
   const ticket = () => T.loadTicket(root, key);
   const failing = (on) => fakeState(ws, { failing_tests: on ? ['CaseServiceTest'] : [] });
   const targetHolds = (value) => fakeState(ws, { queries: { ...JSON.parse(fs.readFileSync(ws.stateFile, 'utf8')).queries, [`FROM Case WHERE Id = '${TARGET_CASE}'`]: [{ attributes: { type: 'Case' }, Id: TARGET_CASE, Escalation_Reason__c: value }] } });

@@ -951,17 +951,39 @@ test('accessibility: every control has a name, what reacts to a click is reached
 
 // ------------------------------------------------------------------ the Ask box
 
-test('ask: the route says "not available" with a code until the service is plugged in, and the box shows the state, the facts with their sources, the gaps and "more"', async () => {
+test('ask: the box asks the question service of the selected project and shows the state, the facts with their sources, the gaps and "more"', async () => {
   const d = theDemo();
   const s = await serve(d.root);
   try {
-    const r = await s.call(`/api/ask?project=${d.project}&org=demo-dev&q=${encodeURIComponent('Who writes the follow-up reason?')}`);
-    assert.deepEqual([r.status, r.json.code, r.json.question, r.json.scope], [501, 'ASK_NOT_AVAILABLE', 'Who writes the follow-up reason?', { project: d.project, org: 'demo-dev' }]);
+    const receipts = () => fs.readdirSync(path.join(d.root, 'vault', 'tickets')).map((k) => { const e = path.join(d.root, 'vault', 'tickets', k, 'evidence'); return `${k}:${fs.existsSync(e) ? fs.readdirSync(e).length : 0}`; }).join(' ');
+    const before = receipts();
+    // a real question about the demo org, answered by the same service as `orgtomo ask`
+    const q = 'What writes Case.Follow_Up_Reason__c?';
+    const r = await s.call(`/api/ask?project=${d.project}&org=demo-dev&q=${encodeURIComponent(q)}`);
+    assert.deepEqual([r.status, r.json.status, r.json.scope], [200, 'ANSWERED', { project: d.project, org: 'demo-dev' }]);
+    assert.ok(r.json.facts.length >= 1 && r.json.facts.every((x) => x.sources.length >= 1), 'every fact names where it was seen');
+    assert.ok(r.json.facts.some((x) => /ApexClass:CaseFollowUpService writes CustomField:Case\.Follow_Up_Reason__c/.test(x.text)));
+    assert.ok(r.json.gaps.length >= 1, 'the answer says what the map cannot see');
+    const shown = textOf(answerNodes(r.json, EN));
+    assert.match(shown, /^answered ANSWERED is the state of this answer/);
+    assert.match(shown, /classes\/CaseFollowUpService\.cls:\d+/, 'the file and the line are on the screen');
+    assert.deepEqual(safeProblems(answerNodes(r.json, EN)), []);
+    // nothing the map holds: the state says so, with no fact
+    const none = await s.call(`/api/ask?project=${d.project}&org=demo-dev&q=${encodeURIComponent('xyzzy plugh')}`);
+    assert.deepEqual([none.status, none.json.status, none.json.facts], [200, 'UNKNOWN', []]);
+    // no question, no login, a project this machine does not have, an org the project does not have
+    assert.deepEqual([(await s.call(`/api/ask?project=${d.project}&q=`)).status, (await s.call(`/api/ask?project=${d.project}&q=`)).json.code], [400, 'NO_QUESTION']);
     assert.equal((await s.call('/api/ask?q=x', { token: null })).status, 401);
     assert.equal((await s.call('/api/ask?project=prj_0000000000000000&q=x')).status, 400, 'a question about a project this machine does not have');
-    const [status, body] = askHandler(d.root, new URL('http://127.0.0.1/api/ask?q=hello'));
-    assert.deepEqual([status, body.code, body.scope.project], [501, 'ASK_NOT_AVAILABLE', d.project]);
-    assert.match(textOf(answerNodes(r.json, EN)), /The question service is not part of this build\. The question service is not part of this build of Orgtomo\. Nothing was asked and nothing was read\./);
+    const wrong = await s.call(`/api/ask?project=${d.project}&org=no-such-org&q=${encodeURIComponent(q)}`);
+    assert.equal(wrong.status, 422);
+    assert.ok(wrong.json.code && wrong.json.error && !wrong.json.facts, 'a refusal carries its reason and no fact');
+    assert.match(textOf(answerNodes(wrong.json, EN)), new RegExp(EN.t('wb.ask.failed').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    // the same function without a server
+    const [status, body] = askHandler(d.root, new URL(`http://127.0.0.1/api/ask?org=demo-dev&q=${encodeURIComponent(q)}`));
+    assert.deepEqual([status, body.status, body.scope.project], [200, 'ANSWERED', d.project]);
+    // a question changes nothing in a ticket: no ticket is made and no receipt is added
+    assert.equal(receipts(), before);
   } finally { await s.close(); }
   assert.deepEqual(Object.keys(ASK_STATUS), ASK_STATUSES);
   // an answer of the service, in the agreed shape
@@ -1355,4 +1377,44 @@ test('page: the panel loads on Today, opens a ticket and sends a decision with w
     await btn.fire('click');
     assert.deepEqual(got, { do: 'reload' }, 'a control hands its action object to the workbench; it runs no text');
   } finally { page.restore(); await s.close(); cleanup(other); theDemo(); }
+});
+
+// ------------------------------------------------------------------ which program answers for an org
+
+test('demo: every engine command in a demo project is answered by the simulation, a real project never is, and a demo has no login', async () => {
+  const O = await import('../engine/lib/org.js');
+  const { cliFor } = await import('../engine/lib/sfcli.js');
+  const { recordedCost } = await import('../engine/lib/ui/cost.js');
+  const d = theDemo();
+  const cfg = loadConfig(d.root);
+  // the test process points the engine at the stand-in CLI of the suite. In a demo folder that is not used: the simulation answers.
+  assert.ok(process.env.ORGTOMO_SF_BIN && process.env.ORGTOMO_SF_BIN !== DEMO_TOOL, 'the suite runs with its own stand-in');
+  assert.deepEqual([cliFor(d.root).bin, Object.keys(cliFor(d.root).env)], [DEMO_TOOL, [DEMO_ROOT_ENV]]);
+  const read = O.query(d.root, cfg, { org: 'demo-dev', soql: 'SELECT Id FROM Case LIMIT 1' });
+  assert.equal(typeof read.total, 'number', 'a plain engine call in a demo folder works without any preparation');
+  assert.match(listBindings(d.root).filter((b) => b.org_name === 'demo-dev').at(-1).org_id, /^ORGTOMO-DEMO-/, 'and it met the simulated org only');
+  assert.deepEqual(demoProblems(d.root), []);
+  // a demo has nothing to log in to
+  assert.throws(() => O.login(d.root, { ...cfg, safety: { ...cfg.safety, credentials: { ...(cfg.safety.credentials || {}), isolation: 'per-org' } } }, 'demo-dev'), (e) => ['DEMO_NO_LOGIN', 'SHARED_LOGIN'].includes(e.code));
+  // the cost on Today comes from what the engine counted for this project
+  const cost = recordedCost(d.root);
+  assert.equal(cost.recorded, true);
+  assert.ok(cost.metrics.find((m) => m.id === 'sf_calls').value > 0, 'the calls of the simulation were counted');
+  assert.equal(cost.metrics.find((m) => m.id === 'tokens_in').value, null, 'no host reported tokens: there is no number, not a zero');
+  assert.equal(todayView(d.root, { usage: recordedCost }).cost.state, 'recorded');
+  // a real project is never answered by the simulation, also when the environment names it
+  const ws = makeWorkspace();
+  const was = process.env.ORGTOMO_SF_BIN;
+  try {
+    process.env.ORGTOMO_SF_BIN = DEMO_TOOL;
+    assert.throws(() => cliFor(ws.root), (e) => e.code === 'NOT_A_DEMO');
+    assert.throws(() => O.query(ws.root, ws.cfg, { org: 'dev', soql: 'SELECT Id FROM Case LIMIT 1' }), (e) => e.code === 'NOT_A_DEMO');
+  } finally { process.env.ORGTOMO_SF_BIN = was; cleanup(ws); }
+  // the demo command answers where no workspace is
+  const outside = fs.mkdtempSync(path.join(path.dirname(d.root), 'nowhere-'));
+  try {
+    const cli = spawnSync(process.execPath, [path.join(HERE, '..', 'engine', 'cli.js'), 'demo', 'status', d.root], { cwd: outside, encoding: 'utf8', env: { ...process.env, ORGTOMO_WORKSPACE: '' } });
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.deepEqual([JSON.parse(cli.stdout).demo, JSON.parse(cli.stdout).usable], [true, true]);
+  } finally { fs.rmSync(outside, { recursive: true, force: true }); }
 });

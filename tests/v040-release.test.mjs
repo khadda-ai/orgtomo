@@ -125,6 +125,14 @@ test('release: the packed tarball runs outside the checkout, on its own files on
     const contract = at(elsewhere, 'contract', 'show', 'qa');
     assert.equal(contract.status, 0, contract.stderr);
     assert.equal(JSON.parse(contract.stdout).contract, 'qa');
+    // the simulator of the demo is started as a program, so the package must carry it as one (not on Windows, which has no such bit)
+    const sim = path.join(pkg, 'engine', 'demo', 'sim-sf.mjs');
+    assert.ok(fs.existsSync(sim), 'the simulator of the demo is in the package');
+    if (process.platform !== 'win32') assert.ok((fs.statSync(sim).mode & 0o111) !== 0, 'the simulator of the demo is packed as a program that can be started');
+    // the demo command answers where no workspace is, from the packed files alone
+    const demo = at(elsewhere, 'demo', 'status', elsewhere);
+    assert.equal(demo.status, 0, demo.stderr);
+    assert.equal(JSON.parse(demo.stdout).demo, false);
     // every module of the packed engine loads (a missing file or a broken import shows here)
     const probe = `import fs from 'node:fs'; import path from 'node:path'; import { pathToFileURL } from 'node:url';
       const root = ${JSON.stringify(path.join(pkg, 'engine', 'lib'))}; const bad = [];

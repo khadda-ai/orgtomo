@@ -11,7 +11,9 @@ import { timed } from './usage.js';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { orgtomoHome, projectOf } from './scope.js';
-import { hasStore } from './store.js';
+import { hasStore, readLayout } from './store.js';
+import { fileURLToPath } from 'node:url';
+import { DEMO_MARKER, DEMO_ROOT_ENV } from '../demo/sim-sf.mjs';
 import { fail } from './util.js';
 import { safeText, findBlocked } from './browser/proof.js';
 import { scanText, maskAddress } from './guards/data.js';
@@ -83,9 +85,27 @@ export function safeCliText(text, max = 4000) {
  * @param {string[]} args
  * @param {{cwd?: string, home?: string|null}} opts home: the login folder to use instead of the user's own
  */
-export function runSf(args, { cwd, home } = {}) {
-  const bin = process.env.ORGTOMO_SF_BIN || 'sf';
-  const res = spawnSync(bin, [...args, '--json'], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: childEnv(process.env, { home }) });
+/** The stand-in that answers for the two orgs of a demo project. It has no login, no browser and no network. */
+const SIMULATOR = fileURLToPath(new URL('../demo/sim-sf.mjs', import.meta.url));
+const samePath = (a, b) => { try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; } };
+const isDemoRoot = (root) => { try { return readLayout(root).demo?.marker === DEMO_MARKER; } catch { return false; } };
+
+/**
+ * Which program is the Salesforce CLI for this workspace.
+ * A demo project always gets the simulator, whatever the environment says: a demo never meets a real org.
+ * Every other workspace never gets it: a real project is never answered by a simulation.
+ * @param {string|null} root workspace folder, or null when the call belongs to no workspace
+ * @returns {{bin: string, env: object}}
+ */
+export function cliFor(root) {
+  const set = process.env.ORGTOMO_SF_BIN || null;
+  if (root && isDemoRoot(root)) return { bin: SIMULATOR, env: { [DEMO_ROOT_ENV]: fs.realpathSync(root) } };
+  if (set && samePath(set, SIMULATOR)) fail('The simulator of the demo stands for the Salesforce CLI only inside a demo project, and this workspace is not one. Nothing was run.', 'NOT_A_DEMO');
+  return { bin: set || 'sf', env: {} };
+}
+
+export function runSf(args, { cwd, home, bin = process.env.ORGTOMO_SF_BIN || 'sf', env = {} } = {}) {
+  const res = spawnSync(bin, [...args, '--json'], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, env: { ...childEnv(process.env, { home }), ...env } });
   if (res.error) fail(`Could not run the Salesforce CLI ("${bin}"): ${res.error.message}. Is it installed and on PATH?`, 'NO_SF');
   let json;
   try { json = JSON.parse(res.stdout); } catch { json = null; }
@@ -96,4 +116,4 @@ export function runSf(args, { cwd, home } = {}) {
 
 /** A runner bound to one workspace: it picks the login folder of the org it is asked about. */
 // every call is counted (how many, how long, how many failed or were repeated), never what was asked
-export const sfRunner = (root, cfg) => (args, o, opts = {}) => timed(root, () => runSf(args, { ...opts, home: o ? authHome(root, cfg, o.name) : null }), { args });
+export const sfRunner = (root, cfg) => (args, o, opts = {}) => timed(root, () => runSf(args, { ...opts, ...cliFor(root), home: o ? authHome(root, cfg, o.name) : null }), { args });

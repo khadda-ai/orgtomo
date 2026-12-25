@@ -12,7 +12,7 @@ import { brainStatus, scanSource } from './brain.js';
 import { readCanary } from './canary.js';
 import { verifyOrg, retrieve } from './org.js';
 import { productionAccess } from './binding.js';
-import { credentialIsolation } from './sfcli.js';
+import { credentialIsolation, cliFor } from './sfcli.js';
 import { lockService } from './leases.js';
 import { allowedBrowserHosts, sfDefaultOrg } from './guards/mcp.js';
 import { discoverState } from './discover.js';
@@ -57,8 +57,13 @@ export function doctor(root, { orgs = false } = {}) {
   for (const w of warnings) add('config', 'warn', w);
   add('rules', 'info', `Loop limit ${loopMax(cfg)} (hard cap ${LOOP_HARD_CAP}). Human approval after: ${approvalStages(cfg).join(', ')}. E-mail mode: ${cfg.safety.email_mode}. Test addresses allowed: ${(cfg.safety.allowed_emails || []).length}, test phone numbers allowed: ${(cfg.safety.allowed_phones || []).length}.`);
 
-  const sf = spawnSync(process.env.ORGTOMO_SF_BIN || 'sf', ['--version'], { encoding: 'utf8' });
-  add('sf-cli', sf.status === 0 ? 'ok' : 'fail', sf.status === 0 ? `Salesforce CLI: ${sf.stdout.trim().split('\n')[0]}` : 'Salesforce CLI (sf) not found.', sf.status === 0 ? undefined : 'Install the Salesforce CLI and log in to each org with its alias.');
+  let tool = null;
+  try { tool = cliFor(root); } catch (e) { add('sf-cli', 'fail', e.message, 'Unset ORGTOMO_SF_BIN, or use this command inside the demo project.'); }
+  if (tool && Object.keys(tool.env).length) add('sf-cli', 'ok', 'Demo project: the two orgs are simulated. No Salesforce CLI, no login and no network is used here.');
+  else if (tool) {
+    const sf = spawnSync(tool.bin, ['--version'], { encoding: 'utf8' });
+    add('sf-cli', sf.status === 0 ? 'ok' : 'fail', sf.status === 0 ? `Salesforce CLI: ${sf.stdout.trim().split('\n')[0]}` : 'Salesforce CLI (sf) not found.', sf.status === 0 ? undefined : 'Install the Salesforce CLI and log in to each org with its alias.');
+  }
 
   // A workspace's own stages.yaml replaces the shipped stage machine as a whole. What it leaves out is named, stage by stage.
   try {

@@ -41,6 +41,7 @@ import { todayView, notRecorded } from './ui/today.js';
 import { deliveryView, writeProjection } from './ui/delivery.js';
 import { explorerView, explorerFind, explorerDiff, explorerOrgs } from './ui/explorer.js';
 import { askHandler } from './ui/ask.js';
+import { recordedCost } from './ui/cost.js';
 import { panelWords } from './ui/words.js';
 import { STEPS, checkAnswers, previewOnboarding, applyOnboarding, firstSync, syncReport } from './onboarding.js';
 import { createDemo, withTool, isDemo, demoProblems, demoInfo } from './demo.js';
@@ -97,14 +98,10 @@ function ticketDetail(root, key) {
 
 function act(root, body) {
   const cfg = loadConfig(root);
-  const src = { source: 'ui' };
+  // A decision about a ticket is not taken here. It goes to /api/p/<project>/human, which checks that the tab saw the ticket
+  // as it is now (its revision, the digest of the output that waits, the digest of the pack). This older route never checked that.
+  if (TICKET_VERBS.includes(body.verb)) throw new OrgtomoError(`"${body.verb}" is a decision about a ticket. It is sent with what the screen showed, to /api/p/<project>/human. Nothing was done.`, 'USE_DECISION_ROUTE');
   switch (body.verb) {
-    case 'approve': return T.human.approve(root, cfg, body.key, { note: body.note || '', ...src });
-    case 'reject': return T.human.reject(root, cfg, body.key, { note: body.note || '', ...src });
-    case 'hold': return T.human.hold(root, cfg, body.key, {});
-    case 'resume': return T.human.resume(root, cfg, body.key, { note: body.note || '', ...src });
-    case 'answer': return T.human.answer(root, cfg, body.key, { id: body.id || '', note: body.note || '', ...src });
-    case 'deployed': return T.human.deployed(root, cfg, body.key, { org: body.org, ...src });
     case 'feedback': return T.human.feedback(root, cfg, body.key || null, { kind: body.kind, agent: body.agent, note: body.note || '' });
     case 'config': { const next = setConfigValue(root, body.file, body.path, body.value); return { saved: true, sync: sync(root, next).written.length }; }
     case 'lesson': { const r = L.setLessonStatus(root, body.id, body.status); sync(root, cfg); return r; }
@@ -330,7 +327,8 @@ export function createHandler(root, token, port, opts = {}) {
 /** Start the panel and print its address. */
 export function startUi(root, { port = 4310 } = {}) {
   const token = crypto.randomBytes(18).toString('hex');
-  const server = http.createServer(createHandler(root, token, port));
+  // The Today view shows what the engine counted for the project (CLI calls, browser time, reported tokens), never a guess.
+  const server = http.createServer(createHandler(root, token, port, { usage: recordedCost }));
   server.on('error', (e) => { console.error(e.code === 'EADDRINUSE' ? `Port ${port} is in use. Try: orgtomo ui --port ${port + 1}` : e.message); process.exit(1); });
   server.listen(port, '127.0.0.1', () => {
     console.log(`\nOrgtomo control panel for ${root}\n\n  http://127.0.0.1:${port}/#t=${token}\n\nOnly this computer can reach it. Keep this terminal open; press Ctrl+C to stop.\n`);

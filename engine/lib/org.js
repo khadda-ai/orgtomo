@@ -20,7 +20,7 @@ import { exists, readJson, readText, writeText, listFiles, sha256File, sha256, n
 import { newFindings } from './backups.js';
 import { refFromPath, parseRef, sourceGlobsFor } from './metadata.js';
 import { spawnSync } from 'node:child_process';
-import { runSf as runCli, sfRunner, authHome, childEnv } from './sfcli.js';
+import { runSf as runCli, sfRunner, authHome, childEnv, cliFor } from './sfcli.js';
 import { preflight, confirmOrgChange, currentBinding, productionAccess, identify } from './binding.js';
 import { productionGate } from './prodread.js';
 import { withOrgWriter } from './leases.js';
@@ -611,7 +611,9 @@ export function login(root, cfg, orgName) {
   const home = authHome(root, cfg, orgName);
   if (!home) fail('Logins are shared with your own user profile (safety.yaml: credentials.isolation: shared). Log in as usual: sf org login web --alias <alias>. To keep the logins of this project apart, set credentials.isolation: per-org first.', 'SHARED_LOGINS');
   const args = ['org', 'login', 'web', '--alias', o.alias, ...(o.host ? ['--instance-url', `https://${o.host}`] : [])];
-  const r = spawnSync(process.env.ORGTOMO_SF_BIN || 'sf', args, { stdio: 'inherit', env: childEnv(process.env, { home }) });
+  const tool = cliFor(root);
+  if (Object.keys(tool.env).length) fail('This is a demo project. Its orgs are simulated: there is nothing to log in to, and a demo never holds a real login.', 'DEMO_NO_LOGIN');
+  const r = spawnSync(tool.bin, args, { stdio: 'inherit', env: childEnv(process.env, { home }) });
   if (r.error) fail(`Could not run the Salesforce CLI: ${r.error.message}`, 'NO_SF');
   return { org: orgName, alias: o.alias, logged_in: r.status === 0, login_folder: 'kept apart for this project and org', next: r.status === 0 ? `orgtomo org verify ${orgName}` : 'The login did not finish. Run the command again.' };
 }

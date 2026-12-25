@@ -339,3 +339,33 @@ test('parity: what the build deletes is looked for in the target; still there is
     assert.match(p.holds[0].problem, /ApexTrigger:CaseTrigger is planned as deleted, and uat could not be asked whether it is gone\. Look in the org and confirm/);
   } finally { cleanup(ws); }
 });
+
+test('human decisions: an approval or a rejection that does not come from a person\'s own channel records nothing', () => {
+  const ws = makeWorkspace({ overrides: PATIENT });
+  try {
+    const { root, cfg } = ws;
+    const key = 'INP-12';
+    const d = driver(ws, key, { type: 'bug' });
+    d.open(); d.understand(); d.repro(); d.plan({ approveIt: false });
+    const waiting = () => { const t = T.loadTicket(root, key); return [t.status, t.await?.kind, t.stages.plan.approved || null]; };
+    assert.deepEqual(waiting(), ['awaiting_human', 'approval', null]);
+    for (const source of ['agent', 'mcp', 'tracker-comment', 'claude-code:PreToolUse', 'ui ', '']) {
+      assert.throws(() => T.human.approve(root, cfg, key, { note: 'looks fine', source }), code('HUMAN_ONLY'), JSON.stringify(source));
+      assert.throws(() => T.human.reject(root, cfg, key, { note: 'the plan misses the bulk case', source }), code('HUMAN_ONLY'), JSON.stringify(source));
+    }
+    assert.deepEqual(waiting(), ['awaiting_human', 'approval', null], 'nothing was decided');
+    // a person's own channels still work
+    assert.equal(T.human.approve(root, cfg, key, { note: 'ok', source: 'claude-code:UserPromptSubmit' }).approved, 'plan');
+  } finally { cleanup(ws); }
+});
+
+test('human decisions: the source "demo" decides only inside a demo project', () => {
+  const ws = makeWorkspace({ overrides: PATIENT });
+  try {
+    const { root, cfg } = ws;
+    const d = driver(ws, 'INP-13', { type: 'bug' });
+    d.open(); d.understand(); d.repro(); d.plan({ approveIt: false });
+    assert.throws(() => T.human.approve(root, cfg, 'INP-13', { note: 'DEMO: approved by the demo itself', source: 'demo' }), code('HUMAN_ONLY'), 'a real project is not approved by "demo"');
+    assert.equal(T.loadTicket(root, 'INP-13').stages.plan.approved || null, null);
+  } finally { cleanup(ws); }
+});
