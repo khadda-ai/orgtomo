@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER NOT NU
  *   { layout: 3 }          written by Orgtomo 0.3 or older and not migrated yet
  *   { layout: 0 }          nothing durable yet (a new workspace)
  *   { layout: 'unknown', found }   a layout this engine does not know (a newer Orgtomo, or a damaged pointer)
+ *   { layout: 'unknown', found, pointer_missing: true }   the store file is there and the pointer is not
  */
 export function readLayout(root) {
   const f = layoutFile(root);
@@ -56,8 +57,14 @@ export function readLayout(root) {
     if (!exists(store)) return { layout: 'unknown', found: `layout.json points at ${p.store}, which is missing` };
     return { ...p, layout: LAYOUT, store };
   }
+  // No pointer, and a store file all the same: this is not a workspace of Orgtomo 0.3 and not a new one. The pointer was
+  // lost, or an upgrade stopped between its two last steps. Nothing may be built over that file, so nobody is told to upgrade.
+  if (exists(defaultStoreFile(root))) return { layout: 'unknown', found: 'the store .orgtomo/v4/store.db is here and .orgtomo/layout.json is missing', pointer_missing: true };
   return hasV3State(root) ? { layout: 3 } : { layout: 0 };
 }
+
+/** What a person is told when the store is there and its pointer is not: what was found, that nothing was changed, and the way back. */
+export const LOST_POINTER = 'The store of this workspace is here (.orgtomo/v4/store.db), and .orgtomo/layout.json, the file that points at it, is missing. Nothing was changed, and nothing is built over a store that is already there. The way back: put .orgtomo/layout.json back from your own backup of this folder. Without a backup, "orgtomo migrate status" shows what the file said, as far as the store knows it, and how to write it again.';
 
 /** Durable records of Orgtomo 0.3 or older. Hook scratch files do not count. */
 export function hasV3State(root) {
@@ -151,6 +158,7 @@ export function openStore(root, { file, create = false } = {}) {
   const target = file || (lay.layout === LAYOUT ? lay.store : null);
   if (!target) {
     if (lay.layout === 3) fail('This workspace was made by Orgtomo 0.3 or older. See what the upgrade will do: orgtomo migrate plan. Then a human runs: orgtomo migrate apply', 'MIGRATION_NEEDED');
+    if (lay.pointer_missing) fail(LOST_POINTER, 'UNKNOWN_LAYOUT');
     if (lay.layout === 'unknown') fail(`This workspace has a layout this version of Orgtomo does not know (${lay.found}). Nothing was changed. Use the Orgtomo version that wrote it, or restore .orgtomo/layout.json from a backup.`, 'UNKNOWN_LAYOUT');
     if (!create) fail('This workspace has no Orgtomo store yet. Run: orgtomo setup', 'NO_STORE');
     return initStore(root);

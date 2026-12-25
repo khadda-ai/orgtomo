@@ -9,6 +9,12 @@
 // point before the switch, the workspace is still an Orgtomo 0.3 workspace and
 // the next run starts again from the beginning.
 //
+// The upgrade builds its store under a name of its own (store.db.staging) and
+// clears only files of that name. A file called store.db that is already there
+// is never replaced and never removed: with its pointer it is the workspace,
+// and without its pointer nobody can know here that it is not. Then the plan
+// and the upgrade refuse, and "status" shows the way back.
+//
 // What the upgrade does not do: it gives old work no new certification. Old
 // receipts become "legacy", old org checks become "local only" (an org must
 // answer again before anything is written to it), and what cannot be mapped is
@@ -18,7 +24,7 @@ import path from 'node:path';
 import { layout } from './paths.js';
 import { loadConfig, validateConfig, loadSpec } from './config.js';
 import { GATES } from './gates.js';
-import { readLayout, writeLayout, openStoreFile, closeStore, defaultStoreFile, v4Dir, layoutFile, newId, LAYOUT, hasV3State } from './store.js';
+import { readLayout, writeLayout, openStoreFile, closeStore, defaultStoreFile, v4Dir, layoutFile, newId, LAYOUT, LOST_POINTER, hasV3State } from './store.js';
 import { importLegacyReceipts } from './receipts.js';
 import { importLegacyTicket } from './ticketstore.js';
 import { registerProject } from './scope.js';
@@ -52,6 +58,11 @@ export function plan(root) {
   const lay = readLayout(root);
   const out = { workspace: path.basename(root), layout: lay.layout, target_layout: LAYOUT, ready: false, blocking: [], warnings: [], tickets: [], mappings: {}, steps: [] };
   if (lay.layout === LAYOUT) return { ...out, ready: false, up_to_date: true, note: 'This workspace already uses the current layout. Nothing to do.' };
+  if (lay.pointer_missing) {
+    // An upgraded workspace that lost its pointer looks like an old one. It is not: its store holds what was done since.
+    out.blocking.push(`${LOST_POINTER} Nothing is converted.`);
+    return out;
+  }
   if (lay.layout === 'unknown') {
     out.blocking.push(`The layout of this workspace is not known to this version of Orgtomo (${lay.found}). Use the version that wrote it, or put .orgtomo/layout.json back from a backup. Nothing is converted.`);
     return out;
@@ -160,7 +171,9 @@ function takeLease(root) {
   return fail('Could not take the upgrade lock.', 'MIGRATION_RUNNING');
 }
 
-const faultAt = (name) => { if ((process.env.ORGTOMO_FAULT || '').split(',').includes(name)) { const e = new Error(`simulated stop at ${name}`); e.code = 'SIMULATED_STOP'; throw e; } };
+/** Faults a test can switch on with ORGTOMO_FAULT: a stop at a named point, or an import that goes wrong in a named way. */
+const faultOn = (name) => (process.env.ORGTOMO_FAULT || '').split(',').includes(name);
+const faultAt = (name) => { if (faultOn(name)) { const e = new Error(`simulated stop at ${name}`); e.code = 'SIMULATED_STOP'; throw e; } };
 
 /**
  * Upgrade the workspace. Safe to run again: a finished upgrade is a no-op, an
@@ -188,7 +201,8 @@ export function apply(root) {
     faultAt('migrate:after-backup');
     // 2. staging store
     fs.mkdirSync(v4Dir(root), { recursive: true });
-    for (const f of [staging, `${staging}-wal`, `${staging}-shm`, defaultStoreFile(root), `${defaultStoreFile(root)}-wal`, `${defaultStoreFile(root)}-shm`]) fs.rmSync(f, { force: true }); // leftovers of an interrupted run
+    // Leftovers of an interrupted run carry the staging name, and only those are cleared. A store.db is never one of them.
+    for (const f of [staging, `${staging}-wal`, `${staging}-shm`]) fs.rmSync(f, { force: true });
     const s = openStoreFile(staging);
     const counts = { tickets: 0, receipts: 0, void_receipts: 0, collisions: 0 };
     try {
@@ -221,9 +235,12 @@ export function apply(root) {
       s.exec('PRAGMA wal_checkpoint(TRUNCATE);');
     } finally { s.close(); }
     for (const f of [`${staging}-wal`, `${staging}-shm`]) fs.rmSync(f, { force: true });
-    fs.renameSync(staging, defaultStoreFile(root));
     faultAt('migrate:before-pointer');
-    // 4. the switch
+    // 4. the switch: the store takes its name, then the pointer is written. A rename would replace a file that is there
+    // without a word, so the name is checked again at this last moment (the plan checked it when the run began).
+    if (exists(defaultStoreFile(root))) fail(`${LOST_POINTER} The store this run built is kept aside as ${path.relative(root, staging).split(path.sep).join('/')} and is cleared by the next run.`, 'MIGRATION_BLOCKED');
+    fs.renameSync(staging, defaultStoreFile(root));
+    faultAt('migrate:between-store-and-pointer');
     writeLayout(root, { layout: LAYOUT, store: 'v4/store.db', installed_at: nowIso(), origin: 'migrated', from: { layout: 3, digest: input.digest, backup: path.relative(root, bdir).split(path.sep).join('/') } });
     let project = null;
     try { project = registerProject(root, { label: loadConfig(root).orgs.company || '' }).projectId; } catch { /* the registry is a convenience; the workspace is upgraded either way */ }
@@ -231,12 +248,40 @@ export function apply(root) {
   } finally { release(); }
 }
 
+/**
+ * What the pointer of this workspace said, read from the store it pointed at: the store records where it came from.
+ * Used when .orgtomo/layout.json is lost. The store is opened for reading only.
+ * @returns {object|null} null: the file is not a store this engine can read
+ */
+function pointerFromStore(root) {
+  let s = null;
+  try {
+    s = openStoreFile(defaultStoreFile(root), { readOnly: true });
+    const origin = s.meta('origin');
+    const from = s.meta('migrated_from');
+    if (!origin) return null;
+    return { layout: LAYOUT, store: 'v4/store.db', installed_at: from?.at || s.meta('created_at') || null, origin, ...(from ? { from: { layout: from.layout, digest: from.digest, backup: from.backup } } : {}) };
+  } catch { return null; } finally { s?.close(); }
+}
+
 /** Where the workspace stands. */
 export function status(root) {
   const lay = readLayout(root);
   const backups = exists(backupsDir(root)) ? fs.readdirSync(backupsDir(root)).filter((d) => exists(path.join(backupsDir(root), d, 'manifest.json'))) : [];
   const info = lay.layout === LAYOUT ? JSON.parse(readText(layoutFile(root))) : null;
-  return { layout: lay.layout, ...(lay.layout === 'unknown' ? { found: lay.found } : {}), origin: info?.origin, installed_at: info?.installed_at, from: info?.from, backups, upgrade_needed: lay.layout === 3, history_kept: exists(historyDir(root)) ? fs.readdirSync(historyDir(root)) : [] };
+  const lost = lay.pointer_missing ? pointerFromStore(root) : undefined;
+  return {
+    layout: lay.layout, ...(lay.layout === 'unknown' ? { found: lay.found } : {}),
+    ...(lay.pointer_missing ? {
+      way_back: [
+        'Put .orgtomo/layout.json back from your own backup of this folder. That is all.',
+        lost ? 'Without a backup: write the content of "pointer_to_restore" below to .orgtomo/layout.json yourself, as it is. It is what the file said, as far as the store knows it. A person does this, in a terminal or an editor of their own.' : 'The file .orgtomo/v4/store.db cannot be read as a store, so it cannot say what its pointer was. Put the whole .orgtomo folder back from your own backup.',
+        `Only when you are sure that the store holds nothing you need (${lost ? 'an upgrade that stopped at its very last step and was never worked with' : 'it is not a store of Orgtomo'}): move .orgtomo/v4/store.db and the files next to it that start with the same name out of .orgtomo/v4/, then run "orgtomo migrate plan" again. Orgtomo does not remove them for you.`,
+      ],
+      pointer_to_restore: lost,
+    } : {}),
+    origin: info?.origin, installed_at: info?.installed_at, from: info?.from, backups, upgrade_needed: lay.layout === 3, history_kept: exists(historyDir(root)) ? fs.readdirSync(historyDir(root)) : [],
+  };
 }
 
 /**

@@ -19,10 +19,12 @@ orgtomo doctor --orgs      # each org answers again before the first write
 1. It takes a lock, so two upgrades cannot run at once.
 2. It lists every file it will read, with a digest of each. The digest of the list names this exact input.
 3. It copies `.orgtomo/state` to `.orgtomo/backups/v3-<digest>/`, with that list.
-4. It builds the new store as a separate file and compares it with the old files: number of tickets, number of evidence entries, status and stage of every ticket.
-5. Only then it switches the workspace over, with one rename of `.orgtomo/layout.json`.
+4. It builds the new store as a separate file (`.orgtomo/v4/store.db.staging`) and compares it with the old files: number of tickets, number of evidence entries, status and stage of every ticket. A store that does not match is not switched to (`MIGRATION_MISMATCH`).
+5. Only then it switches the workspace over: the store gets its name (`store.db`), and `.orgtomo/layout.json` is written to point at it.
 
 The old files are not rewritten by the upgrade. If the process stops before step 5, the workspace is still a 0.3 workspace and opens as before. Running `apply` again starts from the beginning. Running it after it finished changes nothing.
+
+The upgrade clears only its own staging file. A file called `store.db` that is already there is never replaced and never removed.
 
 ## What is kept and what is not
 
@@ -52,6 +54,13 @@ The plan lists each reason with what to do. Nothing is converted until every rea
 - `stages.yaml` has a version this engine does not read
 - the configuration is not valid (the same messages `orgtomo doctor` shows)
 - `.orgtomo/layout.json` names a layout this version does not know (a newer Orgtomo wrote it)
+- the store `.orgtomo/v4/store.db` is there and `.orgtomo/layout.json` is missing (see below)
+
+## When `.orgtomo/layout.json` is lost
+
+An upgraded workspace without its pointer file is not a 0.3 workspace again: its store holds everything that was done since the upgrade. `plan` and `apply` refuse, every command that needs the store stops with `UNKNOWN_LAYOUT`, and nothing is created or removed. The same happens when an upgrade stopped between its two last steps (the store has its name, the pointer was not written yet).
+
+The way back is yours: put `.orgtomo/layout.json` back from your own backup of the folder. Without a backup, `orgtomo migrate status` shows what the file said, as far as the store knows it (`pointer_to_restore`), and you write that to `.orgtomo/layout.json` yourself. Only when you are sure that the store holds nothing you need, move `.orgtomo/v4/store.db` away and run the plan again. Orgtomo does not remove it for you.
 
 ## Going back
 
