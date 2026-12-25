@@ -19,6 +19,7 @@ import { discoverState } from './discover.js';
 import { loadCatalogue } from './models.js';
 import { obsidianStatus } from './obsidian.js';
 import { hostChecks } from './hosts/index.js';
+import { stageGaps } from './migrate.js';
 import { exists, readText, readJson } from './util.js';
 
 const claudeHome = () => process.env.ORGTOMO_CLAUDE_HOME || path.join(os.homedir(), '.claude');
@@ -58,6 +59,15 @@ export function doctor(root, { orgs = false } = {}) {
 
   const sf = spawnSync(process.env.ORGTOMO_SF_BIN || 'sf', ['--version'], { encoding: 'utf8' });
   add('sf-cli', sf.status === 0 ? 'ok' : 'fail', sf.status === 0 ? `Salesforce CLI: ${sf.stdout.trim().split('\n')[0]}` : 'Salesforce CLI (sf) not found.', sf.status === 0 ? undefined : 'Install the Salesforce CLI and log in to each org with its alias.');
+
+  // A workspace's own stages.yaml replaces the shipped stage machine as a whole. What it leaves out is named, stage by stage.
+  try {
+    const gaps = stageGaps(root);
+    const fix = 'Add the gate(s) to the stage in orgtomo.config/stages.yaml (compare with the shipped spec/stages.yaml), or remove your copy to use the shipped stage machine.';
+    if (gaps.own && !gaps.lines.length) add('stages', 'ok', 'Your own stages.yaml runs every gate that the shipped stage machine runs.');
+    for (const x of gaps.stages) add(`stages:${x.stage}`, 'warn', `Your own stages.yaml: stage "${x.stage}" does not run the gate(s) ${x.missing.join(', ')}. This version runs them in that stage; their checks do not apply to your tickets.`, fix);
+    for (const x of gaps.absent) add(`stages:${x.stage}`, 'warn', `Your own stages.yaml has no stage "${x.stage}". This version has it, with the gate(s) ${x.gates.join(', ')}.`, fix);
+  } catch (e) { add('stages', 'fail', `Your own stages.yaml cannot be read: ${e.message}`, 'Correct orgtomo.config/stages.yaml, or remove it to use the shipped stage machine.'); }
 
   const stale = [];
   for (const [name, def] of Object.entries(cfg.agents.agents)) {

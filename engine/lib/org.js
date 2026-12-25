@@ -389,9 +389,18 @@ export function apexTest(root, cfg, { org: orgName, classes = [], tests = [], ke
   const receipt = checkOrg(root, cfg, o, 'test-run', { actor, key });
   const r = sf(root, cfg, o, args);
   const res = r.result || {};
-  const methods = (res.tests || []).map((t) => ({ name: `${t.ApexClass?.Name || t.apexClass?.name || ''}.${t.MethodName || t.methodName}`, outcome: /pass/i.test(t.Outcome || t.outcome) ? 'pass' : 'fail', message: redactInside(t.Message || t.message || '', cfg.safety) || undefined }));
-  const ok = methods.length > 0 && methods.every((m) => m.outcome === 'pass');
-  const out = { ok, org: orgName, summary: { ran: methods.length, passed: methods.filter((m) => m.outcome === 'pass').length, failed: methods.filter((m) => m.outcome === 'fail').length, coverage: res.summary?.testRunCoverage ?? null }, methods, problem: methods.length ? undefined : r.message };
+  // The CLI knows four outcomes: Pass, Fail, CompileFail, Skip. A skipped test did not run: it is neither a pass nor a fail.
+  const outcomeOf = (x) => (/^pass/i.test(x) ? 'pass' : /^skip/i.test(x) ? 'skipped' : 'fail');
+  const methods = (res.tests || []).map((t) => ({ name: `${t.ApexClass?.Name || t.apexClass?.name || ''}.${t.MethodName || t.methodName}`, outcome: outcomeOf(String(t.Outcome || t.outcome || '')), message: redactInside(t.Message || t.message || '', cfg.safety) || undefined }));
+  // What was asked for and did not come back. A class that returned no method, or a named method without a result, did not run.
+  const got = new Set(methods.map((m) => m.name));
+  const gotClass = new Set(methods.map((m) => m.name.split('.')[0]));
+  const missing = [...classes.filter((c) => !gotClass.has(c)), ...tests.filter((t) => (t.includes('.') ? !got.has(t) : !gotClass.has(t)))];
+  // complete: everything that was asked for came back. A run in which a method failed is complete; it is a failure, not a run that did not happen.
+  const complete = methods.length > 0 && missing.length === 0;
+  const ok = complete && methods.every((m) => m.outcome === 'pass');
+  const count = (o) => methods.filter((m) => m.outcome === o).length;
+  const out = { ok, org: orgName, summary: { ran: methods.length, passed: count('pass'), failed: count('fail'), ...(count('skipped') ? { skipped: count('skipped') } : {}), coverage: res.summary?.testRunCoverage ?? null }, methods, requested: { classes: [...classes], tests: [...tests] }, missing, complete, problem: methods.length ? (missing.length ? `no result came back for: ${missing.join(', ')}` : undefined) : r.message };
   if (key) out.evidence = addEvidence(root, key, { kind: 'apex-test', org: orgName, actor, ok, command: `apex test ${[...classes, ...tests].join(' ')}`, summary: `${out.summary.passed}/${out.summary.ran} test method(s) passed on ${orgName}`, payload: out, scope: scopeOf(receipt) }).id;
   return out;
 }
@@ -617,7 +626,8 @@ export function observeRecord(root, cfg, { org: orgName, object, id, fields = []
   let prior;
   if (before) {
     const b = verifyReceipt(root, key, before);
-    if (!b.ok || b.receipt.kind !== 'record-read' || b.payload?.subject !== id) fail(`${before} is not an earlier read of ${id}.`, 'BAD_READ');
+    // the same record in the same org: a copy of a sandbox keeps record ids, so an id alone does not say which org was read
+    if (!b.ok || b.receipt.kind !== 'record-read' || b.payload?.subject !== id || b.receipt.org !== orgName) fail(`${before} is not an earlier read of ${id} in ${orgName}.`, 'BAD_READ');
     prior = b.payload.fields;
   }
   const payload = { subject: id, object, found: Boolean(raw), readable: !denied, fields: values, masked, ...(prior ? { before: prior, before_receipt: before } : {}), ...(denied ? { not_readable: String(r.message).slice(0, 300) } : {}) };

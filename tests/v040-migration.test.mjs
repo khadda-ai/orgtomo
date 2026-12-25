@@ -24,6 +24,8 @@ import { discoverTests, strayTests, REPO } from '../scripts/tests-list.mjs';
 import { orphanGates, commandProblems, testSetProblems, classifyFailures } from '../scripts/xref.mjs';
 import { scanText, packProblems, extraPatterns, SECRET_PATTERNS } from '../scripts/preflight.mjs';
 import { parse } from '../engine/lib/yaml.js';
+import { sha256File } from '../engine/lib/util.js';
+import { doctor } from '../engine/lib/doctor.js';
 
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
 const read = (f) => fs.readFileSync(path.join(REPO, f), 'utf8');
@@ -296,6 +298,287 @@ test('upgrade: a damaged backup stops the rollback before anything moves', () =>
     assert.equal(readLayout(ws.root).layout, 4);
     assert.equal(T.loadTicket(ws.root, 'DONE-1').status, 'done');
   } finally { cleanupV3(ws); }
+});
+
+test('upgrade: an upgraded workspace that lost its pointer is not upgraded again, and its store is left as it is', () => {
+  const ws = makeV3Workspace();
+  try {
+    const { root } = ws;
+    const old = histories(root);
+    assert.equal(M.apply(root).changed, true);
+    // work done with 0.4: a new ticket, and new evidence on an old one
+    const cfg = loadConfig(root);
+    T.openTicket(root, cfg, { key: 'NEW-9' });
+    const made = addEvidence(root, 'NEW-9', { kind: 'file', actor: 'lead', summary: 'made after the upgrade', payload: { n: 1 } });
+    addEvidence(root, 'DONE-1', { kind: 'file', actor: 'lead', summary: 'made after the upgrade', payload: { n: 2 } });
+    closeStore(root);
+    const dot = path.join(root, '.orgtomo');
+    const pointerFile = path.join(dot, 'layout.json');
+    const pointer = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+    const store = path.join(dot, 'v4', 'store.db');
+    const bytes = () => sha256File(store);
+    const before = bytes();
+    const backups = fs.readdirSync(path.join(dot, 'backups'));
+    // the pointer is lost (a partial restore, a clean-up of dot files, a sync tool)
+    fs.rmSync(pointerFile);
+    const lay = readLayout(root);
+    assert.deepEqual([lay.layout, lay.pointer_missing], ['unknown', true], 'a workspace with a store is not an Orgtomo 0.3 workspace again');
+    const p = M.plan(root);
+    assert.deepEqual([p.ready, p.blocking.length], [false, 1]);
+    assert.match(p.blocking[0], /The store of this workspace is here \(\.orgtomo\/v4\/store\.db\), and \.orgtomo\/layout\.json, the file that points at it, is missing\. Nothing was changed.*put \.orgtomo\/layout\.json back from your own backup.*orgtomo migrate status/);
+    assert.throws(() => M.apply(root), (e) => e.code === 'MIGRATION_BLOCKED' && /Nothing was changed/.test(e.message) && /layout\.json, the file that points at it, is missing/.test(e.message));
+    assert.throws(() => M.rollback(root), (e) => e.code === 'NOT_MIGRATED');
+    // every command that needs the store says the same, and creates nothing in its place
+    for (const fn of [() => T.block(root, cfg, 'RUN-4', { reason: 'The sandbox login expired and a new login is needed.' }), () => addEvidence(root, 'NEW-9', { kind: 'file', summary: 'x', payload: {} })]) assert.throws(fn, (e) => e.code === 'UNKNOWN_LAYOUT' && /is missing\. Nothing was changed/.test(e.message));
+    assert.equal(bytes(), before, 'the store is byte for byte what it was');
+    assert.deepEqual(fs.readdirSync(path.join(dot, 'backups')), backups, 'no second backup');
+    assert.deepEqual(fs.readdirSync(path.join(dot, 'v4')).filter((f) => /staging/.test(f)), []);
+    assert.ok(!fs.existsSync(pointerFile), 'no pointer was made up');
+    // the way back: the store knows what its pointer said
+    const st = M.status(root);
+    assert.deepEqual([st.layout, st.upgrade_needed], ['unknown', false]);
+    assert.ok(st.way_back.length >= 2 && /your own backup of this folder/.test(st.way_back[0]));
+    const { installed_at: was, ...rest } = pointer;
+    const { installed_at: now, ...again } = st.pointer_to_restore;
+    assert.deepEqual(again, rest, 'everything the pointer said, but the minute it was written');
+    assert.ok(was && now);
+    assert.equal(bytes(), before, 'looking at the status changed nothing in the store');
+    // a person writes the file again: the workspace is whole, with everything that was done under 0.4
+    fs.writeFileSync(pointerFile, `${JSON.stringify(st.pointer_to_restore, null, 2)}\n`);
+    assert.equal(readLayout(root).layout, 4);
+    assert.deepEqual(T.listTickets(root).map((t) => t.key).sort(), [...Object.keys(old), 'NEW-9'].sort());
+    assert.equal(verifyReceipt(root, 'NEW-9', made.id).ok, true);
+    assert.equal(listEvidence(root, 'DONE-1').length, 18);
+    assert.equal(M.apply(root).changed, false);
+    assert.equal(M.status(root).from.backup, pointer.from.backup, 'a rollback still finds its backup');
+  } finally { cleanupV3(ws); }
+});
+
+test('upgrade: a store file that is already there is never replaced or removed by the upgrade', () => {
+  // ---- the upgrade stops between its two last steps: the store has its name, the pointer is not written yet
+  {
+    const ws = makeV3Workspace();
+    try {
+      const { root } = ws;
+      const old = histories(root);
+      const state = v3StateOf(root);
+      assert.throws(() => withFault('migrate:between-store-and-pointer', () => M.apply(root)), (e) => e.code === 'SIMULATED_STOP');
+      const store = path.join(root, '.orgtomo', 'v4', 'store.db');
+      const before = sha256File(store);
+      assert.equal(readLayout(root).pointer_missing, true);
+      assert.deepEqual(histories(root), old, 'the tickets can still be read');
+      assert.throws(() => M.apply(root), (e) => e.code === 'MIGRATION_BLOCKED');
+      assert.equal(sha256File(store), before, 'the second run did not remove or rebuild the store');
+      assert.deepEqual(v3StateOf(root), state);
+      // this store is complete (it was checked before it got its name): writing the pointer finishes the upgrade
+      fs.writeFileSync(path.join(root, '.orgtomo', 'layout.json'), `${JSON.stringify(M.status(root).pointer_to_restore, null, 2)}\n`);
+      assert.equal(readLayout(root).layout, 4);
+      assert.deepEqual(histories(root), old);
+      assert.equal(M.apply(root).changed, false);
+      assert.equal(M.status(root).origin, 'migrated');
+    } finally { cleanupV3(ws); }
+  }
+  // ---- a file somebody else put where the store goes: it is not a leftover of this upgrade
+  {
+    const ws = makeV3Workspace();
+    try {
+      const { root } = ws;
+      const state = v3StateOf(root);
+      const store = path.join(root, '.orgtomo', 'v4', 'store.db');
+      fs.mkdirSync(path.dirname(store), { recursive: true });
+      const text = 'This file was here before the upgrade ran.\n'.repeat(20);
+      fs.writeFileSync(store, text);
+      fs.writeFileSync(`${store}-wal`, 'and this one too');
+      assert.equal(M.plan(root).ready, false);
+      assert.throws(() => M.apply(root), (e) => e.code === 'MIGRATION_BLOCKED');
+      assert.deepEqual([fs.readFileSync(store, 'utf8'), fs.readFileSync(`${store}-wal`, 'utf8')], [text, 'and this one too']);
+      assert.deepEqual(v3StateOf(root), state);
+      assert.ok(!fs.existsSync(path.join(root, '.orgtomo', 'backups')) && !fs.existsSync(path.join(root, '.orgtomo', 'layout.json')));
+      const st = M.status(root);
+      assert.deepEqual([st.layout, st.pointer_to_restore], ['unknown', null], 'a file that is not a store says nothing about a pointer');
+      assert.ok(st.way_back.some((w) => /move \.orgtomo\/v4\/store\.db/.test(w)));
+      // the person moves it away: the upgrade runs from the old files, as it would have
+      fs.renameSync(store, `${store}.aside`);
+      fs.renameSync(`${store}-wal`, `${store}-wal.aside`);
+      assert.equal(M.apply(root).changed, true);
+      assert.equal(fs.readFileSync(`${store}.aside`, 'utf8'), text);
+    } finally { cleanupV3(ws); }
+  }
+  // ---- leftovers under the staging name are the upgrade's own, and only those are cleared
+  {
+    const ws = makeV3Workspace();
+    try {
+      const { root } = ws;
+      assert.throws(() => withFault('migrate:before-pointer', () => M.apply(root)), (e) => e.code === 'SIMULATED_STOP');
+      assert.deepEqual(fs.readdirSync(path.join(root, '.orgtomo', 'v4')), ['store.db.staging'], 'a stop before the switch leaves the staging file only');
+      assert.equal(readLayout(root).layout, 3);
+      assert.equal(M.apply(root).changed, true);
+      assert.deepEqual(fs.readdirSync(path.join(root, '.orgtomo', 'v4')).filter((f) => /staging/.test(f)), []);
+    } finally { cleanupV3(ws); }
+  }
+});
+
+test('upgrade: a new store that does not match the old files is not switched to', () => {
+  // The stand-in faults make the import lose one evidence entry, or change the stage of one ticket, the way a defect in the import would.
+  for (const [fault, want] of [['migrate:lose-evidence', /tickets 4 of 4, evidence (\d+) of (\d+)/], ['migrate:bend-ticket', /Ticket BLK-3 did not arrive as it was/]]) {
+    const ws = makeV3Workspace();
+    try {
+      const { root } = ws;
+      const before = v3StateOf(root);
+      const old = histories(root);
+      let said = '';
+      assert.throws(() => withFault(fault, () => M.apply(root)), (e) => { said = e.message; return e.code === 'MIGRATION_MISMATCH' && want.test(e.message) && /Nothing was switched/.test(e.message); }, fault);
+      if (fault === 'migrate:lose-evidence') { const [, got, all] = want.exec(said); assert.equal(Number(got), Number(all) - 1, 'the message says how many arrived and how many there were'); }
+      assert.equal(readLayout(root).layout, 3, `${fault}: the workspace is still the old one`);
+      assert.ok(!fs.existsSync(path.join(root, '.orgtomo', 'layout.json')) && !fs.existsSync(path.join(root, '.orgtomo', 'v4', 'store.db')), `${fault}: nothing points at the store that does not match`);
+      assert.ok(!fs.existsSync(path.join(root, '.orgtomo', 'migrate.lock')), 'the lock is released');
+      assert.deepEqual(v3StateOf(root), before);
+      assert.deepEqual(histories(root), old);
+      // without the defect the next run finishes, with every entry
+      const r = M.apply(root);
+      assert.deepEqual([r.changed, r.tickets, r.receipts], [true, 4, Object.keys(V3_TICKETS).reduce((n, key) => n + JSON.parse(V3.files[`vault/tickets/${key}/evidence/index.json`] || '[]').length, 0)]);
+      assert.deepEqual(histories(root), old);
+    } finally { cleanupV3(ws); }
+  }
+});
+
+/** The stage machine that shipped with Orgtomo 0.3, as a workspace that copied it into orgtomo.config/ still has it. */
+const STAGES_V03 = `# Our own copy of the stage machine (taken from Orgtomo 0.3).
+version: 1
+stages:
+  - id: open
+    owner: lead
+    output: 00-ticket
+    contract: ticket
+    gates: [contract]
+    lead_verify: false
+
+  - id: understand
+    owner: analyst
+    output: 01-understanding
+    contract: understanding
+    gates: [contract, evidence, intake-check, no-blocking-questions]
+    lead_verify: true
+
+  - id: repro
+    owner: reproducer
+    output: 02-repro
+    contract: repro
+    gates: [contract, evidence, repro-proof, data-safe]
+    lead_verify: true
+    lite: light
+
+  - id: plan
+    owner: planner
+    output: 03-plan
+    contract: plan
+    gates: [contract, evidence, plan-grounding, plan-coverage, naming-plan, self-review]
+    lead_verify: true
+
+  - id: build
+    owner: builder
+    before: [baseline]
+    output: 04-build
+    contract: build
+    gates: [contract, scope-check, backup-check, naming-lint, comment-lint, format-lint, forbidden-lint, data-safe, deploy-check]
+    lead_verify: true
+
+  - id: test
+    owner: tester
+    output: 05-qa
+    contract: qa
+    gates: [contract, evidence, assertion-referee, rerun, no-regression, test-quality, data-safe]
+    lead_verify: true
+    on_verdict:
+      field: verdict
+      fail_value: fail
+      goto: plan
+
+  - id: review
+    owner: reviewer
+    output: 06-review
+    contract: review
+    gates: [contract, evidence, review-rubric, reviewer-independence]
+    lead_verify: false
+    lite: light
+    on_verdict:
+      field: verdict
+      fail_value: changes
+      goto: plan
+
+  - id: handoff
+    kind: human
+    repeat_for: pipeline.targets
+    steps: [deploy-pack, wait-human-deploy, parity-check, retest]
+
+  - id: close
+    owner: scribe
+    after: [coach, cartographer]
+    output: 08-comms
+    contract: comms
+    gates: [contract, comms-safe]
+    lead_verify: false
+
+  - id: done
+    kind: terminal
+`;
+
+test('upgrade: an own stage machine that leaves out gates of this version is reported stage by stage, by the plan and by doctor', () => {
+  const shipped = parse(read('spec/stages.yaml')).stages;
+  const own = parse(STAGES_V03).stages;
+  // what the shipped stages run and the copy does not, worked out here from the two files
+  const expected = Object.fromEntries(shipped.filter((s) => s.gates && own.some((o) => o.id === s.id)).map((s) => [s.id, s.gates.filter((g) => !own.find((o) => o.id === s.id).gates.includes(g))]).filter(([, missing]) => missing.length));
+  for (const [stage, gates] of [['test', ['claim-proof', 'qa-matrix', 'false-green']], ['build', ['behavior-scope']]]) for (const g of gates) assert.ok(expected[stage].includes(g), `${stage}: ${g}`);
+  const ws = makeV3Workspace({ patch(files) { files['orgtomo.config/stages.yaml'] = STAGES_V03; } });
+  // doctor reads the tools of the machine; in a test they are the folders of this workspace
+  process.env.ORGTOMO_CLAUDE_HOME = path.join(ws.root, '_home', '.claude');
+  process.env.ORGTOMO_SF_HOME = path.join(ws.root, '_home', '.sf');
+  try {
+    const { root } = ws;
+    const p = M.plan(root);
+    assert.equal(p.ready, true, 'an own stage machine is a choice of the workspace: it is reported, and it does not stop the upgrade');
+    assert.deepEqual(p.own_stages.missing_gates, expected);
+    assert.deepEqual(p.own_stages.missing_stages, shipped.filter((s) => s.gates && !own.some((o) => o.id === s.id)).map((s) => s.id));
+    assert.ok(p.own_stages.missing_stages.includes('ask'));
+    assert.match(p.warnings[0], /^Your own stages\.yaml \(orgtomo\.config\/stages\.yaml\) is used in place of the shipped stage machine, and it leaves out \d+ gate\(s\) that this version runs/, 'it is the first thing the plan warns about');
+    for (const [stage, missing] of Object.entries(expected)) assert.ok(p.warnings.includes(`Your stages.yaml: stage "${stage}" does not run: ${missing.join(', ')}.`), stage);
+    assert.ok(p.warnings.some((w) => /Your stages\.yaml has no stage "ask"/.test(w)));
+    // the upgrade says it again, and names it in what to do next
+    const a = M.apply(root);
+    assert.equal(a.changed, true);
+    assert.deepEqual(a.own_stages, p.own_stages);
+    assert.match(a.next, /^Your own stages\.yaml leaves out gates of this version/);
+    assert.ok(a.warnings.some((w) => /stage "test" does not run: .*claim-proof/.test(w)));
+    // it is true: the test stage of this workspace runs none of them
+    assert.deepEqual(loadSpec(root, 'stages').stages.find((x) => x.id === 'test').gates.filter((g) => expected.test.includes(g)), []);
+    // doctor says the same, every time it runs
+    const lines = () => doctor(root).checks.filter((c) => String(c.id).startsWith('stages'));
+    const seen = lines();
+    assert.deepEqual(seen.filter((c) => c.id !== 'stages:ask').map((c) => [c.id, c.level]), Object.keys(expected).map((stage) => [`stages:${stage}`, 'warn']));
+    const test = seen.find((c) => c.id === 'stages:test');
+    assert.equal(test.message, `Your own stages.yaml: stage "test" does not run the gate(s) ${expected.test.join(', ')}. This version runs them in that stage; their checks do not apply to your tickets.`);
+    assert.match(test.fix, /orgtomo\.config\/stages\.yaml.*spec\/stages\.yaml/);
+    assert.equal(seen.find((c) => c.id === 'stages:ask').level, 'warn');
+    // the person adds the gates of one stage: that line is gone and the others stay
+    const file = path.join(root, 'orgtomo.config', 'stages.yaml');
+    const shippedTest = shipped.find((x) => x.id === 'test').gates;
+    fs.writeFileSync(file, STAGES_V03.replace('gates: [contract, evidence, assertion-referee, rerun, no-regression, test-quality, data-safe]', `gates: [${shippedTest.join(', ')}]`));
+    assert.ok(!lines().some((c) => c.id === 'stages:test') && lines().some((c) => c.id === 'stages:build'));
+    // a copy that runs everything the shipped one runs, and more, is fine and is said to be
+    fs.writeFileSync(file, read('spec/stages.yaml').replace('gates: [contract, comms-safe]', 'gates: [contract, comms-safe, data-safe]'));
+    assert.deepEqual(lines().map((c) => [c.id, c.level]), [['stages', 'ok']]);
+    // no copy, nothing to say
+    fs.rmSync(file);
+    assert.deepEqual(lines(), []);
+  } finally { cleanupV3(ws); }
+  // the plan of a workspace whose copy runs every shipped gate, or that has no copy, has nothing to report
+  for (const files of [{ 'orgtomo.config/stages.yaml': read('spec/stages.yaml').replace('gates: [contract, comms-safe]', 'gates: [contract, comms-safe, data-safe]') }, {}]) {
+    const plain = makeV3Workspace({ patch(f) { Object.assign(f, files); } });
+    try {
+      const p = M.plan(plain.root);
+      assert.deepEqual([p.ready, p.own_stages, p.warnings.filter((w) => /stages\.yaml/.test(w))], [true, undefined, []]);
+    } finally { cleanupV3(plain); }
+  }
 });
 
 test('upgrade: the migrate command: plan for everyone, apply and rollback for a human only', () => {

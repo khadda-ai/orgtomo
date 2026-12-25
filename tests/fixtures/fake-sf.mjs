@@ -287,7 +287,9 @@ if (topic.startsWith('config set')) {
 if (topic.startsWith('apex run test')) {
   const classes = flags('--class-names');
   const failing = (c, m) => (state.failing_tests || []).includes(c) || (state.failing_tests || []).includes(`${c}.${m}`);
-  const tests = state.test_timeout ? [] : classes.flatMap((c) => (state.test_methods?.[c] || ['appliesEscalationInBulk']).map((m) => ({ ApexClass: { Name: c }, MethodName: m, Outcome: failing(c, m) ? 'Fail' : 'Pass', Message: failing(c, m) ? 'Assertion Failed' : null })));
+  // skipped_tests: the outcome "Skip" of the CLI (a class or Class.method that did not run)
+  const skipped = (c, m) => (state.skipped_tests || []).includes(c) || (state.skipped_tests || []).includes(`${c}.${m}`);
+  const tests = state.test_timeout ? [] : classes.flatMap((c) => (state.test_methods?.[c] || ['appliesEscalationInBulk']).map((m) => ({ ApexClass: { Name: c }, MethodName: m, Outcome: skipped(c, m) ? 'Skip' : failing(c, m) ? 'Fail' : 'Pass', Message: failing(c, m) ? 'Assertion Failed' : null })));
   out({ summary: { testRunCoverage: '91%' }, tests });
 }
 if (topic.startsWith('apex run')) {

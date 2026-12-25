@@ -221,3 +221,38 @@ test('human actions: a word of a note is the org only when the configuration has
     assert.throws(() => HUMAN_ACTIONS.changed(root, cfg, ['the', 'constructor', 'of', 'ApexClass:CaseService', 'changed'], { source: 'terminal' }), (e) => e.code === 'BAD_EVENT' && /Name the org/.test(e.message));
   } finally { cleanup(ws); }
 });
+
+test('test runs: a class that returned nothing and a test that was skipped are not a pass, and neither is a failure of the code', async () => {
+  const { fakeState } = await import('./helpers.mjs');
+  const ws = makeWorkspace();
+  try {
+    const { root, cfg } = ws;
+    const key = 'INP-9';
+    T.openTicket(root, cfg, { key });
+    T.importTicket(root, cfg, key, { title: 'Medium priority cases get the reason Auto', type: 'bug', description: 'Only High priority cases should get it.', acceptance_criteria: [{ id: 'AC1', text: 'Only High priority cases get reason Auto.' }], source: { tool: 'tracker-read', fetched_at: '2026-11-19T10:00:00Z' } }, { actor: 'lead' });
+    // two classes are asked for; one of them returns no method at all
+    fakeState(ws, { test_methods: { EmptyTest: [] } });
+    const part = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest', 'EmptyTest'], key, actor: 'tester' });
+    assert.deepEqual([part.ok, part.complete, part.missing, part.summary.passed, part.summary.ran], [false, false, ['EmptyTest'], 1, 1]);
+    assert.deepEqual(part.requested, { classes: ['CaseServiceTest', 'EmptyTest'], tests: [] });
+    assert.match(part.problem, /no result came back for: EmptyTest/);
+    assert.equal(listEvidenceOk(root, key, part.evidence), false, 'the receipt of the run is not ok');
+    // a named method that is not in the result
+    const lost = O.apexTest(root, cfg, { org: 'dev', tests: ['CaseServiceTest.thereIsNoSuchMethod'], key, actor: 'tester' });
+    assert.deepEqual([lost.ok, lost.missing], [false, ['CaseServiceTest.thereIsNoSuchMethod']]);
+    // a skipped method: stored as skipped, the run is not ok, and a check on it is a hold, not a failure
+    fakeState(ws, { skipped_tests: ['CaseServiceTest'] });
+    const skip = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key, actor: 'tester' });
+    assert.deepEqual([skip.ok, skip.complete, skip.methods.map((m) => m.outcome), skip.summary.failed, skip.summary.skipped], [false, true, ['skipped'], 0, 1]);
+    const c = assertClaim(root, key, { acceptance: 'AC1', subject: 'CaseServiceTest.appliesEscalationInBulk', field: 'outcome', operator: 'equals', expected: 'pass', receipt: skip.evidence, org: 'dev' }, { actor: 'tester' });
+    assert.equal(c.outcome, 'HOLD');
+    assert.match(c.reasons.join(' '), /skipped/);
+    // control: a method that fails is a complete run and a failure
+    fakeState(ws, { skipped_tests: [], failing_tests: ['CaseServiceTest'] });
+    const red = O.apexTest(root, cfg, { org: 'dev', classes: ['CaseServiceTest'], key, actor: 'tester' });
+    assert.deepEqual([red.ok, red.complete, red.missing, red.summary.failed], [false, true, [], 1]);
+    const f = assertClaim(root, key, { acceptance: 'AC1', subject: 'CaseServiceTest.appliesEscalationInBulk', field: 'outcome', operator: 'equals', expected: 'pass', receipt: red.evidence, org: 'dev' }, { actor: 'tester' });
+    assert.equal(f.outcome, 'FAIL');
+  } finally { cleanup(ws); }
+});
+const listEvidenceOk = (root, key, id) => { const hit = JSON.parse(fs.readFileSync(path.join(evidenceDir(root, key), `${id}.json`), 'utf8')); return hit.ok !== false && hit.payload?.ok !== false; };

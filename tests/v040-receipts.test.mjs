@@ -18,6 +18,7 @@ import { listReceipts, reconcileReceipts, evidenceDir } from '../engine/lib/rece
 import { assertClaim, listClaims, getClaim, invalidate, acceptanceStatus, dependenciesOf, addDependency, dependentsOf, currentArtifact } from '../engine/lib/claims.js';
 import { deriveMatrix } from '../engine/lib/qamatrix.js';
 import { openStore, closeStore } from '../engine/lib/store.js';
+import { readTicket, writeTicket, ticketEvents } from '../engine/lib/ticketstore.js';
 import { loadConfig } from '../engine/lib/config.js';
 import { GATES } from '../engine/lib/gates.js';
 import { stringify } from '../engine/lib/yaml.js';
@@ -127,6 +128,60 @@ test('receipts: a missing, half-written or changed receipt cannot stand behind a
     assert.ok(gate([changed.evidence]).details.some((d) => /cannot be used as proof: the saved result of E\d+ was changed/.test(d)));
     assert.ok(gate([gone.evidence]).details.some((d) => /cannot be used as proof: the saved result of E\d+ is missing/.test(d)));
     assert.ok(gate(['E090']).details.some((d) => /E090 is cited but is not in the evidence ledger/.test(d)));
+  } finally { cleanup(ws); }
+});
+
+test('tickets: two writers that read the same revision: the first is saved, the second gets CONFLICT and changes nothing', async () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    T.openTicket(root, cfg, { key: 'TWO-9' });
+    const stateFile = path.join(root, '.orgtomo', 'state', 'tickets', 'TWO-9.json');
+    // ---- in one process: both read, then both write
+    const a = readTicket(root, 'TWO-9');
+    const b = readTicket(root, 'TWO-9');
+    assert.equal(a.rev, b.rev);
+    const rev = a.rev;
+    assert.equal(writeTicket(root, { ...a, title: 'saved by the first writer' }, { event: 'first-writer' }).rev, rev + 1);
+    assert.throws(() => writeTicket(root, { ...b, title: 'saved by the second writer' }, { event: 'second-writer' }),
+      (e) => e.code === 'CONFLICT' && new RegExp(`Ticket TWO-9 was changed by another command while this one was working \\(it read revision ${rev}, the store has ${rev + 1}\\)\\. Nothing was saved\\. Ask again what to do: orgtomo next TWO-9`).test(e.message));
+    const kept = readTicket(root, 'TWO-9');
+    assert.deepEqual([kept.title, kept.rev], ['saved by the first writer', rev + 1], 'the store holds what the first writer saved');
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).title, 'saved by the first writer', 'and so does the file other tools read');
+    assert.deepEqual(ticketEvents(root, 'TWO-9').map((e) => e.event).filter((e) => /writer/.test(e)), ['first-writer'], 'the write that lost left no event');
+    // a writer that reads again after the conflict is saved
+    assert.equal(writeTicket(root, { ...readTicket(root, 'TWO-9'), title: 'saved after reading again' }).rev, rev + 2);
+    // ---- through the engine: a command that still holds the ticket as it was before another command changed it
+    const stale = T.loadTicket(root, 'TWO-9');
+    T.block(root, cfg, 'TWO-9', { reason: 'The sandbox login expired and a new login is needed.', actor: 'lead' });
+    assert.throws(() => T.persist(root, { ...stale, title: 'written from an old read' }), code('CONFLICT'));
+    assert.deepEqual([T.loadTicket(root, 'TWO-9').status, T.loadTicket(root, 'TWO-9').title], ['blocked', 'saved after reading again']);
+    // ---- two processes: both read the same revision, then both write at the same moment. Exactly one is saved.
+    closeStore(root);
+    const before = readTicket(root, 'TWO-9').rev;
+    closeStore(root);
+    const script = `import { readTicket, writeTicket } from ${JSON.stringify(pathToFileURL(path.join(HERE, '..', 'engine', 'lib', 'ticketstore.js')).href)};
+      const root = ${JSON.stringify(root)};
+      const t = readTicket(root, 'TWO-9');
+      const at = Number(process.argv[1]); while (Date.now() < at) {}
+      try { const saved = writeTicket(root, { ...t, title: 'process ' + process.argv[2] }, { event: 'process-' + process.argv[2] }); console.log(JSON.stringify({ who: process.argv[2], read: t.rev, saved: saved.rev })); }
+      catch (e) { console.log(JSON.stringify({ who: process.argv[2], read: t.rev, code: e.code })); }`;
+    const start = Date.now() + 2500;
+    const outs = await Promise.all(['A', 'B'].map((who) => new Promise((resolve) => {
+      const p = spawn(process.execPath, ['--input-type=module', '-e', script, String(start), who], { env: process.env });
+      let out = '';
+      p.stdout.on('data', (d) => { out += d; });
+      p.stderr.on('data', (d) => { out += d; });
+      p.on('close', () => resolve(out.trim()));
+    })));
+    const answers = outs.map((o) => JSON.parse(o));
+    assert.deepEqual(answers.map((x) => x.read), [before, before], `both read the same revision: ${outs.join(' | ')}`);
+    const won = answers.filter((x) => x.saved);
+    const lost = answers.filter((x) => x.code);
+    assert.deepEqual([won.length, lost.length, lost[0]?.code, won[0]?.saved], [1, 1, 'CONFLICT', before + 1], outs.join(' | '));
+    const end = readTicket(root, 'TWO-9');
+    assert.deepEqual([end.rev, end.title], [before + 1, `process ${won[0].who}`]);
+    assert.deepEqual(ticketEvents(root, 'TWO-9').map((e) => e.event).filter((e) => /^process-/.test(e)), [`process-${won[0].who}`]);
   } finally { cleanup(ws); }
 });
 

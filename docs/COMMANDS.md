@@ -123,16 +123,33 @@ Actions that only a person may take and that have no slash command of their own.
 
 `orgtomo org read <org> <Object> <record id> --field <A,B> --ticket <KEY> [--as <persona>] [--before <E###>]` reads one record and stores what it holds as a structured observation.  
 `orgtomo claim assert <KEY> --ac <AC id> --subject <record id | Test.method | Type:Name> [--field <name>] --op <operator> [--expected <JSON>] --evidence <E###> [--org <org>] [--persona <name>] [--depends-on <Type:Name>]` checks one statement. The engine reads the actual value from the receipt and answers `PASS`, `FAIL` (the tool worked, the value is another one) or `HOLD` (the receipt cannot stand behind this claim, with the reason).  
+`orgtomo claim assert <KEY> --ac <AC id> --subject query:<Object> [--where "<filter>"] --op count_equals|count_gte --expected <n> --evidence <E###> [--control <E###>]` checks how many rows a query found (see "Count claims" below).  
 `orgtomo claim list <KEY> [--ac <id>] [--current]`, `orgtomo claim show <KEY> <CL-n>`, `orgtomo claim status <KEY> [--org <org>]`.
 
 Operators: `equals`, `not_equals`, `is_null`, `not_null`, `contains`, `not_contains`, `in`, `gte`, `lte`, `count_equals`, `count_gte`, `changed`, `unchanged`. A claim is asserted by the Tester, the Lead, the Reviewer or a human; never by the Builder.
+
+Every operator except `is_null`, `not_null`, `changed` and `unchanged` needs `--expected`. `--expected null` is a value; no `--expected` at all is refused (`BAD_CLAIM`), and so is an empty text for `contains` and `not_contains`. A refused claim is not stored.
+
+**A pass rests on its receipt.** `claim status` counts a stored `PASS` only while the receipt behind it is still the one that was recorded. When the saved result was edited or is gone, the check is a `HOLD` for its criterion and is listed under `not_standing` with the reason; `claim list` and `claim show` mark it `no_longer_counts`. Observe again and assert again: the new check takes its place. A failing check stays a failure whatever happens to its receipt. A saved result that retention removed from a closed ticket is history (`history` in `claim status`): the closed ticket reads as it ended, and the same check passes nothing on a ticket that is open.
+
+**Count claims.** A count says what was counted, and the receipt has to be exactly that query.
+
+- `--subject query:<Object>` names the object of the query (`query:Case`). `--where "<filter>"` repeats the filter of the query, word for word (letter case and spacing do not matter). A query without a filter is claimed without `--where`. A receipt whose query reads another object, or has another filter, is a `HOLD`.
+- A result that reached the `LIMIT` of its query may be cut. For `count_equals` that is a `HOLD`. For `count_gte` it passes only when the rows that came back already reach the number. To count exactly, use `SELECT COUNT() FROM <Object> WHERE ...` (it needs no `LIMIT`), or a `LIMIT` above the number you expect.
+- A result of zero rows needs a control: `--control <E###>` names a query on the same object, in the same org, on the same build, that does find rows. Without it the zero is a `HOLD`: nobody knows whether the filter matched nothing or the query could not see anything.
+- A query that groups or sums (`COUNT(Id)`, `SUM(...)`, `GROUP BY`) gives result lines, not a number of records, and a query with `OFFSET` or `USING SCOPE` leaves rows out. Both are a `HOLD` for a count.
+
+**Test runs.** The subject `Class.method` asks about one test method; the subject `Class` asks how the whole class ended. A run that did not complete (a time-out, a run that was cut), that did not return something it was asked for, or that was asked for single methods only, does not show how the whole class ended: `HOLD`. A method that did report its result can still be asserted by its own name.
+
+`changed` and `unchanged` compare two readings of one field. They work only on a record read that was made with `--before <E###>` (or a journey that read the record before and after). A query row, a test run or a record read once holds one reading: the answer is `HOLD`.
 
 ### Effects (0.4)
 
 Before the engine deploys, runs or clicks something that cannot be taken back, it writes the action down; afterwards it writes down how it ended.  
 `orgtomo effects list [--ticket <KEY>] [--open]` shows the actions and their state: `intended`, `committed`, `failed`, `uncertain`, `absent`. `orgtomo effects show <id>` shows one.  
 `orgtomo effects interrupted` marks actions that were cut off (still `intended` after a restart) as `uncertain`.  
-`orgtomo effects reconcile <id> --observed committed|absent --evidence <E###>` records what a look at the target showed. The evidence must be newer than the action. Only `absent` allows the action to be tried again. An action whose end is not known is never repeated without that look.
+`orgtomo effects reconcile <id> --observed committed|absent --evidence <E###>` records what a look at the target showed. Only `absent` allows the action to be tried again. An action whose end is not known is never repeated without that look.  
+The evidence has to be that look: a receipt of a read of the org the action was sent to (a record read, a query, a journey with its read-back, a flow version, the status of a deploy job, a retrieve, a describe, a parity check), which succeeded, was not made by the Builder, still has its saved result unchanged, and is newer than the action. When the action was tried a second time, a look from before that attempt does not count. A note, a picture, a test run, a failed read or a read of another org is refused (`BAD_RECONCILE`), and so is every receipt for an action that belongs to no ticket.
 
 ### Deploy to the build org (0.4)
 

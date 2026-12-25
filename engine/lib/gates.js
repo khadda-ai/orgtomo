@@ -14,7 +14,7 @@ import { newFindings } from './backups.js';
 import { testsFor } from './brain.js';
 import { layout } from './paths.js';
 import { verifyReceipt } from './receipts.js';
-import { listClaims, acceptanceStatus, freshness, receiptFreshness } from './claims.js';
+import { listClaims, acceptanceStatus, freshness, receiptFreshness, claimStands } from './claims.js';
 import { routeOf, reproModeFor } from './routes.js';
 import { behaviourCheck } from './behavior.js';
 import { checkConventions } from './conventions.js';
@@ -521,6 +521,8 @@ export const GATES = {
         if (cl.scope.org && c.org && cl.scope.org !== c.org) problems.push(`${r.test}: ${id} was observed in ${cl.scope.org}, this run is in ${c.org}`);
         if (cl.acceptance && !r.covers.includes(cl.acceptance)) problems.push(`${r.test}: ${id} is about ${cl.acceptance}, which this result does not cover`);
         if (r.outcome === 'pass' && cl.status === 'current' && cl.outcome !== 'PASS') problems.push(`${r.test} is marked pass, but the engine's check ${id} says ${cl.outcome}${cl.reasons.length ? `: ${cl.reasons[0]}` : ` (expected ${JSON.stringify(cl.expected)}, the org holds ${JSON.stringify(cl.actual)})`}`);
+        // A check counts while the result it was made on is still on record as it was. This also covers a check that belongs to no criterion.
+        if (cl.status === 'current' && cl.outcome === 'PASS') { const st = claimStands(ctx.root, ctx.key, cl); if (!st.ok) problems.push(`${r.test}: ${id} no longer counts: ${st.why}`); }
       }
     }
     if (c.verdict === 'pass') {
@@ -528,7 +530,7 @@ export const GATES = {
         const cited = c.results.filter((r) => r.covers.includes(a.id)).flatMap((r) => r.checks || []);
         if (a.outcome === 'NONE') problems.push(`${a.id} has no check by the engine in ${c.org}. Observe the result (orgtomo org read, a test run, a journey with a read-back) and assert it: orgtomo claim assert ${ctx.key} --ac ${a.id} ...`);
         else if (a.outcome === 'FAIL') problems.push(`${a.id}: the engine's check failed (${a.claims.filter((id) => byId.get(id).outcome === 'FAIL').join(', ')}), so the verdict cannot be pass`);
-        else if (a.outcome === 'HOLD') problems.push(`${a.id}: the engine could not accept the proof (${a.claims.filter((id) => byId.get(id).outcome === 'HOLD').map((id) => `${id}: ${byId.get(id).reasons[0]}`).join('; ')})`);
+        else if (a.outcome === 'HOLD') problems.push(`${a.id}: the engine could not accept the proof (${[...a.claims.filter((id) => byId.get(id).outcome === 'HOLD').map((id) => `${id}: ${byId.get(id).reasons[0]}`), ...(a.not_standing || []).map((x) => `${x.id}: ${x.why}`)].join('; ')})`);
         else if (!cited.some((id) => a.claims.includes(id))) problems.push(`${a.id}: no result names its check in "checks" (${a.claims.join(', ')})`);
       }
       // A failing check that belongs to no single criterion (a bulk case, something that had to stay as it was) stands too, named in the report or not.
@@ -560,6 +562,7 @@ export const GATES = {
     const claims = listClaims(ctx.root, ctx.key);
     const isFresh = freshness(ctx.root, ctx.key);
     const live = claims.filter((x) => x.status === 'current' && isFresh(x) && (!c.org || x.scope.org === c.org));
+    const stands = (x) => claimStands(ctx.root, ctx.key, x).ok;
     // 1. Red before green: what the reproduction showed failing is looked at again, the same way, and passes now.
     const repro = ctx.read('02-repro');
     const b = buildOrg(ctx.cfg).name;
@@ -572,7 +575,7 @@ export const GATES = {
       const told = new Set();
       for (const red of earlier) {
         const k = [red.acceptance, red.field, red.operator, JSON.stringify(red.expected)].join('|');
-        if (told.has(k) || live.some((x) => sameWish(red)(x) && x.outcome === 'PASS')) continue;
+        if (told.has(k) || live.some((x) => sameWish(red)(x) && x.outcome === 'PASS' && stands(x))) continue;
         told.add(k);
         problems.push(`${red.id} failed in ${c.org} earlier (${red.acceptance || 'no criterion'}: ${red.field || red.subject} was ${JSON.stringify(red.actual)}, expected ${JSON.stringify(red.expected)}). The same expectation was not checked again in ${c.org} since. Observe and assert it again: only then is it known that this failure is gone`);
       }
@@ -583,7 +586,7 @@ export const GATES = {
         const red = byId.get(id);
         if (!red || red.outcome !== 'FAIL') continue;
         const same = (x) => x.subject === red.subject && (x.field || '') === (red.field || '') && x.operator === red.operator && JSON.stringify(x.expected) === JSON.stringify(red.expected) && (x.scope.want?.persona || null) === (red.scope.want?.persona || null);
-        if (!live.some((x) => same(x) && x.outcome === 'PASS')) problems.push(`${id} showed the bug (${red.subject}${red.field ? `.${red.field}` : ''} was ${JSON.stringify(red.actual)}, expected ${JSON.stringify(red.expected)}). The same check was not made again on this build. Read the same record again and assert the same expectation: only then is it known that this red turned green`);
+        if (!live.some((x) => same(x) && x.outcome === 'PASS' && stands(x))) problems.push(`${id} showed the bug (${red.subject}${red.field ? `.${red.field}` : ''} was ${JSON.stringify(red.actual)}, expected ${JSON.stringify(red.expected)}). The same check was not made again on this build. Read the same record again and assert the same expectation: only then is it known that this red turned green`);
       }
     }
     // 2. A result that failed and then passed on the same build, with nothing changed in between.
@@ -630,7 +633,7 @@ export const GATES = {
     const org = ctx.contract.org || buildOrg(ctx.cfg).name;
     const fresh = receiptFreshness(ctx.root, ctx.key);
     const runs = ctx.evidence.filter((e) => e.kind === 'apex-test' && e.org === org && fresh(e));
-    const methodsOf = (e) => { try { return readJson(path.join(ctx.dir, 'evidence', `${e.id}.json`)).payload?.methods || []; } catch { return []; } };
+    const methodsOf = (e) => { const v = verifyReceipt(ctx.root, ctx.key, e.id); return v.ok ? v.payload?.methods || [] : []; };
     const latest = new Map();
     const held = new Map();
     for (const e of runs) for (const m of methodsOf(e)) { latest.set(m.name, { outcome: m.outcome, id: e.id }); held.set(`${e.id} ${m.name}`, m.outcome); }

@@ -18,7 +18,7 @@ import { parseRef } from './metadata.js';
 import { readTicket, readTickets, ticketExists, writeTicket } from './ticketstore.js';
 import { openStore } from './store.js';
 import { productionAccess } from './binding.js';
-import { invalidate, listClaims, currentArtifact } from './claims.js';
+import { invalidate, listClaims, currentArtifact, claimStands } from './claims.js';
 import { decide, repairStatus, repairCap, repairsUsed, lineageOf, openLineage, FAILURE_KINDS } from './repair.js';
 import { packDigest, packProblems } from './deploypack.js';
 import { markInterrupted, listEffects } from './effects.js';
@@ -482,7 +482,7 @@ function classifyFailure(root, t, stageId, c, orgName) {
   const cited = [...(c.results || []).filter((r) => r.outcome === 'fail').flatMap((r) => r.proof || []), ...(c.regression || []).filter((r) => r.outcome === 'fail').map((r) => r.evidence), ...(c.repro_rerun?.outcome === 'still_failing' ? c.repro_rerun.proof || [] : [])];
   const failedRuns = cited.map((id) => byId.get(id)).filter((e) => e && e.org === orgName && e.kind === 'apex-test' && e.ok === false && (!artifact || artifact.org !== e.org || e.at > artifact.at));
   // The same check failed and passed on this build, with nothing changed in between: nobody knows which one is true.
-  const passed = listClaims(root, t.key, { current: true }).filter((x) => x.outcome === 'PASS' && x.scope.org === orgName && (!artifact || x.scope.artifact === artifact.id));
+  const passed = listClaims(root, t.key, { current: true }).filter((x) => x.outcome === 'PASS' && x.scope.org === orgName && (!artifact || x.scope.artifact === artifact.id) && claimStands(root, t.key, x).ok);
   const twin = (a) => passed.some((b) => b.subject === a.subject && (b.field || '') === (a.field || '') && b.operator === a.operator && JSON.stringify(b.expected) === JSON.stringify(a.expected));
   if (failedClaims.length && failedClaims.every(twin) && !failedRuns.length) return { kind: 'untrusted-assertion', acceptance: [], flaky: failedClaims.map((x) => x.id) };
   if (failedClaims.length || failedRuns.length) return { kind: 'failed-assertion', acceptance: uniq(failedClaims.map((x) => x.acceptance).filter(Boolean)) };

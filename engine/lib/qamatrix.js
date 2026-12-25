@@ -27,7 +27,7 @@ import path from 'node:path';
 import { layout } from './paths.js';
 import { parseRef } from './metadata.js';
 import { currentIntent } from './acceptance.js';
-import { listClaims, freshness, currentArtifact } from './claims.js';
+import { listClaims, freshness, currentArtifact, claimStands } from './claims.js';
 import { listReceipts } from './receipts.js';
 import { readTicket } from './ticketstore.js';
 import { fileDigest } from './decisions.js';
@@ -113,6 +113,7 @@ export function matrixCoverage(root, cfg, key, qa) {
     if (c.status !== 'current' || !isFresh(c)) return { ...r, status: 'missing', note: `${c.id} was made on an earlier build or was withdrawn` };
     if (qa.org && c.scope.org !== qa.org) return { ...r, status: 'missing', note: `${c.id} was observed in ${c.scope.org}, not in ${qa.org}` };
     if (c.outcome !== 'PASS') return { ...r, status: c.outcome === 'FAIL' ? 'failed' : 'missing', check: c.id, note: c.outcome === 'FAIL' ? `the engine's check ${c.id} says FAIL` : `${c.id}: ${c.reasons[0]}` };
+    { const st = claimStands(root, key, c); if (!st.ok) return { ...r, status: 'missing', check: c.id, note: `${c.id} no longer counts: ${st.why}` }; }
     if (r.acceptance && c.acceptance && c.acceptance !== r.acceptance) return { ...r, status: 'missing', note: `${c.id} checks ${c.acceptance}, this case belongs to ${r.acceptance}` };
     if (r.kind === 'denied' && !c.scope.persona) return { ...r, status: 'missing', note: `${c.id} was observed with the administrator login. A case about a user who is refused has to be observed as such a user` };
     if (used.has(c.id)) return { ...r, status: 'missing', note: `${c.id} already stands for ${used.get(c.id)}. One check shows one case` };
@@ -156,7 +157,7 @@ export function probeCoverage(root, key, qa, plan, components) {
   const isFresh = freshness(root, key);
   // only what the report itself names counts: a check that exists on the ticket and is not part of this report shows nothing for it
   const named = new Set([...(qa.results || []).flatMap((r) => r.checks || []), ...(qa.matrix || []).map((x) => x.check).filter(Boolean)]);
-  const claims = listClaims(root, key, { current: true }).filter((c) => named.has(c.id) && c.outcome === 'PASS' && isFresh(c) && (!qa.org || c.scope.org === qa.org));
+  const claims = listClaims(root, key, { current: true }).filter((c) => named.has(c.id) && c.outcome === 'PASS' && isFresh(c) && (!qa.org || c.scope.org === qa.org) && claimStands(root, key, c).ok);
   const passing = (qa.results || []).filter((r) => r.outcome === 'pass');
   const kindOf = new Map((plan?.tests || []).map((t) => [t.id, t.kind]));
   const cited = uniq([...passing.flatMap((r) => r.proof || []), ...claims.map((c) => c.receipt)]).map((id) => receipts.get(id)).filter((e) => e && e.ok && (!qa.org || e.org === qa.org));
