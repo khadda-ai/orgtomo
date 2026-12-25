@@ -19,6 +19,7 @@ import { discoverState } from './discover.js';
 import { loadCatalogue } from './models.js';
 import { obsidianStatus } from './obsidian.js';
 import { hostChecks } from './hosts/index.js';
+import { stageGaps } from './migrate.js';
 import { exists, readText, readJson } from './util.js';
 
 const claudeHome = () => process.env.ORGTOMO_CLAUDE_HOME || path.join(os.homedir(), '.claude');
@@ -54,6 +55,14 @@ export function doctor(root, { orgs = false } = {}) {
   if (errors.length) { for (const e of errors) add('config', 'fail', e, 'Edit the file under orgtomo.config/ or use the UI.'); return { ok: false, checks }; }
   add('config', 'ok', `Configuration is valid: ${orgNames(cfg).length} org(s), build org "${cfg.pipeline.build_org}", Brain base "${cfg.pipeline.brain_base}".`);
   for (const w of warnings) add('config', 'warn', w);
+  // A workspace's own stages.yaml replaces the shipped stage machine as a whole. What it leaves out is named, stage by stage.
+  try {
+    const gaps = stageGaps(root);
+    const fix = 'Add the gate(s) to the stage in orgtomo.config/stages.yaml (compare with the shipped spec/stages.yaml), or remove your copy to use the shipped stage machine.';
+    if (gaps.own && !gaps.lines.length) add('stages', 'ok', 'Your own stages.yaml runs every gate that the shipped stage machine runs.');
+    for (const x of gaps.stages) add(`stages:${x.stage}`, 'warn', `Your own stages.yaml: stage "${x.stage}" does not run the gate(s) ${x.missing.join(', ')}. This version runs them in that stage; their checks do not apply to your tickets.`, fix);
+    for (const x of gaps.absent) add(`stages:${x.stage}`, 'warn', `Your own stages.yaml has no stage "${x.stage}". This version has it, with the gate(s) ${x.gates.join(', ')}.`, fix);
+  } catch (e) { add('stages', 'fail', `Your own stages.yaml cannot be read: ${e.message}`, 'Correct orgtomo.config/stages.yaml, or remove it to use the shipped stage machine.'); }
   add('rules', 'info', `Loop limit ${loopMax(cfg)} (hard cap 3). Human approval after: ${approvalStages(cfg).join(', ')}. E-mail mode: ${cfg.safety.email_mode}. Test addresses allowed: ${(cfg.safety.allowed_emails || []).length}, test phone numbers allowed: ${(cfg.safety.allowed_phones || []).length}.`);
 
   const sf = spawnSync(process.env.ORGTOMO_SF_BIN || 'sf', ['--version'], { encoding: 'utf8' });

@@ -32,7 +32,7 @@ The upgrade clears only its own staging file. A file called `store.db` that is a
 |---|---|
 | Tickets | Same key, stage, status and history |
 | Evidence `E001`, `E002` ... | Same numbers, marked `legacy`. New evidence continues after the highest number |
-| Your `stages.yaml`, `gates.yaml` and all configuration | Not touched |
+| Your `stages.yaml`, `gates.yaml` and all configuration | Not touched. An own `stages.yaml` from 0.3 runs none of the gates that 0.4 added: see "Your own stage machine" below |
 | "This org is a sandbox", checked up to 12 hours ago | A local note only. Each org is asked again before anything is written to it |
 | The approval log | Kept as history. It approves nothing new |
 | An evidence number that was given twice | The first entry keeps it. The later one is not imported and proves nothing |
@@ -44,6 +44,12 @@ The upgrade clears only its own staging file. A file called `store.db` that is a
 | `/orgtomo:deployed` records "deployed" | It also records who, the reference of your tool, and the digest of the pack |
 
 Old completed work stays what it was. The upgrade gives it no new certification.
+
+## Your own stage machine
+
+A copy of `stages.yaml` in `orgtomo.config/` replaces the shipped stage machine as a whole. A copy made with 0.3 therefore runs none of the gates that 0.4 added, such as `claim-proof`, `qa-matrix` and `false-green` in the test stage or `behavior-scope` in the build stage. The checks behind them do not apply to your tickets until you add them.
+
+The upgrade keeps your copy and does not stop for it: leaving a gate out can be your choice, and Orgtomo cannot tell a choice from an old copy. It tells you instead. `orgtomo migrate plan` lists, stage by stage, every gate the shipped stage runs and yours does not (`own_stages`, and the first warnings). `orgtomo migrate apply` repeats it, and `orgtomo doctor` shows one line per stage every time it runs. To close the gap, add the gates to your stages (compare with the shipped `spec/stages.yaml`), or remove your copy to use the shipped stage machine.
 
 ## When the plan says the upgrade cannot start
 

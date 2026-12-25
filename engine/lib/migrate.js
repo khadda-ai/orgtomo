@@ -38,6 +38,31 @@ const historyDir = (root) => path.join(v4Dir(root), 'history');
 
 const tryJson = (text) => { try { return { value: JSON.parse(text) }; } catch (e) { return { error: e.message }; } };
 
+/**
+ * What a workspace's own stage machine leaves out. A copy of stages.yaml in orgtomo.config/ replaces the shipped one
+ * as a whole, so a copy made with an older Orgtomo runs none of the gates that were added since. This compares the two,
+ * stage by stage. It changes nothing and decides nothing: leaving a gate out can be a choice, so it is reported.
+ * @param {string} root
+ * @returns {{own: boolean, stages: {stage: string, missing: string[]}[], absent: {stage: string, gates: string[]}[], lines: string[]}}
+ *   stages: gates the shipped stage runs and the own stage does not. absent: shipped stages the own machine does not have.
+ *   lines: the same as sentences, the summary first.
+ */
+export function stageGaps(root) {
+  const file = path.join(layout(root).config, 'stages.yaml');
+  if (!exists(file)) return { own: false, stages: [], absent: [], lines: [] };
+  const mine = new Map((loadSpec(root, 'stages').stages || []).map((s) => [s.id, s]));
+  const shipped = (loadSpec(null, 'stages').stages || []).filter((s) => (s.gates || []).length);
+  const stages = shipped.filter((s) => mine.has(s.id)).map((s) => ({ stage: s.id, missing: s.gates.filter((g) => !(mine.get(s.id).gates || []).includes(g)) })).filter((x) => x.missing.length);
+  const absent = shipped.filter((s) => !mine.has(s.id)).map((s) => ({ stage: s.id, gates: s.gates }));
+  const n = stages.reduce((sum, x) => sum + x.missing.length, 0) + absent.reduce((sum, x) => sum + x.gates.length, 0);
+  const lines = n ? [
+    `Your own stages.yaml (orgtomo.config/stages.yaml) is used in place of the shipped stage machine, and it leaves out ${n} gate(s) that this version runs. The checks behind them do not apply to your tickets. Add the gates to your stages (compare with the shipped spec/stages.yaml), or remove your copy to use the shipped stage machine.`,
+    ...stages.map((x) => `Your stages.yaml: stage "${x.stage}" does not run: ${x.missing.join(', ')}.`),
+    ...absent.map((x) => `Your stages.yaml has no stage "${x.stage}". The shipped stage machine has it, with the gates ${x.gates.join(', ')}.`),
+  ] : [];
+  return { own: true, stages, absent, lines };
+}
+
 /** Every file the upgrade reads, with its digest. The digest of the list names this exact input. */
 function manifestOf(root) {
   const L = layout(root);
@@ -87,7 +112,15 @@ export function plan(root) {
       if (!gates[g]) out.blocking.push(`${custom ? 'Your stages.yaml' : 'stages.yaml'}: stage "${s.id}" uses the gate "${g}", which is not in the gate list. Add it to orgtomo.config/gates.yaml or remove it from the stage.`);
       else if (typeof GATES[gates[g].impl] !== 'function') out.blocking.push(`Gate "${g}" names the check "${gates[g].impl}", which this engine does not have.`);
     }
-    if (custom) out.mappings.custom_stages = `kept as it is (${stageIds.length} stages)`;
+    if (custom) {
+      out.mappings.custom_stages = `kept as it is (${stageIds.length} stages)`;
+      // The copy is kept, so what it leaves out is kept too. That is said here, first, and again by the upgrade and by doctor.
+      const gaps = stageGaps(root);
+      if (gaps.lines.length) {
+        out.own_stages = { file: 'orgtomo.config/stages.yaml', missing_gates: Object.fromEntries(gaps.stages.map((x) => [x.stage, x.missing])), missing_stages: gaps.absent.map((x) => x.stage), note: 'These gates of this version are not run for your tickets. The upgrade does not change your stages.yaml.' };
+        out.warnings.push(...gaps.lines);
+      }
+    }
   } catch (e) { out.blocking.push(`The stage machine cannot be read: ${e.message}`); }
 
   // tickets
@@ -247,7 +280,7 @@ export function apply(root) {
     writeLayout(root, { layout: LAYOUT, store: 'v4/store.db', installed_at: nowIso(), origin: 'migrated', from: { layout: 3, digest: input.digest, backup: path.relative(root, bdir).split(path.sep).join('/') } });
     let project = null;
     try { project = registerProject(root, { label: loadConfig(root).orgs.company || '' }).projectId; } catch { /* the registry is a convenience; the workspace is upgraded either way */ }
-    return { changed: true, layout: LAYOUT, project, ...counts, backup: path.relative(root, bdir).split(path.sep).join('/'), warnings: p.warnings, next: 'Each org is asked again before the first write. Check them now: orgtomo doctor --orgs' };
+    return { changed: true, layout: LAYOUT, project, ...counts, backup: path.relative(root, bdir).split(path.sep).join('/'), ...(p.own_stages ? { own_stages: p.own_stages } : {}), warnings: p.warnings, next: `${p.own_stages ? 'Your own stages.yaml leaves out gates of this version: read "own_stages" and the warnings above before the next ticket. ' : ''}Each org is asked again before the first write. Check them now: orgtomo doctor --orgs` };
   } finally { release(); }
 }
 

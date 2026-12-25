@@ -23,6 +23,7 @@ import { discoverTests, strayTests, REPO } from '../scripts/tests-list.mjs';
 import { orphanGates, commandProblems, testSetProblems, classifyFailures } from '../scripts/xref.mjs';
 import { parse } from '../engine/lib/yaml.js';
 import { sha256File } from '../engine/lib/util.js';
+import { doctor } from '../engine/lib/doctor.js';
 
 const CLI = path.join(HERE, '..', 'engine', 'cli.js');
 const read = (f) => fs.readFileSync(path.join(REPO, f), 'utf8');
@@ -400,6 +401,145 @@ test('upgrade: a new store that does not match the old files is not switched to'
       assert.deepEqual([r.changed, r.tickets, r.receipts], [true, 4, Object.keys(V3_TICKETS).reduce((n, key) => n + JSON.parse(V3.files[`vault/tickets/${key}/evidence/index.json`] || '[]').length, 0)]);
       assert.deepEqual(histories(root), old);
     } finally { cleanupV3(ws); }
+  }
+});
+
+/** The stage machine that shipped with Orgtomo 0.3, as a workspace that copied it into orgtomo.config/ still has it. */
+const STAGES_V03 = `# Our own copy of the stage machine (taken from Orgtomo 0.3).
+version: 1
+stages:
+  - id: open
+    owner: lead
+    output: 00-ticket
+    contract: ticket
+    gates: [contract]
+    lead_verify: false
+
+  - id: understand
+    owner: analyst
+    output: 01-understanding
+    contract: understanding
+    gates: [contract, evidence, intake-check, no-blocking-questions]
+    lead_verify: true
+
+  - id: repro
+    owner: reproducer
+    output: 02-repro
+    contract: repro
+    gates: [contract, evidence, repro-proof, data-safe]
+    lead_verify: true
+    lite: light
+
+  - id: plan
+    owner: planner
+    output: 03-plan
+    contract: plan
+    gates: [contract, evidence, plan-grounding, plan-coverage, naming-plan, self-review]
+    lead_verify: true
+
+  - id: build
+    owner: builder
+    before: [baseline]
+    output: 04-build
+    contract: build
+    gates: [contract, scope-check, backup-check, naming-lint, comment-lint, format-lint, forbidden-lint, data-safe, deploy-check]
+    lead_verify: true
+
+  - id: test
+    owner: tester
+    output: 05-qa
+    contract: qa
+    gates: [contract, evidence, assertion-referee, rerun, no-regression, test-quality, data-safe]
+    lead_verify: true
+    on_verdict:
+      field: verdict
+      fail_value: fail
+      goto: plan
+
+  - id: review
+    owner: reviewer
+    output: 06-review
+    contract: review
+    gates: [contract, evidence, review-rubric, reviewer-independence]
+    lead_verify: false
+    lite: light
+    on_verdict:
+      field: verdict
+      fail_value: changes
+      goto: plan
+
+  - id: handoff
+    kind: human
+    repeat_for: pipeline.targets
+    steps: [deploy-pack, wait-human-deploy, parity-check, retest]
+
+  - id: close
+    owner: scribe
+    after: [coach, cartographer]
+    output: 08-comms
+    contract: comms
+    gates: [contract, comms-safe]
+    lead_verify: false
+
+  - id: done
+    kind: terminal
+`;
+
+test('upgrade: an own stage machine that leaves out gates of this version is reported stage by stage, by the plan and by doctor', () => {
+  const shipped = parse(read('spec/stages.yaml')).stages;
+  const own = parse(STAGES_V03).stages;
+  // what the shipped stages run and the copy does not, worked out here from the two files
+  const expected = Object.fromEntries(shipped.filter((s) => s.gates && own.some((o) => o.id === s.id)).map((s) => [s.id, s.gates.filter((g) => !own.find((o) => o.id === s.id).gates.includes(g))]).filter(([, missing]) => missing.length));
+  for (const [stage, gates] of [['test', ['claim-proof', 'qa-matrix', 'false-green']], ['build', ['behavior-scope']]]) for (const g of gates) assert.ok(expected[stage].includes(g), `${stage}: ${g}`);
+  const ws = makeV3Workspace({ patch(files) { files['orgtomo.config/stages.yaml'] = STAGES_V03; } });
+  // doctor reads the tools of the machine; in a test they are the folders of this workspace
+  process.env.ORGTOMO_CLAUDE_HOME = path.join(ws.root, '_home', '.claude');
+  process.env.ORGTOMO_SF_HOME = path.join(ws.root, '_home', '.sf');
+  try {
+    const { root } = ws;
+    const p = M.plan(root);
+    assert.equal(p.ready, true, 'an own stage machine is a choice of the workspace: it is reported, and it does not stop the upgrade');
+    assert.deepEqual(p.own_stages.missing_gates, expected);
+    assert.deepEqual(p.own_stages.missing_stages, shipped.filter((s) => s.gates && !own.some((o) => o.id === s.id)).map((s) => s.id));
+    assert.ok(p.own_stages.missing_stages.includes('ask'));
+    assert.match(p.warnings[0], /^Your own stages\.yaml \(orgtomo\.config\/stages\.yaml\) is used in place of the shipped stage machine, and it leaves out \d+ gate\(s\) that this version runs/, 'it is the first thing the plan warns about');
+    for (const [stage, missing] of Object.entries(expected)) assert.ok(p.warnings.includes(`Your stages.yaml: stage "${stage}" does not run: ${missing.join(', ')}.`), stage);
+    assert.ok(p.warnings.some((w) => /Your stages\.yaml has no stage "ask"/.test(w)));
+    // the upgrade says it again, and names it in what to do next
+    const a = M.apply(root);
+    assert.equal(a.changed, true);
+    assert.deepEqual(a.own_stages, p.own_stages);
+    assert.match(a.next, /^Your own stages\.yaml leaves out gates of this version/);
+    assert.ok(a.warnings.some((w) => /stage "test" does not run: .*claim-proof/.test(w)));
+    // it is true: the test stage of this workspace runs none of them
+    assert.deepEqual(loadSpec(root, 'stages').stages.find((x) => x.id === 'test').gates.filter((g) => expected.test.includes(g)), []);
+    // doctor says the same, every time it runs
+    const lines = () => doctor(root).checks.filter((c) => String(c.id).startsWith('stages'));
+    const seen = lines();
+    assert.deepEqual(seen.filter((c) => c.id !== 'stages:ask').map((c) => [c.id, c.level]), Object.keys(expected).map((stage) => [`stages:${stage}`, 'warn']));
+    const test = seen.find((c) => c.id === 'stages:test');
+    assert.equal(test.message, `Your own stages.yaml: stage "test" does not run the gate(s) ${expected.test.join(', ')}. This version runs them in that stage; their checks do not apply to your tickets.`);
+    assert.match(test.fix, /orgtomo\.config\/stages\.yaml.*spec\/stages\.yaml/);
+    assert.equal(seen.find((c) => c.id === 'stages:ask').level, 'warn');
+    // the person adds the gates of one stage: that line is gone and the others stay
+    const file = path.join(root, 'orgtomo.config', 'stages.yaml');
+    const shippedTest = shipped.find((x) => x.id === 'test').gates;
+    fs.writeFileSync(file, STAGES_V03.replace('gates: [contract, evidence, assertion-referee, rerun, no-regression, test-quality, data-safe]', `gates: [${shippedTest.join(', ')}]`));
+    assert.ok(!lines().some((c) => c.id === 'stages:test') && lines().some((c) => c.id === 'stages:build'));
+    // a copy that runs everything the shipped one runs, and more, is fine and is said to be
+    fs.writeFileSync(file, read('spec/stages.yaml').replace('gates: [contract, comms-safe]', 'gates: [contract, comms-safe, data-safe]'));
+    assert.deepEqual(lines().map((c) => [c.id, c.level]), [['stages', 'ok']]);
+    // no copy, nothing to say
+    fs.rmSync(file);
+    assert.deepEqual(lines(), []);
+  } finally { cleanupV3(ws); }
+  // the plan of a workspace whose copy runs every shipped gate, or that has no copy, has nothing to report
+  for (const files of [{ 'orgtomo.config/stages.yaml': read('spec/stages.yaml').replace('gates: [contract, comms-safe]', 'gates: [contract, comms-safe, data-safe]') }, {}]) {
+    const plain = makeV3Workspace({ patch(f) { Object.assign(f, files); } });
+    try {
+      const p = M.plan(plain.root);
+      assert.deepEqual([p.ready, p.own_stages, p.warnings.filter((w) => /stages\.yaml/.test(w))], [true, undefined, []]);
+    } finally { cleanupV3(plain); }
   }
 });
 
