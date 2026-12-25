@@ -14,6 +14,7 @@ import { scanText, scanTree, scanCommits, branchState, branchProblems, packProbl
 import { conformance, LEVELS } from '../engine/lib/hosts/conformance.js';
 import { witnessSettings } from '../engine/lib/graph/witness.js';
 import { parse } from '../engine/lib/yaml.js';
+import { reEscape } from '../engine/lib/util.js';
 
 const REPO = path.join(HERE, '..');
 const json = (p) => JSON.parse(fs.readFileSync(path.join(REPO, p), 'utf8'));
@@ -34,12 +35,12 @@ test('release: one version in the package, the plugin, the marketplace, the chan
   assert.equal(json('.claude-plugin/plugin.json').version, version);
   assert.equal(json('.claude-plugin/marketplace.json').metadata.version, version);
   const log = text('CHANGELOG.md');
-  const entry = new RegExp(`^## \\[${version.replace(/\./g, '\\.')}\\] - \\d{4}-\\d{2}-\\d{2}$`, 'm');
+  const entry = new RegExp(`^## \\[${reEscape(version)}\\] - \\d{4}-\\d{2}-\\d{2}$`, 'm');
   assert.match(log, entry, 'the changelog has a dated entry for this version');
   // it is the newest entry
   assert.equal(/^## \[(\d+\.\d+\.\d+)\]/m.exec(log)[1], version);
-  assert.match(log, new RegExp(`^\\[${version.replace(/\./g, '\\.')}\\]: https://github\\.com/khadda-ai/orgtomo/compare/v\\d+\\.\\d+\\.\\d+\\.\\.\\.v${version.replace(/\./g, '\\.')}$`, 'm'));
-  assert.match(text('README.md'), new RegExp(`Version ${version.replace(/\./g, '\\.')}\\.`));
+  assert.match(log, new RegExp(`^\\[${reEscape(version)}\\]: https://github\\.com/khadda-ai/orgtomo/compare/v\\d+\\.\\d+\\.\\d+\\.\\.\\.v${reEscape(version)}$`, 'm'));
+  assert.match(text('README.md'), new RegExp(`Version ${reEscape(version)}\\.`));
   // the engine answers with the same number
   assert.equal(run(process.execPath, [path.join(REPO, 'engine', 'cli.js'), 'version']).stdout.trim().replace(/"/g, ''), version);
   // the pinned Salesforce plugins are named the same in both places that name them

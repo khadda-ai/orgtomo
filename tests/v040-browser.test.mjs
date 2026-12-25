@@ -729,7 +729,9 @@ test('playwright driver: starts Chrome stable on exactly the given profile and r
   await h.goto('https://testco--dev.sandbox.my.salesforce.com/lightning/page/home');
   await h.close();
   assert.deepEqual(api.calls.filter((x) => ['tracing', 'page'].includes(x.on) && ['start', 'stop', 'screenshot'].includes(x.method)), [], 'no trace and no screenshot');
-  assert.equal(api.calls.some((x) => x.args.some((a) => typeof a === 'string' && a.includes('my.salesforce.com'))), false, 'the stand-in does not even keep the address it was sent to');
+  // every address inside an argument is read as an address, and its host is compared as a host
+  const hostsIn = (a) => (String(a).match(/https?:\/\/[^\s"'<>]+/g) || []).map((u) => { try { return new URL(u).hostname; } catch { return ''; } });
+  assert.equal(api.calls.some((x) => x.args.some((a) => typeof a === 'string' && hostsIn(a).some((h) => h === 'my.salesforce.com' || h.endsWith('.my.salesforce.com')))), false, 'the stand-in does not even keep the address it was sent to');
   assert.equal(api.state.closed, true);
   // Switched on in safety.yaml: the raw output goes to the local folder it was given, and nowhere else.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'orgtomo-raw-'));

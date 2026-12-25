@@ -71,6 +71,7 @@ Everything in this release was tested offline, against stand-ins for the Salesfo
 - The contract check no longer accepts an unknown field that is named like a built-in (`constructor`, `toString`).
 - The package holds `SECURITY.md` and `CONTRIBUTING.md`. The README and the safety page link to them, and after an install those links led nowhere.
 - A store file that is not a database and a configuration file that cannot be read are reported in words, not as an internal error.
+- Seven points that the code scan of the release found in the engine: two patterns in the Apex reader that could take very long on a source file made to hit them (the reader now skips leading comments with a plain scan), the root name of an XML file and the bar of a table cell that were escaped in part only, comments in an XML file that were taken out in a way that could leave a new comment start, and a screen name from the address of the control panel that was looked up without a check that such a screen exists. The tests got one helper that escapes a text for a pattern whole.
 
 ### Found by an independent review and fixed before release
 
