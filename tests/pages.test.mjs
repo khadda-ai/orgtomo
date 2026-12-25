@@ -68,7 +68,7 @@ test('every stage of a real ticket gets a page, and the story follows the ticket
     assert.match(page(ws, KEY, '03-plan'), /aria-label="Which test covers which acceptance criterion\. AC1: T1"/);
     assert.match(page(ws, KEY, '04-build'), /aria-label="Each component and the kind of change: ApexClass:CaseService to modify; ApexClass:CaseServiceTest to modify"/);
     assert.ok(page(ws, KEY, '04-build').includes('<h2>Deploy attempts</h2>') && page(ws, KEY, '04-build').includes('reported by this stage') && page(ws, KEY, '04-build').includes('backed up'));
-    assert.match(page(ws, KEY, '05-qa'), /aria-label="Tests by kind and result\. apex: 1 pass, 0 fail, 0 blocked; regression suite: 1 pass, 0 fail, 0 blocked"/);
+    assert.match(page(ws, KEY, '05-qa'), /aria-label="Tests by kind and result\. apex: 1 pass, 0 fail, 0 blocked; bulk: 1 pass, 0 fail, 0 blocked; regression suite: 1 pass, 0 fail, 0 blocked"/);
     assert.ok(page(ws, KEY, '05-qa').includes('Code coverage reported by run') && page(ws, KEY, '05-qa').includes('91%'), 'coverage comes from the test run in the ledger');
     assert.match(page(ws, KEY, '06-review'), /class="banner good"><strong>Approved by the Reviewer<\/strong>/);
     assert.match(page(ws, KEY, '06-review'), /aria-label="Review checklist: R1 The change does what the acceptance criteria ask, nothing more\. pass;/);

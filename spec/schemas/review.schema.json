@@ -92,6 +92,35 @@
     },
     "explain": {
       "$ref": "_defs#/$defs/explain"
+    },
+    "engine_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "disposition",
+          "note"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 3
+          },
+          "disposition": {
+            "enum": [
+              "fixed",
+              "accepted",
+              "not-applicable"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "minLength": 10
+          }
+        }
+      }
     }
   }
 }

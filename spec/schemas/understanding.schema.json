@@ -119,6 +119,19 @@
           },
           "proof": {
             "$ref": "_defs#/$defs/proof"
+          },
+          "change": {
+            "enum": [
+              "label",
+              "help-text",
+              "picklist-value",
+              "layout",
+              "new",
+              "modify",
+              "remove",
+              "access",
+              "automation"
+            ]
           }
         }
       }
@@ -330,6 +343,20 @@
         "recommendation": {
           "type": "string"
         }
+      }
+    },
+    "non_goals": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 3
+      }
+    },
+    "allowed_effects": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 3
       }
     }
   }

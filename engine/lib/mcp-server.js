@@ -1,12 +1,30 @@
-// MCP server: gives any host the engine as four tools. Started by `orgtomo mcp`.
+// MCP server: gives any host the engine as tools. Started by `orgtomo mcp`.
 //
 // Transport: stdio, one JSON-RPC 2.0 message per line. Nothing but JSON-RPC is
 // ever written to stdout.
 //
-// Every tool runs the orgtomo CLI itself (this Node, this cli.js), so there is
-// exactly one code path and the engine's own refusals apply. Human-only
-// commands are refused by the CLI because the call carries an actor and has no
-// terminal.
+// Two kinds of tools:
+//   - Typed read tools (hosts/tools.js): one question each, checked arguments,
+//     a structured answer of bounded size. They only read.
+//   - The four tools of 0.3 (next, brain, org query, cli). Each runs the orgtomo
+//     CLI itself (this Node, this cli.js), so there is one code path and the
+//     engine's own refusals apply. Human-only commands are refused by the CLI
+//     because the call carries an actor and has no terminal.
+//
+// Two modes (features.yaml: mcp.mode, or ORGTOMO_MCP_MODE=strict):
+//   compatible   as in 0.3. A caller states its role ("actor"). Kept so that
+//                clients set up for 0.3 go on working; the role then rests on
+//                the caller's word.
+//   strict       the caller decides nothing about itself. The engine works out
+//                whose turn it is on the ticket and runs the call as that role.
+//                The generic "cli" tool is cut down to a list of commands, and
+//                on a host nobody has verified with its guards in a sandbox it
+//                is read-only. There is no fallback from that: a command that
+//                is not open is refused, not run some other way.
+// The host a server works for comes from ORGTOMO_HOST, which "orgtomo sync"
+// writes into the host's own MCP file. It is used only to look up how far that
+// host was verified; a server that does not know its host is treated as the
+// least verified one.
 //
 // Protocol: the handshake revisions ("initialize") are what hosts use today.
 // The 2026-07-28 revision drops the handshake: the version rides on every
@@ -17,8 +35,12 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { PLUGIN_ROOT, findWorkspace } from './paths.js';
-import { loadConfig } from './config.js';
+import { loadConfig, validateConfig } from './config.js';
 import { readJson } from './util.js';
+import { HOST_IDS, mcpMode } from './hosts/index.js';
+import { hostAccess } from './hosts/conformance.js';
+import { TYPED_TOOLS, isTypedTool, callTyped } from './hosts/tools.js';
+import { next as nextStep, listTickets } from './ticket.js';
 
 const CLI = path.join(PLUGIN_ROOT, 'engine', 'cli.js');
 const HANDSHAKE = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -31,7 +53,7 @@ const MAX_CHARS = Number(process.env.ORGTOMO_MCP_MAX_CHARS) || 60_000;
 const REFUSED = ['setup', 'ui', 'start', 'human', 'mcp'];
 /** The caller's role when it names none. No stage belongs to it, so role-bound commands refuse it. */
 const NO_ROLE = 'agent';
-const INSTRUCTIONS = 'Orgtomo engine. Ask orgtomo_next what to do on a ticket and do what it says. Org access goes only through these tools. Production is read-only. Approvals and deploys belong to the human.';
+const INSTRUCTIONS = 'Orgtomo engine. Ask orgtomo_next what to do on a ticket and do what it says. To read, use the typed tools (orgtomo_status, orgtomo_work_queue, orgtomo_evidence, orgtomo_claims, orgtomo_scope_health, orgtomo_graph, orgtomo_impact, orgtomo_ask): they take checked arguments and say when an answer was cut. Org access goes only through these tools. Production is read-only. Approvals and deploys belong to the human.';
 
 const text = { type: 'string' };
 const words = { type: 'array', items: text };
@@ -62,6 +84,95 @@ export function cliArgs(name, a = {}) {
     return { args: a.args };
   }
   return null;
+}
+
+// ------------------------------------------------------------------ strict mode
+
+/** Commands that only read. `true`: every form of the command; a list: these sub-commands (undefined = no sub-command). */
+const READS = {
+  version: true, help: true, status: true, next: true, doctor: true,
+  contract: ['show'], evidence: ['list', 'show'], claim: [undefined, 'list', 'show', 'status'], jobs: [undefined, 'list'], effects: [undefined, 'list', 'show'],
+  brain: ['find', 'card', 'links', 'neighbors', 'runs-on', 'impact', 'unknowns', 'map', 'graph-tests', 'status', 'search', 'fact', 'object', 'tests'],
+  hosts: [undefined, 'list', 'conformance', 'fixture'], skills: [undefined, 'inventory', 'owners', 'settings', 'route', 'controls', 'candidate'],
+  models: [undefined, 'list', 'catalogue'], people: ['list', 'show', 'brief'], meetings: ['plan', 'list', 'pending'], learn: ['list', 'patterns', 'observations'],
+  discover: [undefined, 'status', 'next'], browser: [undefined, 'status'], migrate: [undefined, 'status', 'plan'],
+  org: ['info', 'query', 'verify'], config: ['show'], obsidian: [undefined, 'status'],
+};
+/** Commands of the ticket workflow that change something. Open in strict mode only on a host verified with its guards in a sandbox. */
+const WORKFLOW = {
+  submit: true, verify: true, block: true, story: true, baseline: true, ticket: ['open', 'import'], evidence: ['brain', 'doc', 'file'],
+  org: ['retrieve', 'backup', 'deploy', 'apex-run', 'test', 'canary', 'read'], brain: ['build', 'retrieve', 'sync', 'pack', 'witness', 'xray', 'health', 'drift'],
+  claim: ['assert'], effects: ['reconcile', 'interrupted'], jobs: ['reconcile'], handoff: ['pack', 'parity'], learn: ['propose'], people: ['propose'],
+  meetings: ['ingest'], discover: ['run', 'check'], browser: ['login'], skills: ['run'],
+};
+const inTable = (table, [cmd, sub]) => table[cmd] === true || (Array.isArray(table[cmd]) && table[cmd].includes(sub && !String(sub).startsWith('--') ? sub : undefined));
+/**
+ * "read", "workflow", or "closed" (a human action, configuration, or a command this list does not know).
+ * A reading command that is told to contact every org, or to read a folder the caller names, is not a plain read.
+ */
+export function commandClass(args) {
+  if (args.some((w) => /^--plugin-dir(=|$)/.test(String(w)))) return 'closed';
+  if (args[0] === 'doctor' && args.includes('--orgs')) return 'workflow';
+  return inTable(READS, args) ? 'read' : inTable(WORKFLOW, args) ? 'workflow' : 'closed';
+}
+
+const TICKET = /^[A-Za-z][A-Za-z0-9_]*-[0-9]+$/;
+/** Every word of a command that looks like a ticket key, wherever it stands (the command line reads a key in any position). */
+const ticketWords = (args) => [...new Set(args.map((w) => String(w).replace(/^--ticket=/, '')).filter((w) => TICKET.test(w)))];
+
+/**
+ * Strict mode: is this command open, and as which role does it run? The role is
+ * the engine's answer to "whose turn is it on this ticket", never the caller's word.
+ * @returns {{actor: string}|{error: string}}
+ */
+export function strictGate(ctx, args, stated) {
+  const refuse = (error, code) => ({ error: JSON.stringify({ error, code }) });
+  if (!ctx.root || !ctx.cfg) return refuse('The workspace or its configuration cannot be read, so nothing is open in strict mode. A human runs: orgtomo doctor', 'BAD_CONFIG');
+  const kind = commandClass(args);
+  const sub = [READS[args[0]], WORKFLOW[args[0]]].some((t) => Array.isArray(t) && t.includes(args[1])) ? ` ${args[1]}` : '';
+  const shown = `orgtomo ${args[0]}${sub}`;
+  if (kind === 'closed') return refuse(`"${shown}" is not open through this server in strict mode. It is a human action, a configuration change or a command outside the ticket workflow. A human runs it in a terminal.`, 'HUMAN_ONLY');
+  if (kind === 'workflow' && ctx.access !== 'workflow') return refuse(`"${shown}" changes something, and this server is read-only for this host. ${ctx.why || ''} Nothing was run, and nothing is run another way. A human does this step, or verifies the host first: orgtomo hosts conformance`.replace(/\s+/g, ' '), 'READ_ONLY_HOST');
+  // One call is about one ticket, and the ticket is one that exists, spelled as it is. Otherwise the role of one ticket could be used on another.
+  const words = ticketWords(args);
+  const known = new Set(listTickets(ctx.root).map((t) => t.key));
+  const opening = args[0] === 'ticket' && args[1] === 'open';
+  const recorded = kind === 'workflow' || args.some((w) => /^--ticket(=|$)/.test(String(w)));
+  if (words.length > 1) return refuse(`This call names more than one ticket (${words.join(', ')}). One call is about one ticket.`, 'MIXED_TICKETS');
+  if (words.length && !known.has(words[0]) && !opening && recorded) return refuse(`There is no ticket ${words[0]} in this workspace (keys are spelled exactly as they were opened).`, 'NO_TICKET');
+  const key = words.length && known.has(words[0]) ? words[0] : null;
+  let due = [];
+  if (key) { try { due = [...new Set((nextStep(ctx.root, ctx.cfg, key).do || []).map((s) => s.who).filter((w) => w && w !== 'human'))]; } catch { due = []; } }
+  if (opening && !key) due = ['lead']; // a new ticket is opened by the Lead
+  const said = stated === undefined || stated === null || stated === '' ? null : String(stated) === 'tomo-lead' ? 'lead' : String(stated);
+  if (said === 'human') return refuse(`"actor" must be one of your team's roles. Got "${stated}".`, 'WRONG_ACTOR');
+  if (said && due.includes(said)) return { actor: said };
+  // A role the engine did not name is not taken from the caller. For a read it does not matter who asks; for anything recorded or changed it does.
+  if (said && recorded) return refuse(`In strict mode the engine decides the role, not the caller. ${key ? `On ${key} it is now the turn of: ${due.join(', ') || 'the human'}.` : 'This call names no ticket, so no role is due.'} The role "${said}" was not taken.`, 'WRONG_ACTOR');
+  if (recorded && !due.length) return refuse(key ? `On ${key} it is the human's turn. No agent role may change it or add to its record now.` : `"${shown}" needs a ticket whose turn it is.`, 'WRONG_ACTOR');
+  return { actor: due[0] || NO_ROLE };
+}
+
+/** What this server serves: the workspace, its mode, the host that started it and what that host may do. */
+export function serverContext(env = process.env) {
+  const root = findWorkspace();
+  let cfg = null;
+  let problem;
+  let raw = null;
+  if (root) { try { raw = loadConfig(root); const { errors } = validateConfig(raw); if (errors.length) problem = `The configuration of this workspace is not valid: ${errors[0]}`; else cfg = raw; } catch (e) { problem = e.message; } }
+  // The mode is read from the configuration as it is written, also when another part of it is not valid. When it cannot be read at all, strict.
+  const mode = root && !raw ? 'strict' : mcpMode(raw, env);
+  const host = HOST_IDS.includes(env.ORGTOMO_HOST) ? env.ORGTOMO_HOST : null;
+  let a = { access: 'compatible', level: 'generated' };
+  if (mode === 'strict') { try { a = root && cfg ? hostAccess(root, cfg, host, mode) : { access: 'read-only', level: 'generated', why: 'The workspace cannot be read.' }; } catch (e) { a = { access: 'read-only', level: 'generated', why: `The level of this host could not be read (${e.message}).` }; } }
+  return { root, cfg, problem, mode, host, ...a };
+}
+
+/** The tools as tools/list shows them. Strict: everything on one page. Compatible: the four tools of 0.3 first, the typed tools on the next page. */
+export function toolPage(mode, cursor) {
+  if (mode === 'strict') return cursor === undefined ? { tools: [...TYPED_TOOLS, ...TOOLS.map((t) => (t.name === 'orgtomo_cli' ? { ...t, description: `${t.description} Strict mode: only commands of the ticket workflow, as the role the engine decides; read-only on a host that was not verified with its guards.` } : t))] } : null;
+  if (cursor === undefined) return { tools: TOOLS, nextCursor: 'typed' };
+  return cursor === 'typed' ? { tools: TYPED_TOOLS } : null;
 }
 
 /** The role a call runs as, or { error }. "human" is never accepted from a tool call. */
@@ -103,10 +214,12 @@ function runCli(args, actor) {
 /** Result of tools/call: the CLI's stdout as text, or its stderr with isError. */
 export async function callTool(name, a) {
   const say = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
+  const ctx = serverContext();
+  if (isTypedTool(name)) return callTyped(name, a, ctx);
   const cmd = cliArgs(name, a);
   if (!cmd) return say(`Unknown tool: ${name}`, true);
   if (cmd.error) return say(cmd.error, true);
-  const who = actorOf(a);
+  const who = ctx.mode === 'strict' ? strictGate(ctx, cmd.args, a?.actor) : actorOf(a);
   if (who.error) return say(who.error, true);
   const r = await runCli(cmd.args, who.actor);
   if (r.code !== 0) return say((r.err.trim() || r.out.trim() || `orgtomo ${cmd.args[0]} failed with exit code ${r.code}.`).slice(0, MAX_CHARS), true);
@@ -135,9 +248,12 @@ export async function answer(msg) {
     case 'initialize': return { jsonrpc: '2.0', id, result: { protocolVersion: HANDSHAKE.includes(params?.protocolVersion) ? params.protocolVersion : HANDSHAKE[0], capabilities: { tools: {} }, serverInfo: info(), instructions: INSTRUCTIONS } };
     case 'server/discover': return ok({ supportedVersions: [...PER_REQUEST, ...HANDSHAKE], capabilities: { tools: {} }, instructions: INSTRUCTIONS }, true);
     case 'ping': return ok({});
-    case 'tools/list': return ok({ tools: TOOLS }, true);
+    case 'tools/list': {
+      const page = toolPage(serverContext().mode, params?.cursor);
+      return page ? ok(page, true) : rpcError(id, -32602, `Unknown cursor: ${params?.cursor}`);
+    }
     case 'tools/call': {
-      if (!TOOLS.some((t) => t.name === params?.name)) return rpcError(id, -32602, `Unknown tool: ${params?.name}`);
+      if (!TOOLS.some((t) => t.name === params?.name) && !isTypedTool(params?.name)) return rpcError(id, -32602, `Unknown tool: ${params?.name}`);
       return ok(await callTool(params.name, params.arguments || {}));
     }
     default: return rpcError(id, -32601, `Method not found: ${method}`);

@@ -99,6 +99,8 @@ export function formatFrontmatter(data) {
 const needsQuote = (v) => typeof v === 'string' && (/[:#\[\]{}]|^\s|\s$|^[-?!&*|>'"%@`]/.test(v) || v === '');
 
 export const uniq = (arr) => [...new Set(arr)];
+/** A text made safe to stand inside a regular expression: every character that means something there is escaped, the backslash included. */
+export const reEscape = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const pad = (n, width = 3) => String(n).padStart(width, '0');
 
 /** Get a.b.c from an object. */

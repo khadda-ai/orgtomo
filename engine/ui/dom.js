@@ -2,11 +2,11 @@
 // helper and a few shared parts. Text is always set as text, never as HTML.
 
 const m = /[#&]t=([0-9a-f]+)/.exec(location.hash);
-if (m) { try { sessionStorage.setItem('orgtomo-token', m[1]); } catch { /* private mode */ } window.__t = m[1]; location.hash = '#/overview'; }
+if (m) { try { sessionStorage.setItem('orgtomo-token', m[1]); } catch { /* private mode */ } window.__t = m[1]; location.hash = '#/today'; }
 const token = window.__t || (() => { try { return sessionStorage.getItem('orgtomo-token'); } catch { return null; } })() || '';
 
-/** What every view shares: the state from the engine (S) and how to load it again. */
-export const app = { S: null, reload: async () => {} };
+/** What every view shares: the state from the engine (S), how to load it again and how to draw the page again. */
+export const app = { S: undefined, reload: async () => {}, render: async () => {} };
 
 /** Make an element. `on…` attributes are listeners; children are elements or text. */
 export const h = (tag, attrs = {}, ...kids) => {
@@ -35,8 +35,15 @@ export const api = async (path, body) => {
   }
   return json;
 };
-/** A human action or a change of settings: do it, say so, then load the state again. */
-export const act = async (body, done = 'Saved') => { try { const r = await api('/api/action', body); toast(done); await app.reload(); return r; } catch (e) { toast(e.message, true); return null; } };
+/** What a person decides about a ticket. These go to the strict route of the project, with what the screen showed of the ticket (body.seen). */
+const DECISIONS = ['approve', 'reject', 'hold', 'resume', 'answer', 'deployed', 'feedback'];
+/**
+ * A human action or a change of settings: do it, say so, then load the state again.
+ * A decision that is refused because the screen showed an older state of the ticket (409) loads the state again too.
+ */
+export const act = async (body, done = 'Saved') => {
+  try { const r = await api(DECISIONS.includes(body.verb) && app.S?.project ? `/api/p/${app.S.project}/human` : '/api/action', body); toast(done); await app.reload(); return r; } catch (e) { toast(e.message, true); if (e.status === 409) await app.reload(); return null; }
+};
 export const setCfg = (file, path, value, done) => act({ verb: 'config', file, path, value }, done);
 
 /** Replace what is inside an element. Lists are flattened and empty values are left out. */

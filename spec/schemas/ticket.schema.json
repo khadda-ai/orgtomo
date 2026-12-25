@@ -11,6 +11,8 @@
     "people": { "type": "array", "items": { "type": "string" } },
     "comments_summary": { "type": "string" },
     "links": { "type": "array", "items": { "type": "string" } },
+    "reported_as": { "type": "string", "minLength": 2 },
+    "non_goals": { "type": "array", "items": { "type": "string", "minLength": 3 } },
     "source": { "type": "object", "required": ["tool", "fetched_at"], "additionalProperties": false,
       "properties": { "tool": { "type": "string", "minLength": 2 }, "fetched_at": { "type": "string", "minLength": 10 } } }
   }

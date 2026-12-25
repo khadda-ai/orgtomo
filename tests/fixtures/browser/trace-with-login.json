@@ -1,0 +1,13 @@
+[
+  { "type": "navigation", "url": "https://testco--dev.sandbox.my.salesforce.com/secur/frontdoor.jsp?otp=RAW-OTP-0001-NOT-REAL&startURL=%2Flightning%2Fpage%2Fhome" },
+  { "type": "request", "method": "GET", "url": "https://testco--dev.sandbox.lightning.force.com/lightning/page/home", "headers": { "cookie": "sid=00D000000000001AAA!AQ0AQNotARealSessionValue.ForTestsOnly_0001; oid=00D000000000001" } },
+  { "type": "response", "status": 200, "url": "https://testco--dev.sandbox.lightning.force.com/lightning/page/home", "headers": { "set-cookie": "sid=00D000000000001AAA!AQ0AQNotARealSessionValue.ForTestsOnly_0002; Path=/; Secure" }, "body": "<html>page source</html>" },
+  { "type": "navigation", "url": "https://testco--dev.sandbox.lightning.force.com/lightning/r/Case/500000000000007AAA/view?ws=%2Flightning%2Fo%2FCase%2Flist" },
+  { "type": "action", "action": "click", "role": "button", "name": "Edit" },
+  { "type": "action", "action": "fill", "locator": { "role": "textbox", "name": "Subject", "scope": { "role": "dialog", "name": "Edit Case" } }, "value": "Call back vip.person@client.example about the tray" },
+  { "type": "console", "text": "session 00D000000000001AAA!AQ0AQNotARealSessionValue.ForTestsOnly_0003 refreshed" },
+  { "type": "screenshot", "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==" },
+  { "type": "email", "to": "inbox of the test user", "body": "Your verification code is 482913" },
+  { "type": "action", "action": "click", "role": "button", "name": "Save", "scope": { "role": "dialog", "name": "Edit Case" }, "outcome": "ok" },
+  { "type": "popup", "url": "https://testco--dev.sandbox.lightning.force.com/lightning/r/Report/00O000000000001AAA/view" }
+]

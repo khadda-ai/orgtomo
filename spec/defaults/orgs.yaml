@@ -3,7 +3,8 @@
 #   build       agents may deploy metadata and create test data (your dev sandbox)
 #   test        humans deploy; agents may create test data if data_write is true
 #   reference   read-only
-#   production  read-only and masked. This cannot be relaxed by any setting.
+#   production  never written; no setting changes that. Not contacted at all unless safety.yaml allows reads
+#               (production.access), and then read-only and masked.
 company: "My Company"
 orgs:
   dev:

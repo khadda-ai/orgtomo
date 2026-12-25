@@ -10,7 +10,9 @@
 # before     support agents that run before the owner (skipped when disabled)
 # lead_verify  the Lead must re-check at least one claim after the gates pass
 # on_verdict when the contract itself reports failure (honest "tests failed"),
-#            jump back and count one loop
+#            jump back and use one repair (at most two per ticket, see docs/ARCHITECTURE.md)
+# routes     the routes this stage belongs to: question, bug, feature, config.
+#            Without this key a stage belongs to every route except question.
 version: 1
 stages:
   - id: open
@@ -20,18 +22,29 @@ stages:
     gates: [contract]
     lead_verify: false
 
+  # A question is answered and closed. It never reaches a plan, a build or a deploy.
+  - id: ask
+    owner: analyst
+    routes: [question]
+    output: 01-answer
+    contract: answer
+    gates: [contract, evidence, answer-grounded]
+    lead_verify: false
+
   - id: understand
     owner: analyst
     output: 01-understanding
     contract: understanding
-    gates: [contract, evidence, intake-check, no-blocking-questions]
+    gates: [contract, evidence, intake-check, no-blocking-questions, adopted-criteria, lesson-rules]
     lead_verify: true
 
+  # For a bug: reproduce the failure with an executable assertion. For a feature or a configuration change:
+  # record how the org behaves today (the baseline). The engine decides which by the route, not the agent.
   - id: repro
     owner: reproducer
     output: 02-repro
     contract: repro
-    gates: [contract, evidence, repro-proof, data-safe]
+    gates: [contract, evidence, repro-proof, data-safe, lesson-rules]
     lead_verify: true
     lite: light
 
@@ -39,7 +52,7 @@ stages:
     owner: planner
     output: 03-plan
     contract: plan
-    gates: [contract, evidence, plan-grounding, plan-coverage, naming-plan, self-review]
+    gates: [contract, evidence, plan-grounding, plan-coverage, plan-platform, naming-plan, self-review, adopted-criteria, lesson-rules]
     lead_verify: true
 
   - id: build
@@ -47,14 +60,14 @@ stages:
     before: [baseline]
     output: 04-build
     contract: build
-    gates: [contract, scope-check, backup-check, naming-lint, comment-lint, format-lint, forbidden-lint, data-safe, deploy-check]
+    gates: [contract, scope-check, behavior-scope, backup-check, naming-lint, comment-lint, format-lint, forbidden-lint, conventions-check, platform-checks, data-safe, deploy-check, lesson-rules]
     lead_verify: true
 
   - id: test
     owner: tester
     output: 05-qa
     contract: qa
-    gates: [contract, evidence, assertion-referee, rerun, no-regression, test-quality, data-safe]
+    gates: [contract, evidence, assertion-referee, claim-proof, qa-matrix, false-green, rerun, no-regression, test-quality, data-safe, lesson-rules]
     lead_verify: true
     on_verdict:
       field: verdict
@@ -65,7 +78,7 @@ stages:
     owner: reviewer
     output: 06-review
     contract: review
-    gates: [contract, evidence, review-rubric, reviewer-independence]
+    gates: [contract, evidence, review-rubric, review-findings, reviewer-independence, lesson-rules]
     lead_verify: false
     lite: light
     on_verdict:

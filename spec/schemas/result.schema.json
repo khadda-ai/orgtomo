@@ -1,0 +1,17 @@
+{
+  "$id": "result", "title": "One result of a ticket, split by who may see which part. A value can also be { \"unknown\": true, \"why\": \"...\" } or { \"none\": true }; a text can be one string or { \"en\": \"...\", \"hi\": \"...\", \"hinglish\": \"...\" }.", "type": "object",
+  "required": ["ticket", "outcome", "org", "counts"], "additionalProperties": false,
+  "properties": {
+    "ticket": { "$ref": "_defs#/$defs/ticketKey" },
+    "title": { "type": "string" },
+    "outcome": { "enum": ["PASS", "FAIL", "HOLD", "NONE"] },
+    "org": { "type": "string", "minLength": 1 },
+    "counts": { "type": "object", "required": ["criteria", "passed", "failed", "on_hold", "not_checked"], "additionalProperties": false,
+      "properties": { "criteria": { "type": "integer", "minimum": 0 }, "passed": { "type": "integer", "minimum": 0 }, "failed": { "type": "integer", "minimum": 0 }, "on_hold": { "type": "integer", "minimum": 0 }, "not_checked": { "type": "integer", "minimum": 0 } } },
+    "business": { "type": "object", "additionalProperties": false, "properties": { "summary": {}, "example": {}, "exception": {}, "impact": {} } },
+    "technical": { "type": "object", "additionalProperties": false, "properties": { "components": {}, "active_version": {}, "expected_version": {}, "source": {}, "build_digest": {}, "assertion": {} } },
+    "testing": { "type": "object", "additionalProperties": false, "properties": { "fixture": {}, "actor": {}, "expectation": {}, "observed": {}, "steps": {}, "evidence": {} } },
+    "risk": { "type": "object", "additionalProperties": false, "properties": { "level": {}, "items": {}, "blocked_by": {}, "safe_next": {} } },
+    "decision": { "type": "object", "additionalProperties": false, "properties": { "question": {}, "options": {}, "owner": {}, "needed_by": {}, "impact": {} } }
+  }
+}

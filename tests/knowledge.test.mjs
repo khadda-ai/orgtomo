@@ -119,7 +119,7 @@ test('meetings: explicit links attach, inferred links wait, addresses are redact
   const { root } = ws;
   try {
     const meeting = { meeting_id: 'm-1', title: 'Support sync about ABC-12', date: '2026-11-18', provider: 'file', attendees: ['Dana Lee', 'Sam Roe'],
-      summary: 'The team agreed that ABC-12 ships without the bulk screen. Contact pat@client.org for the priority list.',
+      summary: 'The team agreed that ABC-12 ships without the bulk screen. Contact pat@client.example for the priority list.',
       decisions: [{ text: 'ABC-12 ships without the bulk update screen.', said_by: 'Dana Lee', tickets: ['ABC-12'] }], action_items: [{ text: 'Confirm priorities', owner: 'Sam Roe' }],
       ticket_links: [{ key: 'ABC-12', basis: 'explicit', update: 'Decided: ships without the bulk update screen.' }, { key: 'ABC-40', basis: 'inferred', update: 'The routing discussion may change the queue used here.', reason: 'same queue' }] };
     assert.throws(() => M.ingest(root, ws.cfg, meeting), /switched off/);
@@ -131,7 +131,7 @@ test('meetings: explicit links attach, inferred links wait, addresses are redact
     assert.deepEqual(r.attached, ['ABC-12']);
     assert.equal(r.waiting_for_confirmation.length, 1);
     const note = fs.readFileSync(path.join(root, 'vault/meetings', `${r.stored}.md`), 'utf8');
-    assert.ok(!note.includes('pat@client.org'));
+    assert.ok(!note.includes('pat@client.example'));
     assert.match(fs.readFileSync(path.join(root, 'vault/tickets/ABC-12/updates.md'), 'utf8'), /ships without the bulk update screen/);
     assert.ok(!fs.existsSync(path.join(root, 'vault/tickets/ABC-40/updates.md')));
     M.confirmLink(root, cfg, r.waiting_for_confirmation[0], true);

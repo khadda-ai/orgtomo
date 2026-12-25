@@ -23,6 +23,13 @@ import { graphExists, card as graphCard, testsOf as graphTests } from './graph/q
 import { exists, readText, writeText, readJson, writeJson, listFiles, sha256, sha256File, nowIso, today, appendLine, formatFrontmatter, parseFrontmatter, uniq, fail, SOURCE_IGNORE } from './util.js';
 
 const noteRel = (orgName, ref) => { const { type, name } = parseRef(ref); return `orgs/${orgName}/facts/${type}/${name.replace(/\//g, '_')}`; };
+/**
+ * The org a caller names, as the configuration of this workspace knows it (own entries only: see org() in config.js).
+ * Every question to the Brain starts here. A name that is not an org of this workspace (a path into another project,
+ * a name in another letter case, a built-in property name) gets UNKNOWN_ORG before any file is read or written.
+ * @returns {string} the org name
+ */
+const orgOf = (cfg, orgName) => getOrg(cfg, orgName).name;
 const link = (orgName, ref) => `[[${noteRel(orgName, ref)}|${parseRef(ref).name}]]`;
 
 // ------------------------------------------------------------------ parsing
@@ -125,11 +132,11 @@ function parseComponent(sourceDir, c, known, { safety, standardObjects = [] } = 
     for (const m of read(sourceDir, c, (f) => f.endsWith('.flow-meta.xml')).matchAll(/\$Record(?:__Prior)?\.(\w+)/g)) addField(facts.object, m[1]);
   } else if (c.type === 'CustomObject') {
     const x = parseXml(read(sourceDir, c, (f) => f.endsWith('.object-meta.xml')));
-    Object.assign(facts, { label: val(x, 'label'), sharing_model: val(x, 'sharingModel'), external_sharing_model: val(x, 'externalSharingModel'), deployment_status: val(x, 'deploymentStatus') });
+    Object.assign(facts, { label: val(x, 'label'), sharing_model: val(x, 'sharingModel'), external_sharing_model: val(x, 'externalSharingModel'), deployment_status: val(x, 'deploymentStatus'), custom_settings_type: val(x, 'customSettingsType') });
   } else if (c.type === 'CustomField') {
     const x = parseXml(read(sourceDir, c, () => true));
     const [o] = c.name.split('.');
-    Object.assign(facts, { object: o, label: val(x, 'label'), field_type: val(x, 'type'), required: val(x, 'required'), reference_to: val(x, 'referenceTo'), formula: (val(x, 'formula') || '').slice(0, 500) || undefined, unique: val(x, 'unique'), external_id: val(x, 'externalId'), picklist_values: findAll(x, 'fullName').map((n) => n.text).filter((n) => n !== val(x, 'fullName')).slice(0, 60) });
+    Object.assign(facts, { object: o, label: val(x, 'label'), field_type: val(x, 'type'), required: val(x, 'required'), reference_to: val(x, 'referenceTo'), relationship_name: val(x, 'relationshipName'), formula: (val(x, 'formula') || '').slice(0, 500) || undefined, unique: val(x, 'unique'), external_id: val(x, 'externalId'), picklist_values: findAll(x, 'fullName').map((n) => n.text).filter((n) => n !== val(x, 'fullName')).slice(0, 60) });
     if (!facts.picklist_values.length) delete facts.picklist_values;
     addObj(o);
     if (facts.reference_to && known.has(`CustomObject:${facts.reference_to}`)) addObj(facts.reference_to);
@@ -169,6 +176,23 @@ function parseComponent(sourceDir, c, known, { safety, standardObjects = [] } = 
   }
   for (const [k, v] of Object.entries(facts)) if (v === undefined || v === null || (Array.isArray(v) && !v.length)) delete facts[k];
   return { facts, deps: [...deps].filter((d) => d !== c.ref && known.has(d)).sort() };
+}
+
+/**
+ * Read and parse every component under a folder of source-format metadata.
+ * The Brain build and the snapshot build both start from this, so that the local source tree and a mirror of the
+ * org are read by exactly the same code.
+ * @returns {Map<string, object>} ref -> component (type, name, files, path, sha256, facts, deps)
+ */
+export function parseSource(root, cfg, dir) {
+  const comps = scanSource(root, dir);
+  const known = new Set(comps.keys());
+  const standardObjects = cfg.pipeline.brain?.standard_objects || [];
+  for (const c of comps.values()) {
+    try { Object.assign(c, parseComponent(dir, c, known, { safety: cfg.safety, standardObjects })); } catch (e) { Object.assign(c, { facts: {}, deps: [], parse_error: e.message }); }
+  }
+  for (const c of comps.values()) { const o = c.facts.object; if (o && !known.has(`CustomObject:${o}`)) c.standard_object = o; }
+  return comps;
 }
 
 // ------------------------------------------------------------------ build
@@ -231,7 +255,7 @@ function automationCanvas(orgName, object, comps, byRef) {
  * Only notes whose content changed are rewritten; changes go to vault/log.md.
  */
 export function buildBrain(root, cfg, orgName, { sourceDir } = {}) {
-  getOrg(cfg, orgName);
+  orgName = orgOf(cfg, orgName);
   const dir = sourceDir || path.join(root, cfg.pipeline.source_dir || 'source', orgName);
   if (!exists(dir)) fail(`No source folder for "${orgName}" at ${rel(root, dir)}. Retrieve the org's metadata there first (orgtomo brain retrieve ${orgName}).`, 'NO_SOURCE');
   const comps = scanSource(root, dir);
@@ -296,6 +320,7 @@ export function buildBrain(root, cfg, orgName, { sourceDir } = {}) {
 
 /** Is the Brain present and does it still match the source files? */
 export function brainStatus(root, cfg, orgName) {
+  orgName = orgOf(cfg, orgName);
   const index = readJson(path.join(layout(root).orgVault(orgName), '_index.json'), null);
   if (!index) return { org: orgName, exists: false };
   const dir = path.join(root, index.source);
@@ -310,6 +335,7 @@ export function brainStatus(root, cfg, orgName) {
 
 /** One fact with a freshness check, for use as evidence. */
 export function brainFact(root, cfg, orgName, ref) {
+  orgName = orgOf(cfg, orgName);
   const index = readJson(path.join(layout(root).orgVault(orgName), '_index.json'), null) || fail(`No Org Brain for "${orgName}".`, 'NO_BRAIN');
   const c = index.components[ref] || fail(`${ref} is not in the Org Brain of "${orgName}". Check the exact API name.`, 'NOT_IN_BRAIN');
   const now = scanSource(root, path.join(root, index.source)).get(ref);
@@ -342,6 +368,7 @@ export function packTerms(ticket, extra = []) {
  * matches fifty. Every hit says why it matched.
  */
 export function search(root, cfg, orgName, terms, { limit = 60 } = {}) {
+  orgName = orgOf(cfg, orgName);
   const index = readJson(path.join(layout(root).orgVault(orgName), '_index.json'), null) || fail(`No Org Brain for "${orgName}".`, 'NO_BRAIN');
   const words = uniq(terms.map((t) => String(t).toLowerCase()).filter((t) => t.length > 2));
   const entries = Object.entries(index.components).map(([ref, c]) => ({ ref, c, name: c.name.toLowerCase(), leaf: c.name.split('.').pop().toLowerCase(), hay: `${c.name} ${c.facts.label || ''} ${c.object || ''}`.toLowerCase() }));
@@ -370,6 +397,7 @@ export function search(root, cfg, orgName, terms, { limit = 60 } = {}) {
  * object, depends on it, or is named after it.
  */
 export function testsFor(root, cfg, orgName, refs) {
+  orgName = orgOf(cfg, orgName);
   const index = readJson(path.join(layout(root).orgVault(orgName), '_index.json'), null) || fail(`No Org Brain for "${orgName}".`, 'NO_BRAIN');
   const comps = index.components;
   const tests = Object.values(comps).filter((c) => c.type === 'ApexClass' && c.facts.is_test);
@@ -399,12 +427,12 @@ export function testsFor(root, cfg, orgName, refs) {
   return { org: orgName, tests: uniq(Object.values(by).flat()).sort(), by_component: by };
 }
 
-/** Org whose Brain a ticket works from: the build org when it has one, else the base. */
-export const packOrg = (root, cfg) => (exists(path.join(layout(root).orgVault(cfg.pipeline.build_org), '_index.json')) ? cfg.pipeline.build_org : cfg.pipeline.brain_base);
+/** Org whose Brain a ticket works from: the build org when it has one, else the base. Only an org of the configuration is looked at. */
+export const packOrg = (root, cfg) => (Object.hasOwn(cfg.orgs?.orgs || {}, String(cfg.pipeline.build_org)) && exists(path.join(layout(root).orgVault(cfg.pipeline.build_org), '_index.json')) ? cfg.pipeline.build_org : cfg.pipeline.brain_base);
 
 /** Write the context pack of a ticket: the slice of the Brain it needs. */
 export function contextPack(root, cfg, key, { terms = [], refs = [] } = {}) {
-  const orgName = packOrg(root, cfg);
+  const orgName = orgOf(cfg, packOrg(root, cfg));
   const index = readJson(path.join(layout(root).orgVault(orgName), '_index.json'), null) || fail(`No Org Brain yet. Build it first: orgtomo brain build ${cfg.pipeline.brain_base}`, 'NO_BRAIN');
   const found = search(root, cfg, orgName, terms);
   const why = new Map(found.map((h) => [h.ref, h.why.join(', ')]));
@@ -433,6 +461,7 @@ export function contextPack(root, cfg, key, { terms = [], refs = [] } = {}) {
 
 /** One object with everything the index knows about it (for the control panel and the hub page). */
 export function objectView(root, cfg, orgName, object) {
+  orgName = orgOf(cfg, orgName);
   const index = readJson(path.join(layout(root).orgVault(orgName), '_index.json'), null) || fail(`No Org Brain for "${orgName}".`, 'NO_BRAIN');
   const all = Object.entries(index.components).filter(([, c]) => c.object === object || (c.type === 'CustomObject' && c.name === object)).map(([ref, c]) => ({ ref, ...c }));
   const byType = {};
@@ -485,6 +514,9 @@ function writeHubs(root, orgName, index) {
 
 /** Compare the Brain of two orgs. */
 export function drift(root, cfg, baseName, otherName) {
+  // both names are checked before anything is read: the report is written into the folder of the second one
+  baseName = orgOf(cfg, baseName);
+  otherName = orgOf(cfg, otherName);
   const a = readJson(path.join(layout(root).orgVault(baseName), '_index.json'), null) || fail(`No Org Brain for "${baseName}".`, 'NO_BRAIN');
   const b = readJson(path.join(layout(root).orgVault(otherName), '_index.json'), null) || fail(`No Org Brain for "${otherName}". Retrieve and build it first.`, 'NO_BRAIN');
   const onlyBase = Object.keys(a.components).filter((r) => !b.components[r]);

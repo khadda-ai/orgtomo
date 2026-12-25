@@ -83,7 +83,13 @@ export function neighborhoodSvg(nb, { width = 980, perSide = 12 } = {}) {
  * @param {object} r  the answer of runsOn() in query.js
  */
 export function lanesSvg(r, { width = 980, perStep = 14 } = {}) {
-  if (!r?.steps?.length) return '';
+  // what is switched off, and what has no stated status, are rows of their own under the steps: never chips inside a step
+  const apart = [
+    ...((r?.does_not_run || []).length ? [{ step: '', title: 'Configured here, does not run', ordered: true, order_matters: false, off: true, items: r.does_not_run.map((i) => ({ ...i, status: i.status || 'not active' })) }] : []),
+    ...((r?.not_known || []).length ? [{ step: '', title: 'Status not known', ordered: true, order_matters: false, off: true, items: r.not_known.map((i) => ({ ...i, status: 'status not known' })) }] : []),
+  ];
+  if (!r?.steps?.length && !apart.length) return '';
+  r = { ...r, steps: [...(r.steps || []), ...apart] };
   const labelW = 236;
   const chipH = 24;
   const rowsOf = (items) => {
@@ -118,7 +124,7 @@ export function lanesSvg(r, { width = 980, perStep = 14 } = {}) {
     if (hops.length) out += `<text x="${labelW}" y="${y + rowH - 6}" style="fill:${colorOf('writes')};font-size:10.5px">then also saves: ${esc(short(hops.join(', '), 110))}</text>`;
     y += rowH + 6;
   }
-  out += `<text x="10" y="${h - 6}" style="fill:${MUTED};font-size:10.5px">Dashed chip = not active. Hover a chip for its entry condition and the fields it writes.</text>`;
+  out += `<text x="10" y="${h - 6}" style="fill:${MUTED};font-size:10.5px">Dashed chip = does not run, or its status is not known. Hover a chip for its entry condition and the fields it writes.</text>`;
   return `${out}</svg>`;
 }
 

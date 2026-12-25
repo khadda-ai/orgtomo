@@ -3,8 +3,14 @@ lite_path: true
 
 self_learning:
   enabled: true
-  auto_apply_min_observations: 2   # a lesson backed by this many engine-recorded observations applies itself;
-                                   # lessons from your own feedback always apply; everything else waits for you
+  auto_apply_min_observations: 2   # a lesson that tells an agent to add something to its work applies itself when it cites
+                                   # this many records of the engine itself (a gate, the Lead's check, the runner) about the
+                                   # same kind of mistake. 0 = never; 1 is read as 2.
+                                   # A rule you state yourself (/orgtomo:rule) applies at once. Everything else waits for you:
+                                   # a lesson about safety or policy, a lesson that makes less of something, a lesson an agent
+                                   # worded from your feedback, anything backed only by what agents or notes reported, and
+                                   # every rule the engine checks.
+  false_positive_limit: 2          # when this many holds of a rule were marked wrong by a person, that version is taken back
 
 meetings:
   enabled: false
@@ -23,8 +29,29 @@ sf_skills:
 tracker:
   provider: atlassian              # atlassian | none; Orgtomo only reads tickets and never posts
 
+# Source adapters: tracker items, meeting notes, mail and chat that a host's read tool, or a file of yours,
+# hands to the engine. Read-only. Nothing is ever sent. A source works only after a person bound it by ids:
+#   orgtomo human source-bind <kind> ...     See docs/KNOWLEDGE.md.
+connectors:
+  enabled: false
+  ephemeral_minutes: 60            # how long the text of an imported item is kept when no period was approved for its source
+  max_retention_days: 30           # the longest period a person can approve for one source (orgtomo human source-retention)
+
+# Reader views (orgtomo views ...): the language a result is shown in when a person has no verified language of their own.
+language:
+  default: en                      # en | hi | hinglish
+
 # Coding tools Orgtomo writes files for: claude-code | codex | cursor | copilot | antigravity.
 # Change it with: orgtomo hosts add <id> / orgtomo hosts remove <id>. See docs/HOSTS.md.
-# Only Claude Code has been run on the real host. The others are built from the vendors' documentation.
+# No host was run in a real session for this release. The files for Claude Code are tested offline;
+# the others are built from the vendors' documentation. See docs/VERIFICATION.md.
 hosts:
   - claude-code
+
+# How the engine's MCP server (the way to the engine on Codex, Cursor, Copilot and Antigravity) treats its callers.
+#   compatible = as in 0.3: a caller states its own role and may run engine commands
+#   strict     = the engine decides the role from whose turn it is; a host nobody has verified with
+#                its guards in a sandbox may only read (see: orgtomo hosts conformance)
+# Use strict for any host you do not fully trust. See docs/HOSTS.md, "Strict mode".
+mcp:
+  mode: compatible

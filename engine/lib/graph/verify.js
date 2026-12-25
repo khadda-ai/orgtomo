@@ -97,6 +97,8 @@ export function verifyGraph(root, orgName, { sample = 200 } = {}) {
       if (r.kind === 'dml') return [first, 'recordupdates', 'recordcreates', 'recorddeletes'].filter(Boolean);
       if (r.kind === 'calls' || r.kind === 'enqueues') return /^[a-z_]\w*$/.test(first) ? [first, 'enqueuejob', 'executebatch'] : [];
       if (r.kind === 'uses') return [leafOf(r.dst).replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()];
+      // a query through a child relationship names the relationship on the line, not the object
+      if (r.kind === 'queries' || r.kind === 'reads') { const m = /(?:child relationship|the lookup behind) (\w+)/.exec(String(r.detail || '')); return m ? [m[1].toLowerCase()] : []; }
       return [];
     };
     for (const r of rows) {

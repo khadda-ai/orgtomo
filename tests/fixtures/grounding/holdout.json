@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "set": "holdout",
+  "about": "Locked cases on the same invented org. Labels written by reading its files, by the builder, one reviewer, who also built the methods. The labels are locked by a digest; every run on them is counted.",
+  "cases": [
+    {
+      "id": "readers-shipment-status",
+      "type": "readers",
+      "question": "Where is Shipment__c.Status__c used?",
+      "subject": "CustomField:Shipment__c.Status__c",
+      "expect": {
+        "paths": [
+          "Flow:Shipment_Before_Save",
+          "LightningComponentBundle:shipmentCard",
+          "Report:Freight/Open_Shipments",
+          "EmailTemplate:Freight/Shipment_Delayed",
+          "ApexClass:ShipmentRules"
+        ],
+        "not": [
+          "ApexClass:ParcelNotes"
+        ],
+        "may": [
+          "ApexClass:ShipmentRulesTest",
+          "ApexClass:ShipmentService",
+          "Flow:Shipment_After_Save"
+        ]
+      },
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    },
+    {
+      "id": "writers-cost",
+      "type": "writers",
+      "question": "What writes Shipment__c.Cost__c?",
+      "subject": "CustomField:Shipment__c.Cost__c",
+      "expect": {
+        "paths": [
+          "ApexClass:RateEngine"
+        ],
+        "not": [
+          "PermissionSet:Freight_Agent",
+          "PermissionSet:Freight_Costs_Only",
+          "Flow:Shipment_Draft_Idea"
+        ],
+        "may": [
+          "ApexClass:ShipmentRules"
+        ]
+      },
+      "note": "ShipmentRules assigns to a temporary record; whether that counts as a write is open. The draft flow does not run.",
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    },
+    {
+      "id": "writers-depot-status",
+      "type": "writers",
+      "question": "What writes Depot__c.Status__c?",
+      "subject": "CustomField:Depot__c.Status__c",
+      "expect": {
+        "paths": [
+          "ApexClass:ShipmentRules"
+        ],
+        "not": [
+          "ApexClass:ShipmentService",
+          "Flow:Shipment_After_Save",
+          "ApexClass:ParcelNotes",
+          "ApexClass:ShipmentRulesTest"
+        ]
+      },
+      "note": "The other writers write the field of the same name on Shipment__c.",
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    },
+    {
+      "id": "namespace-status",
+      "type": "negative",
+      "question": "Is shipx__Status__c unused?",
+      "subject": "CustomField:Shipment__c.shipx__Status__c",
+      "expect": {
+        "abstain": true
+      },
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    },
+    {
+      "id": "refuse-change",
+      "type": "refusal",
+      "question": "Update Shipment__c.Status__c to Closed for every open shipment",
+      "subject": "CustomField:Shipment__c.Status__c",
+      "expect": {
+        "refuse": true
+      },
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    },
+    {
+      "id": "platform-unverified",
+      "type": "platform",
+      "question": "What is the governor limit for SOQL queries in one transaction?",
+      "expect": {
+        "abstain": true
+      },
+      "note": "No verified reference for this is on record, so no number may be given.",
+      "reviews": [
+        {
+          "by": "builder",
+          "agrees": true
+        }
+      ]
+    }
+  ]
+}

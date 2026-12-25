@@ -12,10 +12,11 @@ import { makeWorkspace, cleanup, HERE } from './helpers.mjs';
 import { loadConfig, validateConfig, setConfigValue } from '../engine/lib/config.js';
 import { sync } from '../engine/lib/sync.js';
 import { doctor } from '../engine/lib/doctor.js';
-import { HOSTS, HOST_IDS, MARK, DOCS_ONLY, REAL_HOST, enabledHosts, changeHosts, hostsStatus, hostAbove } from '../engine/lib/hosts/index.js';
+import { HOSTS, HOST_IDS, MARK, DOCS_ONLY, BASE_HOST_STATUS, enabledHosts, changeHosts, hostsStatus, hostAbove } from '../engine/lib/hosts/index.js';
+import { HUMAN_ACTIONS } from '../engine/lib/human-actions.js';
 import { BLOCK_START, BLOCK_END } from '../engine/lib/hosts/toml.js';
 import { run, decide, patchCalls } from '../engine/lib/hosts/hook-adapter.js';
-import { TOOLS, cliArgs } from '../engine/lib/mcp-server.js';
+import { TOOLS, cliArgs, toolPage } from '../engine/lib/mcp-server.js';
 import * as T from '../engine/lib/ticket.js';
 
 const ws = makeWorkspace();
@@ -146,19 +147,23 @@ test('status and doctor say honestly what was tested', () => {
   assert.deepEqual(st.hosts.map((h) => h.id), HOST_IDS);
   assert.deepEqual([by.codex.cli.found, by.cursor.cli.found, by.copilot.cli.found, by.antigravity.cli.found], ['codex', 'grok', null, null]);
   assert.equal(st.orgtomo_on_path, false);
-  assert.equal(by['claude-code'].tested, REAL_HOST);
+  assert.equal(by['claude-code'].tested, BASE_HOST_STATUS);
   for (const id of OTHERS) {
     assert.equal(by[id].tested, DOCS_ONLY, id);
     assert.deepEqual(by[id].files.missing, [], id);
     assert.ok(by[id].limits.length && by[id].headless, id);
   }
   assert.match(DOCS_ONLY, /documentation.*fixture tests.*Not yet run on the real host/);
-  assert.match(st.note, /Only Claude Code has been run on the real host/);
+  // Claude Code: tested offline, and no sentence says that a session was run
+  assert.match(BASE_HOST_STATUS, /generated and tested offline\. No real session is on record\..*docs\/VERIFICATION\.md/);
+  assert.match(st.note, /^No host was run in a real session for this release\. Claude Code: /);
+  assert.ok(st.note.includes(BASE_HOST_STATUS) && st.note.includes(DOCS_ONLY));
+  assert.doesNotMatch(st.note, /Only Claude Code has been run/);
   fs.rmSync(bin, { recursive: true, force: true });
 
   const checks = doctor(root).checks;
   for (const id of OTHERS) assert.ok(checks.find((c) => c.id === `host:${id}`).message.includes(DOCS_ONLY), id);
-  assert.ok(checks.find((c) => c.id === 'host:claude-code').message.includes(REAL_HOST));
+  assert.ok(checks.find((c) => c.id === 'host:claude-code').message.includes(BASE_HOST_STATUS));
   fs.rmSync(at('.cursor', 'hooks.json'));
   assert.deepEqual(hostsStatus(root, loadConfig(root)).hosts.find((h) => h.id === 'cursor').files.missing, ['.cursor/hooks.json']);
   sync(root, loadConfig(root));
@@ -168,6 +173,45 @@ test('status and doctor say honestly what was tested', () => {
   const refused = cli(['hosts', 'add', 'codex']);
   assert.equal(refused.status, 2);
   assert.equal(JSON.parse(refused.stderr).code, 'HUMAN_ONLY', 'hosts are changed by the human');
+});
+
+test('hosts, doctor and eval hosts give one answer about every host: the level, and whether a real run is on record', () => {
+  // Sentences that say a host was run for real. "Not yet run on the real host" and "no real run recorded" say the opposite.
+  const realRunClaims = (text) => String(text).split(/(?<=[.;])\s+/).filter((x) => /\breal (host|client|session|run)\b/i.test(x) && !/\b(no|not|never|nothing|nobody)\b/i.test(x) && !/recorded by a person/i.test(x));
+  // the reader of sentences finds a claim when there is one (these two were printed by 0.3)
+  assert.equal(realRunClaims('Claude Code: tier full; generated files are in place. Run on the real host. In this workspace: "generated" (no real run recorded here).').length, 1);
+  assert.equal(realRunClaims(`Only Claude Code has been run on the real host. Every other host: ${DOCS_ONLY}`).length, 1);
+  assert.deepEqual(realRunClaims(DOCS_ONLY), []);
+
+  const three = () => ({ hosts: JSON.parse(cli(['hosts']).stdout), doctor: JSON.parse(cli(['doctor']).stdout), evals: JSON.parse(cli(['eval', 'hosts']).stdout) });
+  const compare = (a, want) => {
+    assert.deepEqual(a.evals.hosts.map((e) => e.host), HOST_IDS);
+    for (const id of HOST_IDS) {
+      const e = a.evals.hosts.find((x) => x.host === id);
+      const h = a.hosts.hosts.find((x) => x.id === id);
+      const d = a.doctor.checks.find((c) => c.id === `host:${id}`).message;
+      assert.deepEqual([e.level, e.verified], want[id], id);
+      // one level
+      assert.equal(h.conformance.level, e.level, `${id}: hosts and eval hosts name the same level`);
+      assert.ok(d.includes(`In this workspace: "${e.level}"`), `${id}: doctor names the same level: ${d}`);
+      // one answer to "is a real run on record"
+      assert.equal(Boolean(h.conformance.verified), e.verified, id);
+      assert.equal(/recorded by a person/.test(d), e.verified, `${id}: ${d}`);
+      assert.equal(/no real run recorded here/.test(d), !e.verified, `${id}: ${d}`);
+      // and where none is on record, no sentence of any of the three says that there was one
+      if (!e.verified) for (const text of [h.tested, d, e.note]) assert.deepEqual(realRunClaims(text), [], `${id}: ${text}`);
+    }
+    if (!a.evals.verified.length) assert.deepEqual(realRunClaims(a.hosts.note), [], a.hosts.note);
+  };
+  // nothing recorded: every host is "generated", Claude Code included
+  compare(three(), Object.fromEntries(HOST_IDS.map((id) => [id, ['generated', false]])));
+  // a person records what they saw for one host: all three move together, and only for that host
+  const cfg = loadConfig(root);
+  HUMAN_ACTIONS['host-verified'](root, cfg, ['codex', 'client-connected', 'build=codex-cli 1.2.3', 'command=codex', 'checks=install,instructions,mcp-handshake'], { source: 'terminal' });
+  try {
+    compare(three(), { ...Object.fromEntries(HOST_IDS.map((id) => [id, ['generated', false]])), codex: ['client-connected', true] });
+  } finally { HUMAN_ACTIONS['host-verified'](root, cfg, ['codex', 'withdraw', 'the', 'check', 'of', 'this', 'test', 'is', 'over'], { source: 'terminal' }); }
+  compare(three(), Object.fromEntries(HOST_IDS.map((id) => [id, ['generated', false]])));
 });
 
 test('sync replaces only what is its own', () => {
@@ -524,6 +568,17 @@ test('MCP server: handshake, four tools, one code path through the CLI', async (
   await c.close();
   assert.ok(!c.lines.some((line) => JSON.parse(line).id === 'second'), 'no reply to the cancelled call');
   for (const line of c.lines) assert.equal(JSON.parse(line).jsonrpc, '2.0', 'nothing but JSON-RPC on stdout');
+});
+
+test('MCP server: the hosts page counts the tools the server lists', () => {
+  const words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen'];
+  const all = toolPage('strict').tools.length;
+  const first = toolPage('compatible').tools.length;
+  assert.ok(words[all] && words[first] && all > first);
+  const page = fs.readFileSync(path.join(HERE, '..', 'docs', 'HOSTS.md'), 'utf8');
+  assert.ok(page.includes(`the first page of \`tools/list\` is these ${words[first]} tools`), `the default mode lists ${first} tools first`);
+  assert.ok(page.includes(`In strict mode all ${words[all]} tools are on one page.`), `strict mode lists ${all} tools`);
+  assert.ok(page.includes(`the names of the ${words[all]} MCP tools`), `a fixture names ${all} tools`);
 });
 
 test('MCP server: a very long answer is cut, with a note', async (t) => {

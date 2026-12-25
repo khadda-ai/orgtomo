@@ -33,6 +33,9 @@ import { obsidianStatus, obsidianInstall } from './lib/obsidian.js';
 import { hostsStatus, changeHosts, hostAbove, host as hostInfo, HOST_IDS, DOCS_ONLY, REAL_HOST } from './lib/hosts/index.js';
 import { main as hostHook } from './lib/hosts/hook-adapter.js';
 import { serve as serveMcp } from './lib/mcp-server.js';
+import { COMMANDS } from './lib/commands/index.js';
+import { GATES } from './lib/gates.js';
+import { HUMAN_ACTIONS } from './lib/human-actions.js';
 import { exists, readJson, readText, sha256File, fail, OrgtomoError } from './lib/util.js';
 
 const argv = process.argv.slice(2);
@@ -111,7 +114,7 @@ function brainRetrieve(root, cfg, orgName, types) {
   let files = 0;
   const not_retrieved = [];
   for (const g of groups) {
-    const r = O.runSf(['project', 'retrieve', 'start', '--target-org', o.alias, ...g.flatMap((t) => ['--metadata', t]), '--wait', '60'], { cwd: dir });
+    const r = O.orgCall(root, cfg, o.name, 'retrieve', ['project', 'retrieve', 'start', '--target-org', o.alias, ...g.flatMap((t) => ['--metadata', t]), '--wait', '60'], { cwd: dir });
     if (r.ok) files += (r.result?.files || []).length;
     else not_retrieved.push({ types: g.length > 3 ? `${g.slice(0, 3).join(', ')} and ${g.length - 3} more` : g.join(', '), why: String(r.message).slice(0, 240) });
   }
@@ -148,9 +151,15 @@ async function run() {
   // Called by other hosts, not by people. Both must answer outside a workspace and with a broken configuration.
   if (cmd === 'hook') return hostHook(parseArgs(argv.slice(1)).opt.host);
   if (cmd === 'mcp') return serveMcp();
+  // A demo project is made in a new folder, so its command works where no workspace is.
+  if (cmd === 'demo') { const { default: demo } = await import('./lib/commands/demo.js'); return print(await demo({ root: null, cfg: null, sub, pos, opt, requireHuman })); }
   const root = requireWorkspace();
   if (cmd === 'doctor') return print(doctor(root, { orgs: argv.includes('--orgs') }));
-  const cfg = cmd === 'config' || cmd === 'sync' ? loadConfig(root) : requireConfig(root);
+  // A command of the registry is one word ("claim") or two ("brain freshness"); two words win.
+  const two = `${cmd} ${sub}`;
+  const extra = Object.hasOwn(COMMANDS, two) ? COMMANDS[two] : Object.hasOwn(COMMANDS, cmd) ? COMMANDS[cmd] : null;
+  const cfg = cmd === 'config' || cmd === 'sync' || extra?.noConfig ? loadConfig(root) : requireConfig(root);
+  if (extra) return print(await extra({ root, cfg, ...(Object.hasOwn(COMMANDS, two) ? { sub: pos[0], pos: pos.slice(1) } : { sub, pos }), opt, actor, argv, requireHuman, need, list, readInput: () => readInputJson(root, opt) }));
 
   switch (cmd) {
     case 'start': {
@@ -169,7 +178,7 @@ async function run() {
     case 'next': return print(T.next(root, cfg, need(sub, 'ticket key')));
     case 'submit': return print(T.submit(root, cfg, need(sub, 'ticket key'), need(pos[0], 'stage'), { actor }));
     case 'verify': return print(T.leadVerify(root, cfg, need(sub, 'ticket key'), need(pos[0], 'stage'), { claim: opt.claim, evidence: need(opt.evidence, '--evidence'), result: opt.result, note: opt.note === true ? '' : opt.note, actor }));
-    case 'block': return print(T.block(root, cfg, need(sub, 'ticket key'), { reason: [need(opt.reason, '--reason "<what failed and what would fix it>"'), ...pos].join(' '), actor, source: actor ? 'agent' : 'human' }));
+    case 'block': return print(T.block(root, cfg, need(sub, 'ticket key'), { reason: [need(opt.reason, '--reason "<what failed and what would fix it>"'), ...pos].join(' '), actor, source: actor ? 'agent' : 'human', kind: opt.kind && opt.kind !== true ? opt.kind : null }));
     case 'ticket': {
       const key = need(pos[0], 'ticket key');
       if (sub === 'open') return print({ ...T.summary(T.openTicket(root, cfg, { key, lite: Boolean(opt.lite) })), next: `orgtomo next ${key}` });
@@ -243,18 +252,25 @@ async function run() {
       if (sub === 'backup') { const k = need(pos[0], 'ticket key'); return print(forTicket(root, cfg, k, 'org backup', () => O.backup(root, cfg, { key: k, refs: pos.slice(1), actor }))); }
       if (sub === 'deploy') {
         if (actor && !['builder', 'human'].includes(actor)) fail('Only the Builder deploys to the build org.', 'WRONG_ACTOR');
-        return print(O.deploy(root, cfg, { key: need(pos[0], 'ticket key'), paths: pos.slice(1), checkOnly: Boolean(opt.check), tests: list(opt.test), actor, ticket: ticketOf(root, pos[0]) }));
+        try { return print(O.deploy(root, cfg, { key: need(pos[0], 'ticket key'), paths: pos.slice(1), checkOnly: Boolean(opt.check), tests: list(opt.test), actor, ticket: ticketOf(root, pos[0]) })); } catch (e) {
+          // A deploy whose end is not known, that landed in part, or that left the org different from what was sent is not something an
+          // agent retries: the ticket waits for a human at once.
+          if (e instanceof OrgtomoError && ['DEPLOY_UNCERTAIN', 'DEPLOY_PARTIAL', 'READBACK_MISMATCH', 'BACKUP_MISMATCH'].includes(e.code)) { try { T.block(root, cfg, pos[0], { reason: e.message, actor, source: 'engine', kind: 'infra' }); } catch { /* already blocked */ } }
+          throw e;
+        }
       }
       if (sub === 'apex-run') return print(O.apexRun(root, cfg, { org: need(pos[0], 'org'), file: need(opt.file, '--file'), key, actor }));
       if (sub === 'test') return print(O.apexTest(root, cfg, { org: need(pos[0], 'org'), classes: list(opt.class), tests: list(opt.test), key, actor }));
       if (sub === 'canary') return print(O.canary(root, cfg, need(pos[0], 'org')));
+      if (sub === 'read') return print(O.observeRecord(root, cfg, { org: need(pos[0], 'org'), object: need(pos[1], 'object'), id: need(pos[2], 'record id'), fields: list(opt.field).flatMap((x) => String(x).split(',')).map((x) => x.trim()).filter(Boolean), key, actor, persona: opt.as && opt.as !== true ? opt.as : null, before: opt.before && opt.before !== true ? opt.before : null }));
+      if (sub === 'login') { requireHuman('orgtomo org login'); return print(O.login(root, cfg, need(pos[0], 'org'))); }
       break;
     }
     case 'brain': {
       if (sub === 'build') return print(B.buildBrain(root, cfg, pos[0] || cfg.pipeline.brain_base));
       // ---- the org graph: every answer starts with counts; add --ticket <KEY> to record an answer as evidence
       if (['find', 'card', 'links', 'neighbors', 'runs-on', 'impact', 'unknowns', 'health', 'map', 'witness', 'xray', 'graph-tests'].includes(sub)) {
-        const orgName = pos[0] && cfg.orgs.orgs?.[pos[0]] ? pos.shift() : B.packOrg(root, cfg);
+        const orgName = pos[0] && Object.hasOwn(cfg.orgs.orgs || {}, pos[0]) ? pos.shift() : B.packOrg(root, cfg);
         const cap = Math.max(1, Math.min(Number(opt.limit) || (sub === 'links' ? 30 : 25), 500));
         const asEvidence = (answer, summary) => {
           if (!opt.ticket || opt.ticket === true) return answer;
@@ -265,7 +281,7 @@ async function run() {
         if (sub === 'card') { const a = G.card(root, orgName, need(pos[0], 'component (Type:Name)')); return print(asEvidence(a, `${a.ref} in the org graph of ${orgName} (built ${String(a.built_at).slice(0, 10)})`)); }
         if (sub === 'links') { const a = G.links(root, orgName, need(pos[0], 'component (Type:Name)'), { dir: opt.dir === 'in' || opt.dir === 'out' ? opt.dir : 'both', kind: opt.kind === true ? undefined : opt.kind, limit: cap, offset: Number(opt.offset) || 0 }); return print(asEvidence(a, `${a.shown} of ${a.total} link(s) of ${a.ref} from the org graph of ${orgName}`)); }
         if (sub === 'neighbors') return print(G.neighborhood(root, orgName, need(pos[0], 'component (Type:Name)'), { limit: cap }));
-        if (sub === 'runs-on') { const a = G.runsOn(root, orgName, need(pos[0], 'object'), pos[1] || 'update'); return print(asEvidence(a, `What runs on ${a.object} (${a.event}) per the org graph of ${orgName}: ${a.steps.reduce((n, s) => n + s.items.length, 0)} component(s) in ${a.steps.length} step(s)`)); }
+        if (sub === 'runs-on') { const a = G.runsOn(root, orgName, need(pos[0], 'object'), pos[1] || 'update'); return print(asEvidence(a, `What runs on ${a.object} (${a.event}) per the org graph of ${orgName}: ${a.components} component(s) run in ${a.steps.length} step(s); ${a.not_running} more are configured and do not run; the status of ${a.status_not_known} is not known`)); }
         if (sub === 'impact') {
           const a = G.impact(root, orgName, need(pos[0], 'component (Type:Name)'), { depth: opt.depth === true ? undefined : opt.depth, kinds: opt.kind === true ? undefined : opt.kind });
           const shown = opt.detail ? a : { ...a, levels: a.levels.map((l) => (l.length > cap ? [...l.slice(0, cap), { more: l.length - cap, hint: 'add --detail or --limit <n> to see all' }] : l)), tests: a.tests.length > cap ? [...a.tests.slice(0, cap), { more: a.tests.length - cap }] : a.tests };
@@ -343,12 +359,16 @@ async function run() {
     case 'handoff': {
       const key = need(pos[0], 'ticket key');
       if (sub === 'pack') return print(buildPack(root, cfg, key));
+      if (sub === 'confirm-failure') return print(T.confirmTargetFailure(root, cfg, key, { actor }));
+      if (sub === 'target-only') return print(T.targetOnlyFailure(root, cfg, key, { reason: [opt.reason === true ? '' : opt.reason || '', ...pos.slice(1)].join(' ').trim(), actor, ...(opt.kind && opt.kind !== true ? { kind: String(opt.kind) } : {}) }));
+      if (sub === 'status') { const t = T.loadTicket(root, key); return print({ ticket: key, stage: t.stage, status: t.status, waiting_for: t.await || null, delivery: T.deliveryOf(cfg, t) }); }
       if (sub === 'parity') {
         const t = T.loadTicket(root, key);
         const target = t.handoff?.targets[t.handoff.index] || fail(`Ticket ${key} is not in handoff.`);
         if (target.status !== 'deployed') fail(`The human has not confirmed the deploy to ${target.org} yet (/orgtomo:deployed ${target.org} ${key}).`);
         const build = readJson(path.join(layout(root).ticketDir(key), '04-build.json'));
-        const result = forTicket(root, cfg, key, 'handoff parity', () => O.parity(root, cfg, { key, org: target.org, components: build.components, actor }));
+        const plan = readJson(path.join(layout(root).ticketDir(key), '03-plan.json'), {});
+        const result = forTicket(root, cfg, key, 'handoff parity', () => O.parity(root, cfg, { key, org: target.org, components: build.components, prerequisites: plan.prerequisites || [], actor }));
         return print({ ...result, ...T.recordParity(root, cfg, key, result) });
       }
       break;
@@ -363,13 +383,12 @@ async function run() {
         const retro = readJson(path.join(layout(root).ticketDir(key), '09-retro.json'), null) || fail('09-retro.json not found.');
         const errors = validateContract(retro, 'retro');
         if (errors.length) fail(`09-retro.json is not valid:\n- ${errors.join('\n- ')}`, 'BAD_CONTRACT');
-        const known = new Set(L.listObservations(root).map((o) => o.id));
-        const unknown = [...retro.went_well, ...retro.went_wrong, ...retro.lessons].flatMap((x) => x.observations).filter((id) => !known.has(id));
-        if (unknown.length) fail(`These are not recorded observations: ${[...new Set(unknown)].join(', ')}. A retro may cite only what the engine recorded.`, 'NO_EVIDENCE');
+        const cited = GATES.lessonsEvidence({ root, contract: retro }); // the lessons-evidence gate
+        if (!cited.ok) fail(`These are not recorded observations: ${[...new Set(cited.details.map((d) => d.split(' ')[0]))].join(', ')}. A retro may cite only what the engine recorded.`, 'NO_EVIDENCE');
         const stored = L.proposeLessons(root, cfg, retro.lessons, { by: 'coach' });
         const t = T.loadTicket(root, key);
         (t.stages.close ||= { status: 'pending', attempts: 0 }).retro_done = true;
-        fs.writeFileSync(layout(root).ticketState(key), JSON.stringify(t, null, 2) + '\n');
+        T.persist(root, t);
         sync(root, cfg);
         return print({ stored: stored.map((l) => ({ id: l.id, agent: l.agent, status: l.status, approved_by: l.approved_by })), next: `orgtomo next ${key}` });
       }
@@ -419,13 +438,14 @@ async function run() {
       if (sub === 'hold') return print(T.human.hold(root, cfg, need(key, 'ticket key'), { note }));
       if (sub === 'resume') return print(T.human.resume(root, cfg, need(key, 'ticket key'), { note, ...src }));
       if (sub === 'answer') return print(T.human.answer(root, cfg, need(key, 'ticket key'), { id: /^(Q\d+|repro)$/i.test(others[0] || '') ? others[0] : '', note: others.slice(/^(Q\d+|repro)$/i.test(others[0] || '') ? 1 : 0).join(' '), ...src }));
-      if (sub === 'deployed') return print(T.human.deployed(root, cfg, need(key, 'ticket key'), { org: others[0], ...src }));
+      if (sub === 'deployed') return print(T.human.deployed(root, cfg, need(key, 'ticket key'), { org: others[0], reference: [opt.ref === true ? '' : opt.ref || '', ...others.slice(1)].join(' ').trim(), ...src }));
       if (sub === 'feedback') return print(T.human.feedback(root, cfg, key, { kind: others[0], agent: others[1], note: others.slice(2).join(' ') }));
       if (sub === 'restore') return print(O.restore(root, cfg, { key: need(key, 'ticket key') }));
       if (sub === 'canary') return print(recordCanary(root, getOrg(cfg, need(others[0], 'org')).name, need(others[1], 'blocked|enabled'), 'human', 'stated by the human'));
       if (sub === 'org-changed') return print(O.verifyOrg(root, cfg, getOrg(cfg, need(others[0], 'org')).name, { accept: true }));
       if (sub === 'discover-answer') return print(D.answerQuestion(root, cfg, getOrg(cfg, need(others[0], 'org')).name, need(others[1], 'question id'), others.slice(2).join(' ')));
       if (sub === 'lesson') { const r = L.setLessonStatus(root, need(others[1], 'lesson id'), others[0] === 'approve' ? 'approved' : 'retired'); sync(root, cfg); return print(r); }
+      if (Object.hasOwn(HUMAN_ACTIONS, sub || '')) return print(await HUMAN_ACTIONS[sub](root, cfg, pos, { source: 'terminal' }));
       if (sub === 'model') {
         const [agent, model, effort] = others;
         if (model && !EFFORTS.includes(model)) setConfigValue(root, 'agents', `agents.${agent}.model`, model);

@@ -48,8 +48,18 @@ test('control panel API', async () => {
     assert.equal(detail.next.awaiting, 'approval');
     assert.ok(detail.reports.some((r) => r.name === 'verify-understand.md'));
 
-    assert.equal((await call('/api/action', { body: { verb: 'reject', key: 'UI-1', note: '' } })).status, 400, 'a rejection needs a reason');
-    assert.equal((await call('/api/action', { body: { verb: 'approve', key: 'UI-1' } })).json.ok, true);
+    // a decision about a ticket goes to the route that checks what the screen showed; the older route takes none
+    const old = await call('/api/action', { body: { verb: 'approve', key: 'UI-1' } });
+    assert.deepEqual([old.status, old.json.code], [400, 'USE_DECISION_ROUTE']);
+    assert.equal(T.loadTicket(root, 'UI-1').stage, 'understand', 'nothing was approved through the older route');
+    const fresh = (await call('/api/state')).json;
+    const seen = fresh.tickets.find((t) => t.key === 'UI-1').seen;
+    const decide = (body) => call(`/api/p/${fresh.project}/human`, { body, headers: { origin: `http://127.0.0.1:${port}` } });
+    assert.equal((await decide({ verb: 'reject', key: 'UI-1', note: '', seen })).status, 400, 'a rejection needs a reason');
+    assert.equal((await decide({ verb: 'approve', key: 'UI-1' })).status, 409, 'a decision that does not say what the screen showed is refused');
+    assert.equal((await decide({ verb: 'approve', key: 'UI-1', seen: { ...seen, digest: 'aaaaaaaaaaaaaaaaaaaaaaaa' } })).status, 409, 'an approval of another output than the one that waits is refused');
+    assert.equal(T.loadTicket(root, 'UI-1').stage, 'understand');
+    assert.equal((await decide({ verb: 'approve', key: 'UI-1', seen })).json.ok, true);
     assert.equal(T.loadTicket(root, 'UI-1').stage, 'repro');
     assert.match(fs.readFileSync(path.join(root, '.orgtomo/state/approvals.jsonl'), 'utf8'), /"source":"ui"/);
 

@@ -23,7 +23,7 @@ import { loadCatalogue, effortsFor, resolveModel, refreshModels, modelOptions } 
 import { renderStagePage } from '../engine/lib/pages.js';
 import { renderMcp } from '../engine/lib/sync.js';
 import { doctor } from '../engine/lib/doctor.js';
-import { buildPack } from '../engine/lib/deploypack.js';
+import { driver } from './fixtures/delivery.mjs';
 
 const cli = (root, args, { env = {}, input } = {}) => spawnSync('node', [path.join(HERE, '..', 'engine', 'cli.js'), ...args], { encoding: 'utf8', cwd: root, input, env: { ...process.env, ORGTOMO_WORKSPACE: root, ...env } });
 const ticketJson = (extra = {}) => ({ title: 'Escalation reason wrong for medium cases', type: 'bug', description: 'Medium cases get Auto. The field is Escalation_Reason__c.', acceptance_criteria: [{ id: 'AC1', text: 'Only High gets Auto.' }], source: { tool: 'test', fetched_at: '2026-11-19T10:00:00Z' }, ...extra });
@@ -31,8 +31,8 @@ const ticketJson = (extra = {}) => ({ title: 'Escalation reason wrong for medium
 function ticketAt(ws, key, stage) {
   T.openTicket(ws.root, ws.cfg, { key });
   T.importTicket(ws.root, ws.cfg, key, ticketJson());
-  const f = ws.L.ticketState(key);
-  fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, 'utf8')), stage }));
+  // The state file is a read model since 0.4; a test puts a ticket into a stage through the engine.
+  T.persist(ws.root, { ...T.loadTicket(ws.root, key), stage });
 }
 
 test('a retrieve goes through a staging folder inside the sfdx project, as the real CLI demands', () => {
@@ -73,13 +73,13 @@ test('the data guard stops new addresses, not text the component already had', (
     assert.equal(scanText(fs.readFileSync(path.join(root, cls), 'utf8'), cfg.safety).length, 1, 'a plain scan sees the old address');
     assert.equal(newFindings(root, cfg, 'DAT-1', path.join(root, cls)).length, 0, 'compared with the backup it is not new');
     assert.equal(O.deploy(root, cfg, { key: 'DAT-1', paths: [cls], actor: 'builder', ticket: T.loadTicket(root, 'DAT-1') }).ok, true);
-    fs.appendFileSync(path.join(root, cls), '// ask jane.roe@client.org\n');
+    fs.appendFileSync(path.join(root, cls), '// ask jane.roe@client.example\n');
     assert.throws(() => O.deploy(root, cfg, { key: 'DAT-1', paths: [cls], actor: 'builder', ticket: T.loadTicket(root, 'DAT-1') }), /Data guard/);
     // the Write tool: editing a file keeps what it had and refuses what is new
     const hook = (content) => handle({ hook_event_name: 'PreToolUse', cwd: root, tool_name: 'Write', agent_type: 'builder', tool_input: { file_path: path.join(root, cls), content } })?.hookSpecificOutput?.permissionDecision || 'none';
     fs.writeFileSync(path.join(root, cls), 'public class CaseService { /* helpdesk@product.example */ }\n');
     assert.equal(hook('public with sharing class CaseService { /* helpdesk@product.example */ }\n'), 'none');
-    assert.equal(hook('public class CaseService { /* someone.else@client.org */ }\n'), 'deny');
+    assert.equal(hook('public class CaseService { /* someone.else@client.example */ }\n'), 'deny');
   } finally { cleanup(ws); }
 });
 
@@ -91,10 +91,10 @@ test('blocked: a broken tool stops the ticket with a reason instead of pushing a
     const stop = () => handle({ hook_event_name: 'Stop', cwd: root, agent_type: 'tomo-lead' });
     assert.equal(stop().decision, 'block', 'a running ticket keeps the Lead going');
     assert.throws(() => T.block(root, cfg, 'BLK-1', { reason: 'short' }), /Give the reason/);
-    T.block(root, cfg, 'BLK-1', { reason: 'Backup failed: the CLI refused the output folder. Ask jane.roe@client.org.', actor: 'baseline' });
+    T.block(root, cfg, 'BLK-1', { reason: 'Backup failed: the CLI refused the output folder. Ask jane.roe@client.example.', actor: 'baseline' });
     const t = T.loadTicket(root, 'BLK-1');
     assert.equal(t.status, 'blocked');
-    assert.ok(!t.await.reason.includes('jane.roe@client.org'), 'the reason is redacted');
+    assert.ok(!t.await.reason.includes('jane.roe@client.example'), 'the reason is redacted');
     const n = T.next(root, cfg, 'BLK-1');
     assert.equal(n.awaiting, 'blocked');
     assert.equal(n.do[0].who, 'human');
@@ -153,12 +153,12 @@ test('the Lead can import any ticket text: standard input, quoted here-document'
 
 test('masking keeps the shape of an address and misses no broken one', () => {
   const safety = { allowed_emails: ['tester@example.com'], allowed_phones: [] };
-  assert.equal(maskAddress('john.smith@.dept.uni.edu'), 'j***.s***@.d***.u***.edu');
-  assert.equal(maskAddress('x.@y.edu'), 'x***.@y***.edu', 'the dot before the @ stays visible');
-  for (const broken of ['someone@.dept.example.edu', 'tester@example..com', '.tester@example.com', 'tester.@example.com', 'te..ster@example.com']) {
+  assert.equal(maskAddress('john.smith@.dept.uni.example'), 'j***.s***@.d***.u***.example');
+  assert.equal(maskAddress('x.@y.example'), 'x***.@y***.example', 'the dot before the @ stays visible');
+  for (const broken of ['someone@.dept.example.org', 'tester@example..com', '.tester@example.com', 'tester.@example.com', 'te..ster@example.com']) {
     assert.equal(scanText(`cc: ${broken}`, safety).length, 1, `seen as an address: ${broken}`);
   }
-  const text = redactInside('Customer wrote from maria.lopez@.iae.example.ar yesterday.', safety);
+  const text = redactInside('Customer wrote from maria.lopez@.iae.uni.example yesterday.', safety);
   assert.ok(!text.includes('maria') && !text.includes('lopez') && text.includes('@.i***'), text);
   assert.equal(scanText(text, safety).length, 0, 'a masked address is not flagged again');
   // broken variants of an allowed address are a setting, off by default
@@ -186,7 +186,7 @@ test('a shell command that writes a file follows the same ownership rules as the
     assert.equal(sh('cd vault/tickets/SHW-1 && echo done > 03-plan.json', 'tester'), 'deny', 'a cd does not hide the target');
     assert.equal(sh('echo note > vault/tickets/SHW-1/work/notes.txt', 'tester'), 'allow');
     assert.equal(sh('echo x > /dev/null 2>&1', 'tester'), 'allow');
-    assert.equal(sh('echo "mail jane.roe@client.org" > vault/tickets/SHW-1/work/notes.txt', 'tester'), 'deny', 'the data guard reads what is written');
+    assert.equal(sh('echo "mail jane.roe@client.example" > vault/tickets/SHW-1/work/notes.txt', 'tester'), 'deny', 'the data guard reads what is written');
     assert.equal(checkWrite(path.join(root, 'vault/tickets/SHW-1/01-understanding.html'), ctx('analyst')).decision, 'deny', 'stage pages are built by the engine');
   } finally { cleanup(ws); }
 });
@@ -316,7 +316,7 @@ test('the plan names its regression tests and records its self-review; unconfirm
     assert.match(JSON.parse(cli(root, ['baseline', 'check', 'PLN-1']).stdout).errors.join(' '), /CaseServiceTest is named in the plan's regression_tests and was not run/);
     // a strict workspace refuses unconfirmed documentation outright
     setConfigValue(root, 'safety', 'docs.require_verified', true);
-    const t = T.loadTicket(root, 'PLN-1'); t.status = 'running'; t.await = null; t.stages.plan = { status: 'pending', attempts: 0 }; fs.writeFileSync(ws.L.ticketState('PLN-1'), JSON.stringify(t));
+    const t = T.loadTicket(root, 'PLN-1'); t.status = 'running'; t.await = null; t.stages.plan = { status: 'pending', attempts: 0 }; T.persist(root, t);
     r = T.submit(root, loadConfig(root), 'PLN-1', 'plan', { actor: 'planner' });
     assert.match(why('evidence'), /could not be confirmed by fetching the page/);
   } finally { cleanup(ws); }
@@ -372,10 +372,10 @@ test('business discovery: areas and questions from the engine, process notes che
     // only the human answers, and the answer survives the next run
     assert.equal(JSON.parse(cli(root, ['discover', 'answer', 'uat', id, 'x'], { env: { ORGTOMO_ACTOR: 'cartographer' } }).stderr).code, 'ERROR');
     assert.equal(checkBash(`orgtomo discover answer uat ${id} support`, { cfg, root, agent: 'cartographer' }).decision, 'deny');
-    D.answerQuestion(root, cfg, 'uat', id, 'Customer support. Owned by the support team; ask jane.roe@client.org.');
+    D.answerQuestion(root, cfg, 'uat', id, 'Customer support. Owned by the support team; ask jane.roe@client.example.');
     D.runDiscovery(root, cfg, 'uat');
     const kept = D.discoverState(root, 'uat').questions.find((x) => x.id === id);
-    assert.ok(kept.status === 'answered' && !kept.answer.includes('jane.roe@client.org'));
+    assert.ok(kept.status === 'answered' && !kept.answer.includes('jane.roe@client.example'));
     // the Cartographer writes one note; every statement is linked, or marked
     const next = D.nextDomain(root, cfg, 'uat');
     assert.equal(next.write, `vault/orgs/uat/business/processes/${next.slug}.md`);
@@ -448,21 +448,32 @@ test('doctor --orgs proves a real retrieve, and says where plugins and telemetry
 
 test('after a human deploy: an inactive flow is reported, and the pack carries the after-deploy and data-change lists', () => {
   const ws = makeWorkspace();
-  const { root, cfg } = ws;
+  const { root } = ws;
   try {
-    ticketAt(ws, 'AFT-1', 'handoff');
+    // Since 0.4 a pack is made only from work that went through the stages, so this ticket is driven there for real.
     const flow = 'source/dev/force-app/main/default/flows/Case_AfterSave_Notify_Owner.flow-meta.xml';
-    const comps = [{ ref: 'Flow:Case_AfterSave_Notify_Owner', path: flow, change: 'modify' }];
-    fakeState(ws, { queries: { 'FROM Flow': [{ Definition: { DeveloperName: 'Case_AfterSave_Notify_Owner' }, VersionNumber: 4, Status: 'Draft' }] } });
-    const par = O.parity(root, cfg, { key: 'AFT-1', org: 'uat', components: comps });
-    assert.equal(par.ok, true, 'the content matches');
-    assert.match(par.warnings[0], /newest version in uat \(v4\) is Draft, not Active/);
-    writeOut(ws, 'AFT-1', '04-build', { key: 'AFT-1', components: comps, deviations: [], deploy: { org: 'dev', evidence: 'E001' }, unit_tests_added: [], claims: [] });
-    writeOut(ws, 'AFT-1', '03-plan', { manual_steps: [], rollback: 'Redeploy the backup.', data_changes: [{ org: 'uat', what: 'Clear the reason on Medium cases stamped by mistake', records: 'open Cases, Priority Medium, reason Auto' }] });
-    const t = T.loadTicket(root, 'AFT-1'); t.handoff = { index: 0, targets: [{ org: 'uat', tool: 'blue-canvas', retest: true, status: 'pending' }] }; fs.writeFileSync(ws.L.ticketState('AFT-1'), JSON.stringify(t));
-    const pack = buildPack(root, cfg, 'AFT-1');
+    const cls = 'source/dev/force-app/main/default/classes';
+    const d = driver(ws, 'AFT-1', { type: 'feature' });
+    d.open(); d.understand(); d.repro();
+    d.plan({ more: {
+      components: [{ ref: 'ApexClass:CaseService', change: 'modify', what: 'limit the rule to High priority', why: 'Needed for AC1' }, { ref: 'ApexClass:CaseServiceTest', change: 'modify', what: 'add a test', why: 'Needed for AC1' }, { ref: 'Flow:Case_AfterSave_Notify_Owner', change: 'modify', what: 'reword the description', why: 'Needed for AC1' }],
+      order: ['ApexClass:CaseService', 'ApexClass:CaseServiceTest', 'Flow:Case_AfterSave_Notify_Owner'],
+      data_changes: [{ org: 'uat', what: 'Clear the reason on Medium cases stamped by mistake', records: 'open Cases, Priority Medium, reason Auto' }],
+    } });
+    d.build({ refs: ['Flow:Case_AfterSave_Notify_Owner'], paths: [flow], more: { components: [{ ref: 'ApexClass:CaseService', path: `${cls}/CaseService.cls`, change: 'modify' }, { ref: 'ApexClass:CaseServiceTest', path: `${cls}/CaseServiceTest.cls`, change: 'modify' }, { ref: 'Flow:Case_AfterSave_Notify_Owner', path: flow, change: 'modify' }] },
+      edit: () => fs.writeFileSync(path.join(root, flow), fs.readFileSync(path.join(root, flow), 'utf8').replace('<description>', '<description>Reworded. ')) });
+    d.test(); d.review();
+    const pack = d.pack();
     assert.match(fs.readFileSync(path.join(root, pack.dir, 'AFTER-DEPLOY.md'), 'utf8'), /active on the version you just deployed.*`Case_AfterSave_Notify_Owner`/);
     const data = fs.readFileSync(path.join(root, pack.dir, 'DATA-CHANGES.md'), 'utf8');
     for (const part of ['Pre-check', 'Snapshot', 'Dry run', 'Commit', 'Read-back', 'Rollback']) assert.ok(data.includes(`- [ ] ${part}`), part);
+    // the human deploys; the flow arrives as version 4 and nobody activates it
+    d.deployed('uat');
+    fakeState(ws, { flow_versions: { 't-uat': { Case_AfterSave_Notify_Owner: [{ VersionNumber: 4, Status: 'Draft' }] } } });
+    const par = d.parity('uat');
+    assert.ok(par.rows.every((r) => r.status === 'same'), 'the content matches');
+    // 0.3 reported this as a warning and went on. Since 0.4 the ticket waits: the change does not run in the target.
+    assert.equal(par.hold, 'PARITY_HOLD');
+    assert.match(par.problems[0], /Flow Case_AfterSave_Notify_Owner: version 4 arrived in uat and is Draft\. No version is active/);
   } finally { cleanup(ws); }
 });

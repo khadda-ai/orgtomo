@@ -44,8 +44,18 @@ flowchart TB
 
 | Block | Where | Job |
 |---|---|---|
+| Store | `engine/lib/store.js`, `ticketstore.js`, `migrate.js`, `scope.js` | One local database per workspace (ticket state, receipts, claims, decisions, effects, usage); the upgrade from 0.3 and the way back; which project a workspace is ([MIGRATION.md](MIGRATION.md)) |
+| Org boundary | `engine/lib/binding.js`, `sfcli.js`, `prodread.js`, `leases.js`, `effects.js` | Which real org and user an org name is; a check of that before every call; production access; one writer per org; actions written down before they are taken |
+| Claims | `engine/lib/receipts.js`, `claims.js`, `acceptance.js`, `decisions.js` | Receipts with their stored results; checks the engine makes itself (PASS, FAIL, HOLD) and what each rests on; versions of the requirement; decisions of people, bound to the text they were given for |
+| Routes and repair | `engine/lib/routes.js`, `repair.js` | Which stages a question, a bug, a feature and a configuration change take; one repair count per ticket |
+| Build checks | `engine/lib/behavior.js`, `conventions.js`, `sfchecks.js`, `apexscan.js` | The build compared with what was approved; the project's own rules; platform rules by API version |
+| Test matrix | `engine/lib/qamatrix.js`, `localtests.js` | The cases a change has to be tested with, the probes it needs, the record of each test run, component tests on this machine |
+| Snapshots | `engine/lib/snapshots.js`, `snapshot-store.js`, `snapshot-inbox.js` | What an org said, as generations; changes reported since; how fresh a fact is ([ORG-MAP.md](ORG-MAP.md)) |
+| Answers | `engine/lib/answers.js` | Read-only questions about an org, answered with facts that have a source ([ANSWERS.md](ANSWERS.md)) |
+| Browser journeys | `engine/lib/browser/` | Checked browser sessions, pinned journeys, recovery, the proof filter ([BROWSER.md](BROWSER.md)) |
+| Sources and readers | `engine/lib/connectors/`, `intent.js`, `views.js`, `i18n/` | Read-only source adapters, decisions from notes, one result per reader in three languages ([KNOWLEDGE.md](KNOWLEDGE.md)) |
 | Runner | `engine/lib/ticket.js` | Ticket state, `next`, `submit`, Lead verification, loops, escalation, handoff, human actions |
-| Gates | `engine/lib/gates.js` | Twenty-five checks that read contracts, evidence, source files and the Brain index |
+| Gates | `engine/lib/gates.js` | Thirty-six checks that read contracts, evidence, claims, source files and the Brain index |
 | Evidence | `engine/lib/evidence.js` | Append-only ledger per ticket |
 | Org access | `engine/lib/org.js` | Query (masked), retrieve, backup, deploy, Apex, tests, canary, parity, sandbox check |
 | Guards | `engine/lib/guards/` | Shell policy, write guard, data guard, MCP guard |
@@ -60,6 +70,7 @@ flowchart TB
 | Deploy packs | `engine/lib/deploypack.js` | Package, instructions per tool, checklist |
 | Sync | `engine/lib/sync.js` | Generates `.claude/agents`, `.claude/skills`, `.claude/settings.json`, `.mcp.json`, `AGENTS.md`, and the files of every other enabled host |
 | Control panel | `engine/lib/ui-server.js`, `engine/ui/` | Local web UI for the human |
+| Operations | `engine/lib/usage.js`, `budget.js`, `retention.js`, `export.js`, `engine/lib/evals/` | Usage counters and the budget of a ticket; retention; export, revoke and deletion of a project; the journey benchmark with its release rule; what blocks a release ([OPERATIONS.md](OPERATIONS.md)) |
 
 The engine is plain Node.js (ES modules, JSDoc types) with no build step and no runtime dependencies beyond one vendored YAML library.
 
@@ -85,9 +96,44 @@ Claude Code ignores `hooks`, `mcpServers` and `permissionMode` on agents that sh
 | Gates pass | Lead check (if required), approval (if required), next stage |
 | Gates fail | Same agent fixes exactly the listed points; after `attempts.max` failures the ticket stops |
 | A gate needs the human (blocking question, bug not reproduced) | Ticket waits for `/orgtomo:answer`; not counted as a mistake |
-| Output is valid and says "tests failed" or "changes needed" | Loop back to plan; after `loop.max` loops (hard cap 3) the ticket stops with `escalation.md` |
+| Output is valid and says "tests failed" or "changes needed", and the engine can see the failure | One repair is used and the work goes back to the plan. A ticket has at most two repairs (`loop.max`: 0, 1 or 2). The third failure stops the ticket with `escalation.md` |
+| Output says "failed", and it is not a failed expectation (missing test data, no access, the target runs another version, nothing the engine could verify) | The ticket waits with the kind of the block. No repair is used and nothing loops by itself |
 | Lead finds a mismatch | Stage fails; recorded as a mistake of the owning agent |
 | A tool, a login or an org is broken | The ticket is `blocked` with the reason (`orgtomo block`, or the engine after the same command fails twice). Not an attempt, not a mistake; the human resumes it. |
+
+## Routes
+
+What a ticket is decides the stages it goes through. The route is set when the ticket is imported and belongs to the ticket's state. Only a human changes it (`orgtomo human reroute`).
+
+| Route | Stages | What is special |
+|---|---|---|
+| question | open, ask, done | Read, check, explain, finish. The answer separates configuration facts, observed runs, candidates and suggestions, and names what it could not see. Nothing can be backed up, deployed or run for a question |
+| bug | open, understand, repro, plan, build, test, review, handoff, close, done | The failure is shown before anything is planned: the expected behaviour is asserted and the engine's check says FAIL, twice, as the user the ticket is about. The cause is a statement of its own and may be "not confirmed yet" |
+| feature | the same stages | The repro stage records how the org behaves today. No failure is asked for, and none may be made up |
+| config | the same stages | Like a feature. A narrow low-risk change (a label, a help text, a picklist value, a layout) may take the lite path. Access, automation, integration and anything that is removed always take the full path |
+
+A stage in `stages.yaml` may name its routes (`routes: [question]`). A stage without that key belongs to every route except question.
+
+## The repair meter
+
+One count per ticket, from zero to at most two, for everything that can send a ticket back: a failed test in the build org, changes the reviewer asks for, and a failure in a target org after a human deploy.
+
+- Every failure has a key (ticket, stage, build, target, result). The same failure reported twice gets the recorded decision back and is charged once.
+- A failure in a target org uses a repair only after the build org shows the same failure on the same build (`orgtomo handoff confirm-failure`). If only the target shows it, that is a difference between the orgs: the ticket waits, no repair is used and no code is changed (`orgtomo handoff target-only`).
+- After a repair the work is built again in the build org, a new deploy pack is made and a human deploys again. The team never changes a target org.
+- A human who resumes a ticket keeps the count. After the limit there is no further build by the team. Only a new line of work that a human opens after an adopted change of the requirement starts from zero (`orgtomo human new-line`); the old line stays on record.
+- `orgtomo repair status <KEY>` shows the count, every decision and the lines of work.
+
+## Approvals and requirement revisions
+
+When the understanding passes its gates the engine records the requirement as a revision with a digest (criteria, exclusions, allowed effects). An approval is recorded for one stage output with one digest, at one revision, by one person:
+
+- an output that changed after its gates passed is not approved; it goes back to its author
+- a page that shows an older version cannot approve a newer one
+- when the owner adopts a changed requirement, the approvals given for the old text end, the engine's checks of the changed criteria are withdrawn and the work goes back (to the plan when the new wording is known, to the understanding when it is not)
+- `pipeline.yaml` may list who approves (`approvers`). An approval by somebody who is not on the list any more does not stand
+
+"The human" is the user of this machine (the operating-system account). That is local identity, not proof of who typed.
 
 ## Hooks used
 

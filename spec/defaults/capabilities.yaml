@@ -37,6 +37,11 @@ capabilities:
       - mcp__playwright__browser_evaluate
       - mcp__playwright__browser_run_code_unsafe
       - mcp__playwright__browser_file_upload
+      # the same for Claude in Chrome (opt-in, safety.yaml); the engine also keeps its own list of the tools that are open there
+      - mcp__claude-in-chrome__javascript_tool
+      - mcp__claude-in-chrome__file_upload
+      - mcp__claude-in-chrome__upload_image
+      - mcp__claude-in-chrome__request_credentials
   meetings.read:
     provider: granola
     tools:
@@ -55,6 +60,11 @@ capabilities:
     feature: sf_skills.flow_generator
     tools:
       - mcp__plugin_salesforce-development_salesforce-metadata-experts__execute_metadata_action
+  flow.remote:                           # the plugin's Headless 360 server. Orgtomo 0.4 does not support this route
+    provider: sf-skills                  # (it would reach an org without the engine's org check). Granted to nobody.
+    tools: []
+    never:
+      - mcp__plugin_salesforce-development_salesforce-headless-360__*
   docs.official:
     provider: builtin
     tools: [WebFetch, WebSearch]
@@ -77,7 +87,10 @@ grants:
   notetaker:    { tools: [Read, Grep, Glob, Bash, Write],       capabilities: [meetings.read] }
 
 # Skills from forcedotcom/sf-skills each agent is pointed at (loaded on demand,
-# pinned by sf-skills.lock). Remove or add names freely.
+# pinned by sf-skills.lock). Remove or add names freely: your list is kept as it
+# is. A role uses only the plugin skills listed for it here; work that writes to
+# an org or runs code there needs the role that holds the owning skill, and
+# always goes through the engine (see: orgtomo skills owners, orgtomo skills controls).
 sf_skills:
   analyst:      [platform-metadata-discovery-get, platform-soql-query, platform-capability-search]
   reproducer:   [platform-soql-query, platform-apex-anonymous-run, platform-apex-logs-debug, platform-data-manage]

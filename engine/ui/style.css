@@ -153,6 +153,34 @@ h2.ref { font: 600 15px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monos
 #toast { position: fixed; right: 20px; bottom: 20px; background: var(--head); color: var(--panel); padding: 10px 16px; border-radius: 8px; box-shadow: var(--shadow); opacity: 0; transform: translateY(8px); transition: all .2s; pointer-events: none; max-width: min(420px, calc(100vw - 40px)); z-index: 10; }
 #toast.show { opacity: 1; transform: none; } #toast.err { background: var(--bad); color: var(--panel); }
 
+/* ---- workbench (0.4): today, explorer, delivery console, set-up, ask */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.side-tools { display: flex; flex-direction: column; gap: 4px; padding: 0 8px 12px; } .side-tools label { margin-top: 4px; }
+/* a demo is marked by its word and its frame, never by colour alone */
+.banner.demo { background: var(--warn-soft); border: 2px dashed var(--warn); flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 8px; } .banner.demo strong { color: var(--warn); letter-spacing: .08em; }
+.banner.good { background: var(--good-soft); border-color: var(--good); } .banner.note { background: var(--accent-soft); border-color: var(--accent); }
+.context { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 4px 16px; margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.context dt, .facts dt { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); } .context dd, .facts dd { margin: 0 0 4px; overflow-wrap: anywhere; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 4px 16px; margin: 0; }
+.item { border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; } .item.stop { border-left-color: var(--bad); }
+.card.next { border-left: 4px solid var(--accent); } .card.hold { border-left: 4px solid var(--warn); } .card.act { border-left: 4px solid var(--accent); } .card.blind { border: 2px dashed var(--muted); }
+.en-fallback { border-bottom: 1px dotted var(--warn); } .en-mark { color: var(--warn); font-weight: 700; }
+.counts { font-weight: 600; color: var(--head); }
+fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; margin: 0; min-width: 0; } legend { font-weight: 600; color: var(--head); padding: 0 6px; }
+label.tick { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 14px; } label.tick input { width: auto; }
+input[type=number] { border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; background: var(--field); width: 100%; }
+.field-problem { color: var(--bad); font-weight: 600; } .field-problem::before { content: "! "; }
+.explorer-picture { display: block; max-width: none; }
+.explorer-picture .node rect { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; } .explorer-picture .node.center rect { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2; }
+.explorer-picture .node-name { font: 600 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: var(--head); } .explorer-picture .node-rel { font-size: 11px; fill: var(--muted); }
+.explorer-picture .edge { stroke: var(--muted); stroke-width: 1.5; fill: none; } .explorer-picture .edge.writes { stroke-width: 3; } .explorer-picture .edge.access { stroke-dasharray: 2 4; }
+/* a link that does not run is drawn broken, and its box says so in words */
+.explorer-picture .idle rect, .explorer-picture .edge.idle { stroke-dasharray: 7 5; }
+.explorer-picture [role=button] { cursor: pointer; } .explorer-picture [role=button]:hover rect { stroke: var(--accent); }
+.explorer-picture [role=button]:focus-visible rect, .explorer-picture [role=button]:focus rect { stroke: var(--accent); stroke-width: 3; } .explorer-picture [role=button]:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+[tabindex="0"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+ol.facts-list { display: flex; flex-direction: column; gap: 10px; } ul.sources { color: var(--muted); font-size: 12.5px; }
+
 @media (max-width: 920px) {
   body { grid-template-columns: minmax(0, 1fr); }
   html, body { height: auto; min-height: 100%; }

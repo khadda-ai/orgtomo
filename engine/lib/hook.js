@@ -12,7 +12,7 @@
 // is denied.
 import fs from 'node:fs';
 import path from 'node:path';
-import { findWorkspace, layout } from './paths.js';
+import { hookWorkspace, noteSession, layout } from './paths.js';
 import { loadConfig, validateConfig, setConfigValue, org as getOrg, isProduction, EFFORTS } from './config.js';
 import { checkBash } from './guards/policy.js';
 import { checkWrite } from './guards/write.js';
@@ -27,9 +27,14 @@ import { recordCanary } from './canary.js';
 import { restore, browserLoginUrl } from './org.js';
 import { answerQuestion } from './discover.js';
 import { sync } from './sync.js';
+import { HUMAN_ACTIONS } from './human-actions.js';
+import { preflight } from './binding.js';
+import { sfRunner } from './sfcli.js';
+import { skillDispatch } from './skills-route.js';
 import { exists, readText, readJson, writeJson, readJsonl, appendLine, nowIso, now, OrgtomoError } from './util.js';
 
-const READ_ONLY = new Set(['cat', 'head', 'tail', 'less', 'grep', 'rg', 'ls', 'find', 'wc', 'stat', 'diff', 'jq', 'cd', 'pwd', 'echo', 'sort', 'uniq', 'cut', 'tree', 'file', 'true']);
+// What may stand next to an engine command in one line. Only tools that cannot write or start anything: an allowed line is approved as a whole.
+const READ_ONLY = new Set(['cat', 'head', 'tail', 'grep', 'rg', 'ls', 'wc', 'stat', 'jq', 'cd', 'pwd', 'echo', 'cut', 'file', 'true']);
 const TICKET_RE = /\b[A-Z][A-Z0-9_]*-[0-9]+\b/g;
 const FEATURE_ALIASES = {
   lite: ['features', 'lite_path'], learning: ['features', 'self_learning.enabled'], meetings: ['features', 'meetings.enabled'], people: ['features', 'people_profiles.enabled'],
@@ -56,7 +61,7 @@ const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
  * @returns {object|null} JSON to print, or null for "no opinion"
  */
 export function handle(input, { rewrite = true } = {}) {
-  const root = findWorkspace(input.cwd || process.cwd());
+  const root = hookWorkspace(input.cwd || process.cwd()); // the session's own workspace, wherever its shell stands now
   if (!root) return null; // not an Orgtomo workspace: stay out of the way
   const event = input.hook_event_name;
   const cfg = loadConfig(root);
@@ -118,7 +123,7 @@ function soleAwaiting(root, kinds) {
 }
 
 function humanVerb(root, cfg, input, verb, argText, event) {
-  const HUMAN = ['approve', 'reject', 'hold', 'resume', 'answer', 'deployed', 'feedback', 'lessons', 'models', 'features', 'autonomy', 'people', 'meetings', 'canary', 'ping', 'rule', 'restore', 'discover'];
+  const HUMAN = ['approve', 'reject', 'hold', 'resume', 'answer', 'deployed', 'feedback', 'lessons', 'models', 'features', 'autonomy', 'people', 'meetings', 'canary', 'ping', 'rule', 'restore', 'discover', 'do'];
   if (!HUMAN.includes(verb)) return null;
   const words = argText.trim().split(/\s+/).filter(Boolean);
   if (verb === 'discover' && words[0] !== 'answer') return null;
@@ -136,6 +141,12 @@ function humanVerb(root, cfg, input, verb, argText, event) {
   let result;
   let resync = false;
   switch (verb) {
+    case 'do': { // /orgtomo:do <action> <arguments>: human actions added since 0.4 (human-actions.js)
+      const fn = Object.hasOwn(HUMAN_ACTIONS, words[0] || '') ? HUMAN_ACTIONS[words[0]] : null;
+      if (!fn) throw new OrgtomoError(`Unknown action "${words[0] || ''}". Actions: ${Object.keys(HUMAN_ACTIONS).join(', ') || '(none)'}`);
+      result = fn(root, cfg, words.slice(1), { source });
+      break;
+    }
     case 'ping': result = { pong: true, delivered_by: event }; writeJson(path.join(layout(root).state, 'hook-selftest.json'), { at: nowIso(), event, fields: Object.keys(input) }); break;
     case 'approve': result = human.approve(root, cfg, key || soleAwaiting(root, ['approval']) || needKey(), { note: rest(0), source }); break;
     case 'reject': result = human.reject(root, cfg, key || soleAwaiting(root, ['approval']) || needKey(), { note: rest(0), source }); break;
@@ -155,9 +166,10 @@ function humanVerb(root, cfg, input, verb, argText, event) {
       break;
     }
     case 'deployed': {
-      const orgName = words.find((w, i) => i !== keyAt && cfg.orgs.orgs?.[w]);
+      const orgName = orgWord(cfg, words, keyAt);
       const k = key || soleAwaiting(root, ['deploy']) || needKey();
-      result = human.deployed(root, cfg, k, { org: orgName || loadTicket(root, k).await?.org, source });
+      // what follows the org and the ticket is the reference of the human's own deploy tool (a request number, a change set name)
+      result = human.deployed(root, cfg, k, { org: orgName || loadTicket(root, k).await?.org, source, reference: words.filter((w, i) => i !== keyAt && w !== orgName).join(' ') });
       break;
     }
     case 'feedback': {
@@ -224,6 +236,14 @@ function humanVerb(root, cfg, input, verb, argText, event) {
   const follow = result?.next ? ` Next: \`${result.next}\`.` : '';
   return context(event, `[Orgtomo engine] The human's /orgtomo:${verb} was recorded by the engine: ${JSON.stringify(result)}.${follow} Do not repeat or simulate this action; continue from the engine's state.`);
 }
+/**
+ * The org a person named among the words of a human action, or undefined. An org is an entry of the configuration:
+ * a word such as "constructor" in a note is not one, although every object has a property of that name.
+ * @param {object} cfg
+ * @param {string[]} words the words after the verb
+ * @param {number} keyAt where the ticket key stands among them (-1: nowhere)
+ */
+export const orgWord = (cfg, words, keyAt) => words.find((w, i) => i !== keyAt && Object.hasOwn(cfg.orgs?.orgs || {}, w));
 const needKey = () => { throw new OrgtomoError('Which ticket? Add the ticket key, for example /orgtomo:approve ABC-123.'); };
 const needArg = (what) => { throw new OrgtomoError(`Missing ${what}.`); };
 
@@ -233,7 +253,14 @@ function preToolUse(root, cfg, input, { problems, guardsOff, rewrite = true }) {
   const tool = input.tool_name;
   const ti = input.tool_input || {};
   const agent = actorOf(input, cfg);
-  const ctx = { cfg, root, agent, guardsOff, stages: stagesOf(root), activeStages: activeStages(root), scratch: input.scratchpad_dir, cwd: input.cwd };
+  // Before a raw CLI call that writes data, runs Apex or runs tests is let through, the org is asked what the engine asks
+  // before its own writes: which org are you, and are you a sandbox, now. The answer is the engine's own check (binding.js).
+  const live = (orgName, verb) => {
+    try { preflight(root, cfg, { org: orgName, verb, run: sfRunner(root, cfg), surface: 'shell-guard', actor: agent }); return null; } catch (e) {
+      return e instanceof OrgtomoError ? `${e.message} (asked before a raw Salesforce CLI command; the engine's own commands ask the same)` : `The org could not be asked whether it is the sandbox it is taken for (${e.message}). The command was not let through.`;
+    }
+  };
+  const ctx = { cfg, root, agent, guardsOff, stages: stagesOf(root), activeStages: activeStages(root), scratch: input.scratchpad_dir, cwd: input.cwd, live };
   if (problems.length && ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Agent', 'Task'].includes(tool) && !guardsOff) {
     if (!(tool === 'Bash' && /^\s*orgtomo\s+(doctor|status|sync)\b/.test(ti.command || ''))) return pre('deny', `Orgtomo configuration is invalid; nothing runs until it is fixed:\n- ${problems.join('\n- ')}`);
   }
@@ -241,6 +268,17 @@ function preToolUse(root, cfg, input, { problems, guardsOff, rewrite = true }) {
     return pre('deny', `Agent "${input.agent_type}" is not an Orgtomo agent. In this workspace only the Orgtomo team works; run other agents in another folder.`);
   }
 
+  // A skill of a Salesforce plugin is used by the role it is given to (capabilities.yaml: sf_skills). Other skills are not judged here.
+  if (tool === 'Skill' && !guardsOff) {
+    const r = skillDispatch(cfg, agent, String(ti.skill || ti.name || ''));
+    return r?.decision === 'deny' ? pre('deny', `Orgtomo skill guard: ${r.reason}`) : null;
+  }
+  // The shell policy reads POSIX shells. A PowerShell command that reaches for Salesforce or for engine state cannot be judged, so it does not run.
+  if (tool === 'PowerShell') {
+    const cmd = String(ti.command || '');
+    if (/(^|[^A-Za-z0-9_-])(sf|sfdx)(\.cmd|\.exe|\.ps1)?([^A-Za-z0-9_-]|$)|salesforce|\.sfdx|orgtomo|\.claude|\.mcp\.json/i.test(cmd)) return pre('deny', 'Orgtomo policy: this workspace is guarded for POSIX shells. A PowerShell command that names the Salesforce CLI, the engine or protected files cannot be checked. Use the Bash tool.');
+    return null;
+  }
   if (tool === 'Bash') {
     const cmd = String(ti.command || '');
     const r = checkBash(cmd, ctx);
@@ -248,6 +286,7 @@ function preToolUse(root, cfg, input, { problems, guardsOff, rewrite = true }) {
     if (r.orgtomo) {
       const others = analyze(cmd).segments.map((s) => base(s.argv[0])).filter((n) => n && n !== 'orgtomo' && !READ_ONLY.has(n));
       if (others.length) return pre('deny', `Orgtomo policy: run orgtomo commands on their own (found "${others[0]}" in the same command).`);
+      noteSession(input.session_id, root); // the engine refuses this session's stamp in any other workspace
       return pre('allow', 'Orgtomo engine command', { updatedInput: { ...ti, command: `export ORGTOMO_ACTOR=${shq(agent)} ORGTOMO_SESSION=${shq(input.session_id || '')}; ${cmd}` } });
     }
     return null;
@@ -391,12 +430,36 @@ function stop(root, cfg, input) {
   return null;
 }
 
+/**
+ * Why a prompt event cannot come from a person, judged by the process that received it, or null.
+ * A host starts the hook itself, with its own environment. The role stamp (ORGTOMO_ACTOR, ORGTOMO_SESSION,
+ * ORGTOMO_SESSION_ROOT) exists only inside a command line the engine stamped for an agent, and ORGTOMO_VIA
+ * only inside a tool call. A process that carries one of them was started from an agent's shell.
+ * What is NOT known here: how a real host's hook process differs from its shell tool in other ways (docs/SAFETY.md, Limits).
+ * @param {Record<string, string|undefined>} env
+ * @returns {string|null}
+ */
+export function promptNotFromAPerson(env = process.env) {
+  if (env.ORGTOMO_VIA) return 'this process was started by a tool call';
+  if (env.ORGTOMO_ACTOR && env.ORGTOMO_ACTOR !== 'human') return `this process carries the role stamp of an agent ("${String(env.ORGTOMO_ACTOR).slice(0, 40)}")`;
+  if (env.ORGTOMO_SESSION || env.ORGTOMO_SESSION_ROOT) return 'this process carries the session stamp of an agent command';
+  return null;
+}
+
 /** Read stdin, handle, print. Used by engine/hook.js. */
 export async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   let input;
   try { input = JSON.parse(raw || '{}'); } catch { process.exit(0); }
+  // A human action is typed by a person. An event that arrives in a process started from an agent's shell records nothing.
+  if (input.hook_event_name === 'UserPromptSubmit' || input.hook_event_name === 'UserPromptExpansion') {
+    const why = promptNotFromAPerson(process.env);
+    if (why) {
+      process.stdout.write(JSON.stringify({ decision: 'block', reason: `Orgtomo: a human action is typed by a person in the session. Nothing was recorded, because ${why}.` }));
+      process.exit(0);
+    }
+  }
   let out;
   try { out = handle(input); } catch (e) {
     out = input.hook_event_name === 'PreToolUse' ? pre('deny', `Orgtomo guard: internal error, denied to be safe (${e.message})`) : null;

@@ -55,6 +55,13 @@
           },
           "notes": {
             "type": "string"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^CL-[0-9]+$"
+            }
           }
         }
       }
@@ -156,6 +163,14 @@
           },
           "proof": {
             "$ref": "_defs#/$defs/evidenceIds"
+          },
+          "kind": {
+            "enum": [
+              "assertion",
+              "missing-data",
+              "access",
+              "environment"
+            ]
           }
         }
       }
@@ -168,6 +183,35 @@
     },
     "explain": {
       "$ref": "_defs#/$defs/explain"
+    },
+    "matrix": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "row"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "row": {
+            "type": "string",
+            "pattern": "^M[0-9]+$"
+          },
+          "check": {
+            "type": "string",
+            "pattern": "^CL-[0-9]+$"
+          },
+          "status": {
+            "enum": [
+              "covered",
+              "not-applicable"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

@@ -53,7 +53,7 @@ test('engine commands get the caller identity; mixed commands are refused', () =
 
 test('writes and MCP calls go through the guards', () => {
   assert.equal(decision(tool('Write', { file_path: path.join(root, 'orgtomo.config/safety.yaml'), content: 'x' }, 'builder')), 'deny');
-  assert.equal(decision(tool('Edit', { file_path: path.join(root, 'vault/tickets/HOK-1/work/a.apex'), new_string: "c.Email = 'boss@client.org';" }, 'tester')), 'deny');
+  assert.equal(decision(tool('Edit', { file_path: path.join(root, 'vault/tickets/HOK-1/work/a.apex'), new_string: "c.Email = 'boss@client.example';" }, 'tester')), 'deny');
   assert.equal(decision(tool('Write', { file_path: path.join(root, 'vault/tickets/HOK-1/work/a.apex'), content: "c.Email = 'tester+1@example.com';" }, 'tester')), 'none');
   assert.equal(decision(tool('Write', { file_path: path.join(root, 'vault/tickets/HOK-1/01-understanding.md'), content: 'x' }, 'analyst')), 'none');
   assert.equal(decision(tool('Write', { file_path: path.join(root, 'vault/tickets/HOK-1/01-understanding.md'), content: 'x' })), 'deny', 'the Lead writes nothing');
