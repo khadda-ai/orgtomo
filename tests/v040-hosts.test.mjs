@@ -28,7 +28,7 @@ import { analyze } from '../engine/lib/shell.js';
 import { checkBash, loginDirs } from '../engine/lib/guards/policy.js';
 import { checkWrite } from '../engine/lib/guards/write.js';
 import { checkMcp } from '../engine/lib/guards/mcp.js';
-import { handle } from '../engine/lib/hook.js';
+import { handle, orgWord } from '../engine/lib/hook.js';
 import { decide } from '../engine/lib/hosts/hook-adapter.js';
 import { HOSTS, HOST_IDS, DOCS_ONLY, hostsStatus, mcpMode } from '../engine/lib/hosts/index.js';
 import { LEVELS, CHECKS, checksFor, conformance, hostConformance, hostFixture, recordConformance, hostAccess, conformanceHistory } from '../engine/lib/hosts/conformance.js';
@@ -1966,5 +1966,19 @@ test('guards: a program that can write is not given an argument that is built wh
       'test -f "$(pwd)/README.md" && echo yes', 'diff <(sort a.txt) <(sort b.txt)', `gh pr create --title "fix: thing" --body "$(cat ${W}/body.md)"`, 'grep -c x "$(pwd)/README.md"', `sqlite3 ${W}/x.db "select count(*) from t"`, `python3 ${W}/tool.py ${W}/in.json`,
     ];
     for (const c of ALLOW) { const r = judge(c); assert.equal(r.decision, 'allow', `should be allowed: ${JSON.stringify(c)} (${r.reason})`); }
+  } finally { cleanup(ws); }
+});
+
+// ------------------------------------------------------------------ an org is an entry of the configuration
+
+test('hook: a word of a person\'s note is an org only when the configuration has an org of that name', () => {
+  const ws = makeWorkspace();
+  const { cfg } = ws;
+  try {
+    // "/orgtomo:deployed ABC-1 the constructor of the flow changed in uat": the org is "uat"; "constructor" is a word of the note.
+    assert.equal(orgWord(cfg, ['ABC-1', 'the', 'constructor', 'of', 'the', 'flow', 'changed', 'in', 'uat'], 0), 'uat');
+    for (const w of ['constructor', 'toString', 'hasOwnProperty', '__proto__', 'valueOf']) assert.equal(orgWord(cfg, ['ABC-1', w], 0), undefined, w);
+    assert.equal(orgWord(cfg, ['dev', 'CR-77'], -1), 'dev');
+    assert.equal(orgWord(cfg, ['dev'], 0), undefined, 'the word at the place of the ticket key is the key');
   } finally { cleanup(ws); }
 });

@@ -166,7 +166,7 @@ function humanVerb(root, cfg, input, verb, argText, event) {
       break;
     }
     case 'deployed': {
-      const orgName = words.find((w, i) => i !== keyAt && cfg.orgs.orgs?.[w]);
+      const orgName = orgWord(cfg, words, keyAt);
       const k = key || soleAwaiting(root, ['deploy']) || needKey();
       // what follows the org and the ticket is the reference of the human's own deploy tool (a request number, a change set name)
       result = human.deployed(root, cfg, k, { org: orgName || loadTicket(root, k).await?.org, source, reference: words.filter((w, i) => i !== keyAt && w !== orgName).join(' ') });
@@ -236,6 +236,14 @@ function humanVerb(root, cfg, input, verb, argText, event) {
   const follow = result?.next ? ` Next: \`${result.next}\`.` : '';
   return context(event, `[Orgtomo engine] The human's /orgtomo:${verb} was recorded by the engine: ${JSON.stringify(result)}.${follow} Do not repeat or simulate this action; continue from the engine's state.`);
 }
+/**
+ * The org a person named among the words of a human action, or undefined. An org is an entry of the configuration:
+ * a word such as "constructor" in a note is not one, although every object has a property of that name.
+ * @param {object} cfg
+ * @param {string[]} words the words after the verb
+ * @param {number} keyAt where the ticket key stands among them (-1: nowhere)
+ */
+export const orgWord = (cfg, words, keyAt) => words.find((w, i) => i !== keyAt && Object.hasOwn(cfg.orgs?.orgs || {}, w));
 const needKey = () => { throw new OrgtomoError('Which ticket? Add the ticket key, for example /orgtomo:approve ABC-123.'); };
 const needArg = (what) => { throw new OrgtomoError(`Missing ${what}.`); };
 
