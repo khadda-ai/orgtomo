@@ -15,7 +15,7 @@ A team of AI coding agents that takes a Salesforce ticket from "what is being as
 
 ## At a glance
 
-| | |
+| Question | Short answer |
 |---|---|
 | **What it does** | Takes a Salesforce bug, feature or configuration ticket through understand, reproduce, plan, build, test, review and hand-over |
 | **Who does the work** | 12 agents with one job each, and a Lead that delegates and verifies and never builds |
@@ -79,40 +79,60 @@ It is built for Salesforce developers, admins and consultants who already do thi
 ## How a ticket moves
 
 ```mermaid
-flowchart LR
-  open --> understand --> repro --> plan --> build --> test --> review --> handoff --> close --> done
-  test -. "fails: back to plan (max 2 loops, then stop)" .-> plan
-  review -. "changes requested" .-> plan
-  plan -- "human approves" --> build
-  review -- "human approves" --> handoff
-  handoff -- "human deploys, per org" --> handoff
+flowchart TB
+  subgraph S1["1 · Understand and plan"]
+    direction LR
+    open --> understand --> repro --> plan
+  end
+  subgraph S2["2 · Build and check"]
+    direction LR
+    build --> test --> review
+  end
+  subgraph S3["3 · Hand over"]
+    direction LR
+    handoff --> close --> done
+  end
+  S1 == "you approve the plan" ==> S2
+  S2 == "you approve the result" ==> S3
+  S2 -. "a failed test or a requested change: back to plan" .-> S1
 ```
+
+A ticket that fails its test goes back to the plan twice at most, then it stops and asks you. In the hand-over you deploy, one org at a time, and Orgtomo checks each org after you. A ticket that only asks a question takes a route of its own: the stage `ask` answers it with its sources, and nothing is built or changed.
 
 Stages, gates and contracts are data (`spec/stages.yaml`, `spec/gates.yaml`, `spec/schemas/`). The engine interprets them.
 
 ## Architecture in one picture
 
 ```mermaid
-flowchart LR
-  You([You]) -- "ticket, approvals, deploys" --> Host
-  subgraph Host[Your coding agent]
-    Lead[Tomo Lead] --> Team[Analyst · Reproducer · Planner · Builder · Tester · Reviewer]
+flowchart TB
+  You(["You: ticket, approvals, deploys"])
+  subgraph Host["Your coding agent"]
+    direction LR
+    Lead["Tomo Lead"] --> Team["Analyst · Reproducer · Planner<br/>Builder · Tester · Reviewer"]
   end
-  Host -. "every tool call" .-> Guards[Hooks and guards]
+  Guards["Hooks and guards: every tool call passes here"]
+  Panel["Control panel in your browser"]
+  subgraph Engine["Engine on your machine"]
+    direction LR
+    Runner["Stages<br/>and gates"]
+    Claims["Receipts<br/>and claims"]
+    Map["Org map<br/>and snapshots"]
+    Access["Org access<br/>layer"]
+  end
+  Store[("Workspace store")]
+  Vault[("Vault: Markdown<br/>and pages")]
+  Sandbox[("Dev sandbox:<br/>build and test")]
+  Prod[("Production: read only,<br/>and only if you allow it")]
+  Pack[/"Deploy pack for you"/]
+  You --> Host
+  Host --> Guards
   Guards --> Engine
-  Host -- "orgtomo ..." --> Engine
-  subgraph Engine[Engine on your machine]
-    Runner[Stages and gates]
-    Claims[Receipts and claims]
-    Map[Org map and snapshots]
-    Access[Org access layer]
-  end
-  Engine --> Store[(Workspace store)]
-  Engine --> Vault[(Vault: Markdown and pages)]
-  Access -- "Salesforce CLI" --> Sandbox[(Dev sandbox: build and test)]
-  Access -. "read only, and only if you allow it" .-> Prod[(Production)]
-  Engine -- "deploy pack" --> You
-  Panel[Control panel] --> Engine
+  Panel --> Engine
+  Engine --> Store
+  Engine --> Vault
+  Engine -- "Salesforce CLI" --> Sandbox
+  Engine -. "Salesforce CLI" .-> Prod
+  Engine --> Pack
 ```
 
 Orgtomo has no server and no account. The engine, its store, the vault and the control panel are on your machine. Your coding agent talks to its model provider as it always does. By default, what agents read from an org is masked before they see it. The building blocks, file by file, are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
