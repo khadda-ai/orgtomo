@@ -127,7 +127,8 @@ function namesProduction(text, cfg) {
 
 /**
  * @param {string} command the Bash command
- * @param {{cfg: object, root: string, agent: string, guardsOff?: boolean}} ctx
+ * @param {{cfg: object, root: string, agent: string, guardsOff?: boolean, live?: (org: string, verb: string) => string|null}} ctx
+ *   live: asks the org, now, whether it may be used for this kind of work; returns the reason when it may not. Given by the hook.
  * @returns {{decision:'allow'|'deny', reason?:string, orgtomo?:boolean}}
  */
 export function checkBash(command, ctx) {
@@ -896,10 +897,17 @@ function checkSf(seg, ctx) {
   if (isProduction(o)) {
     return deny(`"${o.name}" is production. It is read-only and reachable only through "orgtomo org query ${o.name} ..." and "orgtomo org retrieve ${o.name} ..." (masked, recorded).`);
   }
-  if (ctx.guardsOff) return allow();
+  const is = (...p) => startsWith(words, p);
+  // A command that writes data, runs Apex or runs tests in the org is let through only when the org itself answers, now, that it is
+  // the sandbox it is taken for: the same question the engine asks before its own writes. The hook gives the way to ask (ctx.live);
+  // without it (a direct call of this function) only the role in orgs.yaml is known.
+  const liveVerb = is('apex', 'run', 'test') || is('apex', 'test') || is('logic', 'run', 'test') || is('flow', 'run', 'test') ? 'test-run'
+    : is('apex', 'run') ? 'apex-run'
+      : is('data', 'create') || is('data', 'update') || is('data', 'upsert') || is('data', 'import') || is('data', 'delete', 'record') || is('org', 'assign') ? 'data-write' : null;
+  const askOrg = () => { const why = liveVerb && typeof ctx.live === 'function' ? ctx.live(o.name, liveVerb) : null; return why ? deny(why) : allow(); };
+  if (ctx.guardsOff) return askOrg();
   if (LOCAL_ONLY.some((p) => startsWith(words, p))) return allow(); // a local command that reads a sandbox it names
 
-  const is = (...p) => startsWith(words, p);
   // Reads
   if (is('data', 'query') || is('data', 'search') || is('data', 'get')) {
     if (cfg.safety.mask?.mask_sandbox_reads !== false) return deny(`Sandbox reads are masked. Use: orgtomo org query ${o.name} "<SOQL>" --ticket <KEY>`);
@@ -907,7 +915,7 @@ function checkSf(seg, ctx) {
   }
   if (is('project', 'retrieve') || is('project', 'deploy', 'report') || is('project', 'deploy', 'preview') || is('org', 'list') || is('sobject') || is('schema')
     || is('apex', 'get') || is('apex', 'list') || is('apex', 'tail') || is('data', 'resume') || is('limits') || is('org', 'list', 'metadata')) return allow();
-  if (is('apex', 'run', 'test') || is('apex', 'test') || is('logic', 'run', 'test') || is('flow', 'run', 'test')) return allow();
+  if (is('apex', 'run', 'test') || is('apex', 'test') || is('logic', 'run', 'test') || is('flow', 'run', 'test')) return askOrg();
 
   // Writes to data
   const dataWrite = is('apex', 'run') || is('data', 'create') || is('data', 'update') || is('data', 'upsert') || is('data', 'import') || is('data', 'delete', 'record')
@@ -930,7 +938,7 @@ function checkSf(seg, ctx) {
     if (findings.length) return deny(`Data guard: ${describeFindings(findings)}`);
     const gate = emailGate(root, cfg, o);
     if (!gate.ok) return deny(gate.reason);
-    return allow();
+    return askOrg();
   }
   const extra = (cfg.safety.sf_allow_extra || []).some((g) => matchGlob(g, `sf ${words.join(' ')}`) || matchGlob(g, `sf ${words.join(' ')} *`));
   if (extra) return allow();

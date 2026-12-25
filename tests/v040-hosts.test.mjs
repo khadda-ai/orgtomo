@@ -606,8 +606,9 @@ test("hook order: the plugin's hook and Orgtomo's hook, in either order, never l
     assert.equal(pluginHook('2.11.0', engine).decision, 'none');
     assert.equal(orgtomo(engine, 'analyst').decision, 'allow');
     openTicket(ws, 'HK-1');
-    fakeState(ws, { unreachable: ['t-dev'] });
-    const nested = run(root, cfg, { operation: 'data.query', org: 'dev', role: 'analyst', key: 'HK-1', soql: 'SELECT Id FROM Case LIMIT 1' });
+    // (The org asked here is one no raw command asked before: a raw write above made the hook ask "dev", and a fresh answer is not asked again for a read.)
+    fakeState(ws, { unreachable: ['t-uat'] });
+    const nested = run(root, cfg, { operation: 'data.query', org: 'uat', role: 'analyst', key: 'HK-1', soql: 'SELECT Id FROM Case LIMIT 1' });
     assert.deepEqual([nested.outcome, nested.code], ['refused', 'ORG_UNREACHABLE'], 'no hook was involved; the org check refused');
     fakeState(ws, { unreachable: [] });
 
@@ -1819,4 +1820,46 @@ test('isolation: a session of one workspace cannot run the engine in another one
     if (saved.project === undefined) delete process.env.CLAUDE_PROJECT_DIR; else process.env.CLAUDE_PROJECT_DIR = saved.project;
     use(a); cleanup(a); use(b); cleanup(b);
   }
+});
+
+// ------------------------------------------------------------------ a raw CLI write asks the org first
+
+test('hook: a raw CLI write, Apex run or test run is let through only when the org itself says now that it is the sandbox it is taken for', () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    const W = 'vault/tickets/LV-1/work';
+    fs.mkdirSync(path.join(root, W), { recursive: true });
+    fs.writeFileSync(path.join(root, W, 'ok.apex'), "System.debug('x');\n");
+    recordCanary(root, 'dev', 'blocked', 'human', 'probe');
+    recordCanary(root, 'uat', 'blocked', 'human', 'probe');
+    const hook = (command, off = false) => {
+      if (off) process.env.ORGTOMO_GUARDS = 'off'; else delete process.env.ORGTOMO_GUARDS;
+      try { return handle({ hook_event_name: 'PreToolUse', cwd: root, session_id: 's1', agent_type: 'orgtomo:builder', tool_name: 'Bash', tool_input: { command } })?.hookSpecificOutput || { permissionDecision: 'no opinion' }; } finally { delete process.env.ORGTOMO_GUARDS; }
+    };
+    const RAW = [
+      'sf data create record --sobject Account --values "Name=Probe" --target-org t-dev',
+      'sf data update record --sobject Account --record-id 001000000000001AAA --values "Name=Probe" --target-org t-dev',
+      'sf data delete record --sobject Account --record-id 001000000000001AAA --target-org t-dev',
+      `sf apex run --target-org t-dev --file ${W}/ok.apex`,
+      'sf apex run test --target-org t-dev --tests CaseServiceTest',
+      'sf apex run test --target-org t-uat --tests CaseServiceTest',
+      `bash -c 'sf apex run test --target-org t-dev --tests CaseServiceTest'`,
+    ];
+    // The orgs answer as the sandboxes they are taken for: the commands pass, as before.
+    for (const c of RAW) for (const off of [false, true]) assert.notEqual(hook(c, off).permissionDecision, 'deny', `sandbox, guards ${off ? 'off' : 'on'}: ${c} (${hook(c, off).permissionDecisionReason})`);
+    // Now the orgs behind the aliases say "I am not a sandbox" (a wrong label in orgs.yaml, or another login under the same alias).
+    fakeState(ws, { production: ['t-prod', 't-dev', 't-uat'] });
+    for (const c of RAW) for (const off of [false, true]) {
+      const r = hook(c, off);
+      assert.equal(r.permissionDecision, 'deny', `not a sandbox, guards ${off ? 'off' : 'on'}: ${c}`);
+      assert.match(r.permissionDecisionReason, /IsSandbox = false/);
+    }
+    // Nothing that only reads local files is sent to the org for this, and a denied command is still denied for its own reason.
+    assert.notEqual(hook('sf apex generate class --name X --output-dir source/dev/force-app/main/default/classes').permissionDecision, 'deny');
+    assert.match(hook('sf data query --target-org t-prod -q "SELECT Id FROM Account"').permissionDecisionReason, /is production/);
+    // The alias answers as another org than the one it was bound to: the raw command is refused too.
+    fakeState(ws, { production: ['t-prod'], org_ids: { 't-dev': '00D000000000999AAA' } });
+    assert.match(hook(RAW[0]).permissionDecisionReason, /now answers as org|is suspended/);
+  } finally { cleanup(ws); }
 });

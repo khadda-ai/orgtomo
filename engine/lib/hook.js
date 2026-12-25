@@ -28,6 +28,8 @@ import { restore, browserLoginUrl } from './org.js';
 import { answerQuestion } from './discover.js';
 import { sync } from './sync.js';
 import { HUMAN_ACTIONS } from './human-actions.js';
+import { preflight } from './binding.js';
+import { sfRunner } from './sfcli.js';
 import { skillDispatch } from './skills-route.js';
 import { exists, readText, readJson, writeJson, readJsonl, appendLine, nowIso, now, OrgtomoError } from './util.js';
 
@@ -243,7 +245,14 @@ function preToolUse(root, cfg, input, { problems, guardsOff, rewrite = true }) {
   const tool = input.tool_name;
   const ti = input.tool_input || {};
   const agent = actorOf(input, cfg);
-  const ctx = { cfg, root, agent, guardsOff, stages: stagesOf(root), activeStages: activeStages(root), scratch: input.scratchpad_dir, cwd: input.cwd };
+  // Before a raw CLI call that writes data, runs Apex or runs tests is let through, the org is asked what the engine asks
+  // before its own writes: which org are you, and are you a sandbox, now. The answer is the engine's own check (binding.js).
+  const live = (orgName, verb) => {
+    try { preflight(root, cfg, { org: orgName, verb, run: sfRunner(root, cfg), surface: 'shell-guard', actor: agent }); return null; } catch (e) {
+      return e instanceof OrgtomoError ? `${e.message} (asked before a raw Salesforce CLI command; the engine's own commands ask the same)` : `The org could not be asked whether it is the sandbox it is taken for (${e.message}). The command was not let through.`;
+    }
+  };
+  const ctx = { cfg, root, agent, guardsOff, stages: stagesOf(root), activeStages: activeStages(root), scratch: input.scratchpad_dir, cwd: input.cwd, live };
   if (problems.length && ['Bash', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Agent', 'Task'].includes(tool) && !guardsOff) {
     if (!(tool === 'Bash' && /^\s*orgtomo\s+(doctor|status|sync)\b/.test(ti.command || ''))) return pre('deny', `Orgtomo configuration is invalid; nothing runs until it is fixed:\n- ${problems.join('\n- ')}`);
   }
