@@ -256,3 +256,55 @@ test('test runs: a class that returned nothing and a test that was skipped are n
   } finally { cleanup(ws); }
 });
 const listEvidenceOk = (root, key, id) => { const hit = JSON.parse(fs.readFileSync(path.join(evidenceDir(root, key), `${id}.json`), 'utf8')); return hit.ok !== false && hit.payload?.ok !== false; };
+
+test('apex run: the run is on record before it is sent; when its end is not known the same code is not sent again until someone looked', async () => {
+  const { fakeState } = await import('./helpers.mjs');
+  const { listEffects, reconcile } = await import('../engine/lib/effects.js');
+  const { readSfJournal } = await import('./fixtures/sim.mjs');
+  const ws = makeWorkspace();
+  try {
+    const { root, cfg } = ws;
+    const key = 'INP-10';
+    T.openTicket(root, cfg, { key });
+    O.canary(root, cfg, 'dev');
+    const file = `vault/tickets/${key}/work/a.apex`;
+    const other = `vault/tickets/${key}/work/b.apex`;
+    fs.writeFileSync(path.join(root, file), "insert new Case(Subject = 'Orgtomo test case one');\n");
+    fs.writeFileSync(path.join(root, other), "insert new Case(Subject = 'Orgtomo test case two');\n");
+    const before = readSfJournal(ws.stateFile).filter((e) => e.scope.org === 't-dev' && e.op === 'apex run').length; // the e-mail check of the sandbox may have run code itself
+    const runs = () => readSfJournal(ws.stateFile).filter((e) => e.scope.org === 't-dev' && e.op === 'apex run').length - before;
+    const fx = () => listEffects(root, { ticket: key }).filter((e) => e.kind === 'apex-run').map((e) => e.state);
+    // a planned failure of the stand-in CLI; its counters start again with every plan
+    const plan = (faults) => { fs.rmSync(`${ws.stateFile}.faults.json`, { force: true }); fakeState(ws, { faults }); };
+    // a run that works: one action, committed, with the receipt of the run
+    const one = O.apexRun(root, cfg, { org: 'dev', file, key, actor: 'reproducer' });
+    assert.deepEqual([one.ok, fx(), runs()], [true, ['committed'], 1]);
+    assert.equal(listEffects(root, { ticket: key })[0].evidence, one.evidence);
+    // the request is sent and no answer comes back
+    plan([{ op: 'apex run', org: 't-dev', times: 1, message: 'ETIMEDOUT: the request was sent and no answer came back', name: 'RequestTimeout' }]);
+    const lost = O.apexRun(root, cfg, { org: 'dev', file, key, actor: 'reproducer' });
+    assert.deepEqual([lost.ok, lost.uncertain, fx()], [false, true, ['committed', 'uncertain']]);
+    assert.match(lost.next, /Do not send it again\. Look at the org and record what you find: orgtomo effects reconcile fx_/);
+    plan([]);
+    // the same code again: refused, and nothing is sent
+    const sentBefore = runs();
+    assert.throws(() => O.apexRun(root, cfg, { org: 'dev', file, key, actor: 'reproducer' }), (e) => e.code === 'RUN_UNCERTAIN' && /nobody knows how that run ended/.test(e.message));
+    assert.equal(runs(), sentBefore);
+    // other code is another action
+    assert.equal(O.apexRun(root, cfg, { org: 'dev', file: other, key, actor: 'reproducer' }).ok, true);
+    // someone looks at the org and records that the case is not there: now the code may be sent again
+    const look = O.query(root, cfg, { org: 'dev', soql: "SELECT Id FROM Case WHERE Subject = 'Orgtomo test case one' LIMIT 5", key, actor: 'tester' });
+    reconcile(root, lost.action, { observed: 'absent', evidence: look.evidence });
+    const again = O.apexRun(root, cfg, { org: 'dev', file, key, actor: 'reproducer' });
+    assert.equal(again.ok, true);
+    assert.deepEqual(listEffects(root, { ticket: key, open: true }), []);
+    // a login that is missing: the CLI never sent anything, so the end is known (nothing ran) and a new try is allowed
+    plan([{ op: 'apex run', org: 't-dev', times: 1, message: 'No authorization information found for t-dev.', name: 'NamedOrgNotFoundError' }]);
+    const noLogin = O.apexRun(root, cfg, { org: 'dev', file: other, key, actor: 'reproducer' });
+    assert.deepEqual([noLogin.ok, noLogin.uncertain || false], [false, false]);
+    plan([]);
+    assert.equal(O.apexRun(root, cfg, { org: 'dev', file: other, key, actor: 'reproducer' }).ok, true);
+    // without a ticket nothing is sent: there would be no record to find it by
+    assert.throws(() => O.apexRun(root, cfg, { org: 'dev', file, actor: 'reproducer' }), (e) => e.code === 'NO_TICKET');
+  } finally { cleanup(ws); }
+});

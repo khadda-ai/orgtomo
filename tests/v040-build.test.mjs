@@ -670,3 +670,41 @@ test('behaviour: an e-mail that was there before and now goes to someone else, o
   assert.deepEqual(told.b.needs_decision, []);
   assert.equal(told.r.passed, true, JSON.stringify(told.r.failed?.map((x) => [x.id, x.details])));
 });
+
+test('deploy: while a deploy to the org has no known end, other files are not sent on top of it, and a waiting ticket deploys nothing', () => {
+  const ws = makeWorkspace();
+  const { root, cfg } = ws;
+  try {
+    atBuild(ws, 'DPL-9');
+    edit(ws, CLS, (x) => x.replace('public static void applyEscalation', '// change one\n    public static void applyEscalation'));
+    fakeState(ws, { deploy_job_statuses: ['InProgress', 'Succeeded'], deploy_report_silent: 3 });
+    const cli = (args, actor) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', cwd: root, env: { ...process.env, ORGTOMO_WORKSPACE: root, ...(actor ? { ORGTOMO_ACTOR: actor } : {}) } });
+    const sent = () => calls(ws).filter((c) => c === 'project deploy start --async').length;
+    assert.equal(JSON.parse(cli(['org', 'deploy', 'DPL-9', CLS], 'builder').stderr).code, 'DEPLOY_UNCERTAIN');
+    assert.equal(sent(), 1);
+    const first = listEffects(root, { ticket: 'DPL-9' })[0];
+    assert.deepEqual([first.state, T.loadTicket(root, 'DPL-9').status], ['uncertain', 'blocked']);
+    // the Builder edits the file again and deploys: the ticket waits for a person, so nothing is deployed
+    edit(ws, CLS, (x) => x.replace('// change one', '// change two'));
+    const waiting = JSON.parse(cli(['org', 'deploy', 'DPL-9', CLS], 'builder').stderr);
+    assert.equal(waiting.code, 'NOT_RUNNING');
+    assert.equal(sent(), 1, 'nothing was sent while the ticket waits');
+    // a person lets the ticket go on; the job that exists still has no known end, so other files are still not sent
+    T.human.resume(root, cfg, 'DPL-9', { note: 'The org answers again.' });
+    const n = calls(ws).length;
+    assert.throws(() => O.deploy(root, cfg, { key: 'DPL-9', paths: [CLS], actor: 'builder', ticket: T.loadTicket(root, 'DPL-9') }), (e) => e.code === 'DEPLOY_UNCERTAIN' && e.message.includes(`action ${first.id}, job ${first.intent.job}`) && /Nothing new is sent until it is settled/.test(e.message));
+    assert.equal(sent(), 1, 'exactly one job was ever sent');
+    assert.ok(!calls(ws).slice(n).some((c) => /--dry-run|--async/.test(c)), 'not even a check-only run of the other files');
+    assert.equal(listEffects(root, { ticket: 'DPL-9' }).length, 1, 'no second action is on record');
+    // a check-only run changes nothing in the org and is still allowed
+    assert.equal(typeof O.deploy(root, cfg, { key: 'DPL-9', paths: [CLS], checkOnly: true, actor: 'builder', ticket: T.loadTicket(root, 'DPL-9') }).ok, 'boolean');
+    // the first files again: the engine looks at the job that exists; after that the other files may go
+    edit(ws, CLS, (x) => x.replace('// change two', '// change one'));
+    const again = O.deploy(root, cfg, { key: 'DPL-9', paths: [CLS], actor: 'builder', ticket: T.loadTicket(root, 'DPL-9') });
+    assert.deepEqual([again.ok, again.job, sent()], [true, first.intent.job, 1]);
+    edit(ws, CLS, (x) => x.replace('// change one', '// change two'));
+    fakeState(ws, { deploy_report_silent: 0 }); // the org answers status requests again
+    const next = O.deploy(root, cfg, { key: 'DPL-9', paths: [CLS], actor: 'builder', ticket: T.loadTicket(root, 'DPL-9') });
+    assert.deepEqual([next.ok, sent()], [true, 2]);
+  } finally { cleanup(ws); }
+});

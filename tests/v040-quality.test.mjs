@@ -228,6 +228,24 @@ test('probes: a unit test is not a saved record, Jest is not the page, the admin
     assert.equal(comp.outcome, 'PASS');
     // the Jest tests pass, and the page is still not shown: no journey with a read-back is on file
     assert.deepEqual(probes(['LightningComponentBundle:casePanel']), { jest: true, page: false });
+    // the run is about the component whose tests it holds: another changed component is not covered by it
+    assert.equal(probes(['LightningComponentBundle:otherThing']).jest, false);
+    assert.equal(probes(['LightningComponentBundle:casePanel', 'LightningComponentBundle:otherThing']).jest, false, 'one of two changed components has no test in any run');
+    // a run in which the only test of the changed component was skipped, and the test of another component passed, is a passing run
+    // of the runner and shows nothing about the changed component
+    const OTHER = 'force-app/main/default/lwc/otherThing/__tests__/otherThing.test.js';
+    const PANEL = 'force-app/main/default/lwc/casePanel/__tests__/casePanel.test.js';
+    fakeState(ws, { jest: { tests: [{ file: OTHER, name: 'c-other-thing shows the list', status: 'pending' }, { file: PANEL, name: 'c-case-panel shows the reason of the case', status: 'passed' }] } });
+    const lopsided = runJest(root, ws.cfg, { key, actor: 'tester' });
+    assert.deepEqual([lopsided.ok, lopsided.summary.passed, lopsided.summary.skipped], [true, 1, 1]);
+    const note = probeCoverage(root, key, qa, {}, [{ ref: 'LightningComponentBundle:otherThing', change: 'modify' }]).find((p) => p.probe === 'jest');
+    assert.equal(note.ok, false);
+    assert.match(note.note, /No run since the build holds a passing test of otherThing with none of its tests skipped/);
+    // its own test runs and passes: covered
+    fakeState(ws, { jest: { tests: [{ file: OTHER, name: 'c-other-thing shows the list', status: 'passed' }] } });
+    assert.equal(runJest(root, ws.cfg, { key, actor: 'tester' }).ok, true);
+    assert.equal(probes(['LightningComponentBundle:casePanel', 'LightningComponentBundle:otherThing']).jest, true);
+    fakeState(ws, { jest: {} });
 
     // a grant, looked at only with the administrator login
     assert.deepEqual(probes(['PermissionSet:Case_Escalation']), { 'as-user': false });

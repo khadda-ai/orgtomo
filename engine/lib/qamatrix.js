@@ -28,7 +28,7 @@ import { layout } from './paths.js';
 import { parseRef } from './metadata.js';
 import { currentIntent } from './acceptance.js';
 import { listClaims, freshness, currentArtifact, claimStands } from './claims.js';
-import { listReceipts } from './receipts.js';
+import { listReceipts, verifyReceipt } from './receipts.js';
 import { readTicket } from './ticketstore.js';
 import { fileDigest } from './decisions.js';
 import { readJson, writeJson, nowIso, sha256, uniq } from './util.js';
@@ -168,12 +168,22 @@ export function probeCoverage(root, key, qa, plan, components) {
     if (p.probe === 'apex') ok = cited.some((e) => e.kind === 'apex-test');
     if (p.probe === 'saved-record') ok = has(STATE);
     // the component tests run on this machine, on the source: one passing run after the current build stands for every org
-    if (p.probe === 'jest') ok = [...receipts.values()].some((e) => e.kind === 'jest' && e.ok && (!artifact || e.at > artifact.at));
+    let lacking = '';
+    if (p.probe === 'jest') {
+      // Every changed component needs its own tests in a run since the build: one that passed, and none that was skipped or failed.
+      // A run in which another component's test passed says nothing about this one.
+      const bundles = uniq(components.filter((c) => c.change !== 'delete' && parseRef(c.ref).type === 'LightningComponentBundle').map((c) => parseRef(c.ref).name));
+      const runs = [...receipts.values()].filter((e) => e.kind === 'jest' && e.ok && (!artifact || e.at > artifact.at)).map((e) => { const v = verifyReceipt(root, key, e.id); return v.ok ? v.payload?.methods || [] : []; });
+      const of = (ms, name) => ms.filter((m) => new RegExp(`(^|[\\\\/])lwc[\\\\/]${name}[\\\\/]`).test(String(m.file || '')));
+      const without = bundles.filter((name) => !runs.some((ms) => { const mine = of(ms, name); return mine.some((m) => m.outcome === 'pass') && mine.every((m) => m.outcome === 'pass'); }));
+      ok = bundles.length ? without.length === 0 : runs.length > 0;
+      if (without.length) lacking = ` No run since the build holds a passing test of ${without.join(', ')} with none of its tests skipped`;
+    }
     if (p.probe === 'page') ok = has(['ui-journey']);
     if (p.probe === 'as-user') ok = claims.some((c) => c.scope.persona);
     if (p.probe === 'callout-failure') ok = passing.some((r) => kindOf.get(r.test) === 'callout' && (r.checks || []).length > 0);
     if (p.probe === 'async-done') ok = passing.some((r) => kindOf.get(r.test) === 'async' && (r.checks || []).length > 0);
-    return { ...p, ok, note: ok ? 'present' : `missing: ${p.satisfied_by}` };
+    return { ...p, ok, note: ok ? 'present' : `missing: ${p.satisfied_by}.${lacking}`.replace(/\.$/, '') };
   });
 }
 

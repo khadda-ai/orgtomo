@@ -26,7 +26,7 @@ import { productionGate } from './prodread.js';
 import { withOrgWriter } from './leases.js';
 import { readTickets, readTicket, writeTicket } from './ticketstore.js';
 import { routeAllowsMutation } from './routes.js';
-import { intend, settle, noteEffect, reconcile as reconcileEffect, getEffect } from './effects.js';
+import { intend, settle, noteEffect, reconcile as reconcileEffect, getEffect, listEffects } from './effects.js';
 import { recordBase } from './behavior.js';
 
 /** Run the Salesforce CLI and return its parsed JSON result (see sfcli.js). */
@@ -179,6 +179,7 @@ export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], a
   notForQuestion(root, key, 'deploy');
   const receipt = checkOrg(root, cfg, o, 'metadata-write', { actor, key });
   if (!ticket || ticket.stage !== 'build') fail('Deploys to the build org happen only while the ticket is in the build stage.', 'WRONG_STAGE');
+  if (ticket.status && ticket.status !== 'running') fail(`Ticket ${key} is ${ticket.status}. Nothing is deployed while it waits for a person.`, 'NOT_RUNNING');
   if (o.shared === true) {
     // Others write to this org from places Orgtomo's lock cannot see. Builds are then never run side by side here.
     const others = readTickets(root).filter((x) => x.key !== key && x.stage === 'build' && x.status === 'running' && (x.stages?.build?.deploys || 0) > 0).map((x) => x.key);
@@ -220,6 +221,12 @@ export function deploy(root, cfg, { key, paths, checkOnly = false, tests = [], a
     return { ok: r.ok, org: o.name, check_only: true, components: refs, failures, message: r.ok ? undefined : r.message, evidence: ev.id };
   }
 
+  // 0. A deploy to this org that was sent before and has no known end is looked at first. Other files are not sent on top of it:
+  //    two jobs whose ends nobody knows cannot be told apart afterwards.
+  if (!checkOnly) {
+    const pending = listEffects(root, { open: true }).filter((e) => e.kind === 'deploy' && e.target === o.name && e.key !== `deploy:${key}:${digest}`);
+    if (pending.length) fail(`An earlier deploy to ${o.name} has no known end (${pending.map((e) => `${e.ticket || 'no ticket'}: action ${e.id}${e.intent?.job ? `, job ${e.intent.job}` : ''}`).join('; ')}). Nothing new is sent until it is settled. Send the same files again to let the engine look at that job, or look at the org and record what you find: orgtomo effects reconcile ${pending[0].id} --observed committed|absent --evidence <E###>`, 'DEPLOY_UNCERTAIN');
+  }
   // 1. Write the deploy down before it is sent. The key is the exact set of files: the same files are the same deploy.
   const fx = intend(root, { key: `deploy:${key}:${digest}`, kind: 'deploy', target: o.name, ticket: key, intent: { refs, files: fileList.length, digest } });
   if (!fx.proceed && fx.effect.state === 'committed') return { ok: true, org: o.name, check_only: false, components: refs, failures: [], evidence: fx.effect.evidence, already_deployed: true, note: 'These exact files were deployed before. Nothing was sent again.' };
@@ -369,12 +376,34 @@ export function apexRun(root, cfg, { org: orgName, file, key, actor }) {
   if (hits.length) fail(`Data guard: ${describeFindings(hits)}`, 'DATA_GUARD');
   const gate = emailGate(root, cfg, o);
   if (!gate.ok) fail(gate.reason, 'EMAIL_GATE');
-  const r = withOrgWriter(root, receipt.org_id, () => sf(root, cfg, o, ['apex', 'run', '--target-org', o.alias, '--file', abs]));
+  // An Apex run changes an org, so it is written down before it is sent and its end is written down after it.
+  if (!key) fail('An Apex run changes an org. It belongs to a ticket, so that it is on record before it is sent: add --ticket <KEY>.', 'NO_TICKET');
+  const digest = sha256File(abs).slice(0, 16);
+  const prefix = `apex-run:${key}:${o.name}:${digest}:`;
+  const earlier = listEffects(root, { ticket: key }).filter((e) => e.key.startsWith(prefix));
+  const open = earlier.find((e) => e.state === 'intended' || e.state === 'uncertain');
+  if (open) fail(`This code was sent to ${orgName} before and nobody knows how that run ended (action ${open.id}). It is not run again blind: it may have run already. Look at the org first and record what you find: orgtomo effects reconcile ${open.id} --observed committed|absent --evidence <E###>`, 'RUN_UNCERTAIN');
+  const fx = intend(root, { key: `${prefix}${earlier.length + 1}`, kind: 'apex-run', target: o.name, ticket: key, intent: { file: rel(root, abs), digest } });
+  let r;
+  let sent = false;
+  try {
+    r = withOrgWriter(root, receipt.org_id, () => { sent = true; return sf(root, cfg, o, ['apex', 'run', '--target-org', o.alias, '--file', abs]); });
+  } catch (e) {
+    // Stopped before anything was sent (another writer holds the org): nothing ran. Stopped after it was sent: not known.
+    settle(root, fx.effect.id, sent ? 'uncertain' : 'failed', { result: { problem: String(e.message || e).slice(0, 300) } });
+    throw e;
+  }
   const res = r.result || {};
+  // How it ended. The org answered with a result of the run: the end is known. The CLI could not even start (no login, no such
+  // org, no connection): nothing ran. Anything else (a time-out, a broken connection, an answer nobody can read) is not known.
+  const answered = typeof res.success === 'boolean' || typeof res.compiled === 'boolean';
+  const notSent = !answered && !r.ok && /NamedOrgNotFound|NoOrgFound|No authorization information|INVALID_SESSION_ID|expired access\/refresh token|ENOTFOUND|ECONNREFUSED/i.test(`${r.name || ''} ${r.message || ''}`);
+  const end = answered ? (r.ok && res.success !== false && res.compiled !== false ? 'committed' : 'failed') : notSent ? 'failed' : r.ok ? 'committed' : 'uncertain';
   const debug = redactInside(String(res.logs || '').split('\n').filter((l) => /USER_DEBUG|EXCEPTION_THROWN|FATAL_ERROR|DML_BEGIN|SOQL_EXECUTE_BEGIN/.test(l)).slice(0, 400).join('\n'), cfg.safety);
   const ok = r.ok && res.success !== false && res.compiled !== false;
-  const out = { ok, org: orgName, compiled: res.compiled, success: res.success, problem: res.compileProblem || res.exceptionMessage || (r.ok ? null : r.message), debug };
-  if (key) out.evidence = addEvidence(root, key, { kind: 'apex-run', org: orgName, actor, ok, command: `apex run ${rel(root, abs)}`, summary: ok ? `Anonymous Apex ran on ${orgName}` : `Anonymous Apex failed on ${orgName}`, payload: { ...out, code_sha256: sha256File(abs) }, scope: scopeOf(receipt) }).id;
+  const out = { ok, org: orgName, compiled: res.compiled, success: res.success, problem: res.compileProblem || res.exceptionMessage || (r.ok ? null : r.message), debug, action: fx.effect.id, ...(end === 'uncertain' ? { uncertain: true, next: `Nobody knows whether this code ran. Do not send it again. Look at the org and record what you find: orgtomo effects reconcile ${fx.effect.id} --observed committed|absent --evidence <E###>` } : {}) };
+  out.evidence = addEvidence(root, key, { kind: 'apex-run', org: orgName, actor, ok, command: `apex run ${rel(root, abs)}`, summary: ok ? `Anonymous Apex ran on ${orgName}` : end === 'uncertain' ? `Anonymous Apex was sent to ${orgName} and its end is not known` : `Anonymous Apex failed on ${orgName}`, payload: { ...out, code_sha256: sha256File(abs) }, scope: scopeOf(receipt) }).id;
+  settle(root, fx.effect.id, end, { result: { compiled: res.compiled ?? null, success: res.success ?? null, problem: out.problem ? String(out.problem).slice(0, 300) : null }, evidence: out.evidence });
   return out;
 }
 
