@@ -4,6 +4,8 @@ Orgtomo's own rule is that nothing is claimed without proof. This page applies t
 
 Version 0.4.0, 2026-12-24. Nothing that 0.4.0 adds was run by the tests against a real Salesforce org, a real browser, a real host client or an outside service. Some things were read for reference while it was built, and each is listed below with its date: vendor documentation, the upstream plugin repository (through the GitHub API), the files of the installed Salesforce CLI, and one install record of Claude Code (read only, no session started). Each part below says what it was tested with.
 
+Version 0.4.1, 2026-12-26, changes only `orgtomo setup` and one check of `orgtomo doctor`. Its tests are offline too. Two things were done outside the suite, on one Mac: the wizard was driven once through a pseudo-terminal with typed answers, and a home-folder workspace was made with the library code of 0.4.0 in a throwaway home folder and then moved with the steps of [SETUP.md](SETUP.md#a-workspace-in-the-wrong-folder). `orgtomo setup` was not run as a command by a test: it refuses anything but a person at a terminal.
+
 ## Verified by the automated test suite (offline)
 
 Run with `npm test`: 528 tests in 31 files (0.4.0 had 520 in 30, 0.3.0 had 82 in 10). The suite uses a stand-in Salesforce CLI that keeps each "org" as a folder of metadata and answers with the same JSON shape as the real CLI. Since 0.2.0 the stand-in also applies the real CLI's rules for where a retrieve may write and where a default org may be set, with the real error names, because version 0.1.0 passed its tests while breaking both rules.

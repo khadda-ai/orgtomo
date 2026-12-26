@@ -247,9 +247,9 @@ Knowledge is kept as Markdown in `vault/`, which opens as an Obsidian vault:
 
 ## Project status
 
-Version 0.4.0. Coming from 0.3: upgrade the workspace once, see [docs/MIGRATION.md](docs/MIGRATION.md). Every released version keeps its own branch (`release/v0.1.0` to `release/v0.4.0`), so any of them can be installed by name. The engine, guards and gates are covered by an offline test suite that includes a complete ticket and adversarial cases. What has and has not yet been exercised against live orgs and a live Claude Code session is listed plainly in [docs/VERIFICATION.md](docs/VERIFICATION.md). Read it before relying on Orgtomo for real work.
+Version 0.4.1. Coming from 0.3: upgrade the workspace once, see [docs/MIGRATION.md](docs/MIGRATION.md). Every released version keeps its own branch (`release/v0.1.0` to `release/v0.4.1`), so any of them can be installed by name. The engine, guards and gates are covered by an offline test suite that includes a complete ticket and adversarial cases. What has and has not yet been exercised against live orgs and a live Claude Code session is listed plainly in [docs/VERIFICATION.md](docs/VERIFICATION.md). Read it before relying on Orgtomo for real work.
 
-| Area | State in 0.4.0 |
+| Area | State in 0.4.1 |
 |---|---|
 | Engine, gates, guards, org map, control panel | Covered by the offline suite: 528 tests on Node.js 22 and 24, run on every pull request |
 | Independent review | Four reviewers who had not written the code tried to break 0.4.0 before release. Every finding was repaired or is written down as a limit ([CHANGELOG.md](CHANGELOG.md)) |
@@ -263,6 +263,7 @@ The full list, with what each item was tested with and what could differ, is [do
 
 | Version | Date | Install it by name |
 |---|---|---|
+| 0.4.1 | 2026-12-26 | `npm install -g github:khadda-ai/orgtomo#release/v0.4.1` |
 | 0.4.0 | 2026-12-25 | `npm install -g github:khadda-ai/orgtomo#release/v0.4.0` |
 | 0.3.0 | 2026-12-22 | `npm install -g github:khadda-ai/orgtomo#release/v0.3.0` |
 | 0.2.0 | 2026-11-21 | `npm install -g github:khadda-ai/orgtomo#release/v0.2.0` |

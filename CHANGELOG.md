@@ -4,6 +4,43 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-26
+
+The first install of 0.4.0 on a real machine found two faults in `orgtomo setup`. Each one left a person with a workspace that the next command refused. This version repairs them. No stage, gate, agent or command changed.
+
+It was tested offline, as 0.4.0 was. Two things were also done outside the test suite, on one Mac: the wizard was driven once through a pseudo-terminal with typed answers, and a home-folder workspace was made with the library code of 0.4.0 in a throwaway home folder and moved with the steps of the setup guide. `orgtomo setup` as a command was not run by a test: it runs only when a person types it.
+
+### Fixed
+
+- **The setup wizard took an org name that the configuration check refuses** (`setup.js`). A name with a space, such as `my dev`, went into `orgs.yaml`, and the next command failed with `BAD_CONFIG`. The wizard now checks each answer when it is given and asks again: an org name the rule does not take (it names one it would take, when there is one), an alias used twice, an alias that is the name of another org, a list of orgs with no build org, and an e-mail pattern that allows every address. The wizard, the control panel and the configuration check now use one rule for an org name (`ORG_NAME` in `config.js`): lowercase letters, digits, `-` or `_`, starting with a letter, 64 characters at most.
+- **`orgtomo setup` made the home folder the workspace** when the terminal was in the home folder. Every folder below it then resolved to that workspace, its `.orgtomo` folder was the one Orgtomo keeps for the machine, and with a valid configuration the agent files and settings went into the person's own `~/.claude`. Setup now refuses the home folder, a folder above it and the machine folder (`BAD_WORKSPACE_FOLDER`), before the first question and before anything is written. The library call that the control panel uses refuses them too, and so does `orgtomo demo`.
+- **The wizard offered the production org for business discovery.** A new workspace does not contact production, so that study could not run. Only sandboxes are offered now, and `-` leaves the choice for later. Before, an empty answer took the default, so "later" could not be chosen.
+
+### Added
+
+- The wizard names the folder it will use, and asks before it takes a folder that already holds other files.
+- A wrong entry can be entered again: the name of an org typed a second time replaces what was entered for it.
+- `orgtomo doctor` reports a workspace that sits in the home folder (check `workspace`). [docs/SETUP.md](docs/SETUP.md#a-workspace-in-the-wrong-folder) says how to move one that 0.4.0 made.
+
+### Found by an independent review and fixed before release
+
+A reviewer who had not written the change tried to break it. These came out of that, and each is covered by a test.
+
+- `orgtomo setup --yes <folder>` used the folder the terminal was in: the folder was read as a value of `--yes`. This fault is older than this version. The folder is now taken as the folder.
+- The home folder was only refused under its usual spelling. A folder is now compared by what the disk says it is, so a link, another letter case and the second name macOS gives every folder (`/System/Volumes/Data/...`) are refused as well. A machine folder that does not exist yet is compared by name, without regard to letter case.
+- The wizard had no way back from a wrong answer: one sandbox entered with the role `test` could only be left by inventing a second org.
+- An org name of more than 64 characters passed the wizard and the check, and the first command then refused it.
+- An e-mail pattern such as `*@*.*` allows every address as `*` does, and passed the wizard and the configuration check. Both now refuse a pattern that takes two addresses that have nothing in common.
+- The wizard could suggest a name that was already added, and it took words such as `constructor` for names of orgs when they were typed as an alias. The configuration check had the same fault for aliases.
+- `orgtomo demo` made its folder before the refusal, and left it empty.
+- The steps for moving a home-folder workspace: a warning about a `source` or `vault` folder that was there before, the folder to run `orgtomo project forget` in, and the one setting 0.4.0 removed.
+
+### Known limits
+
+- `orgtomo setup` as a typed command was not run end to end by a test. Its parts are tested: what it was asked for, the check of the folder, the wizard with typed answers, and the files it writes.
+- Setup still allows a new workspace inside another workspace, and a workspace whose `.claude` folder is a link to another folder. Neither was looked at in this version.
+- Nothing here was run on Windows or Linux by hand. The tests run on Linux in CI.
+
 ## [0.4.0] - 2026-12-25
 
 The engine now checks claims itself instead of reading reports, knows which org it is talking to before every call, keeps what it knows about an org as dated snapshots, and holds the hand-over to a target org to the same standard as the work in the build org. A workspace of 0.3 has to be upgraded once (`orgtomo migrate plan`, then `apply`); see [docs/MIGRATION.md](docs/MIGRATION.md).
@@ -215,7 +252,8 @@ First version.
 - Local control panel (`orgtomo ui`), doctor and setup wizard.
 - Offline test suite with a stand-in Salesforce CLI, a complete ticket and adversarial guard cases.
 
-[Unreleased]: https://github.com/khadda-ai/orgtomo/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/khadda-ai/orgtomo/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/khadda-ai/orgtomo/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/khadda-ai/orgtomo/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/khadda-ai/orgtomo/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/khadda-ai/orgtomo/compare/v0.1.0...v0.2.0

@@ -203,7 +203,7 @@ test('release: no coding tool is called verified without a recorded check by a p
 });
 
 test('release: what breaks a habit of 0.3 is named under "Changed" and in the upgrade page', () => {
-  const version = json('package.json').version;
+  const version = '0.4.0'; // the version that changed these habits, not the one in the package today
   const entry = text('CHANGELOG.md').split(/^## \[/m).find((part) => part.startsWith(`${version}]`));
   const changed = entry.split(/^### /m).find((part) => part.startsWith('Changed'));
   const upgrade = text('docs/MIGRATION.md');
