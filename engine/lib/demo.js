@@ -24,7 +24,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PLUGIN_ROOT, layout } from './paths.js';
-import { setup } from './setup.js';
+import { setup, requireWorkspaceFolder } from './setup.js';
 import { loadConfig } from './config.js';
 import { readLayout, writeLayout, layoutInfo, hasStore } from './store.js';
 import { canonical, projectOf } from './scope.js';
@@ -405,6 +405,7 @@ const SPECS = {
 export function createDemo(folder) {
   if (!String(folder || '').trim()) fail('Name the folder for the demo: orgtomo demo <folder>', 'NO_FOLDER');
   const root = path.resolve(String(folder));
+  requireWorkspaceFolder(root);
   if (exists(root) && isDemo(root)) return { ...describeDemo(root), already: true, note: 'This folder is a demo already. Nothing was changed.' };
   if (exists(root) && fs.readdirSync(root).length) fail(`${root} is not empty. The demo is made in a folder of its own, so that it can never be mixed with real work. Name a new folder.`, 'NOT_EMPTY');
   // ... and never inside the folder of another project

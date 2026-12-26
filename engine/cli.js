@@ -22,7 +22,7 @@ import { buildPack } from './lib/deploypack.js';
 import { renderAllPages } from './lib/pages.js';
 import { sync } from './lib/sync.js';
 import { doctor } from './lib/doctor.js';
-import { setup, wizard } from './lib/setup.js';
+import { setup, wizard, setupRequest, requireWorkspaceFolder } from './lib/setup.js';
 import { validateContract, describeContract } from './lib/schema.js';
 import { recordCanary } from './lib/canary.js';
 import { checkWebFetch } from './lib/guards/mcp.js';
@@ -136,10 +136,11 @@ async function run() {
 
   if (cmd === 'setup') {
     requireHuman('orgtomo setup');
-    const all = parseArgs([sub, ...rest].filter(Boolean));
-    const root = path.resolve(all.pos[0] || '.');
+    const asked = setupRequest([sub, ...rest]);
+    const root = path.resolve(asked.folder);
+    requireWorkspaceFolder(root); // before the first question, not after the last
     const fresh = !exists(path.join(root, 'orgtomo.config'));
-    const answers = fresh && !all.opt.yes ? await wizard() : undefined;
+    const answers = fresh && !asked.yes ? await wizard({ root }) : undefined;
     const out = setup(root, { answers });
     if (answers?.extras?.obsidian) out.obsidian = obsidianInstall(root);
     return print(out);

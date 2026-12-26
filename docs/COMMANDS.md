@@ -36,7 +36,7 @@ Some actions are **human only**: approve, reject, hold, resume, answer, deployed
 
 | Command | Purpose |
 |---|---|
-| `orgtomo setup [folder]` | Create a workspace (asks questions; `--yes` takes defaults) |
+| `orgtomo setup [folder]` | Create a workspace in this folder or in the one you name (asks questions and checks each answer; `--yes` takes defaults and asks nothing). Refuses the home folder |
 | `orgtomo start` | Open Claude Code with the Lead (`claude --agent tomo-lead`) |
 | `orgtomo ui [--port 4310]` | Local control panel. It opens on Today and shows one project at a time; see [UI.md](UI.md) |
 | `orgtomo demo <folder>` | Make the demo project in a new folder: two simulated orgs and four tickets, run by the real engine. No org, no login and no network is used. `orgtomo demo status [folder]` says whether a folder is a demo and whether it is usable. See [UI.md](UI.md#the-demo) |
