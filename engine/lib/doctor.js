@@ -20,6 +20,7 @@ import { loadCatalogue } from './models.js';
 import { obsidianStatus } from './obsidian.js';
 import { hostChecks } from './hosts/index.js';
 import { stageGaps } from './migrate.js';
+import { unfitWorkspace } from './setup.js';
 import { exists, readText, readJson } from './util.js';
 
 const claudeHome = () => process.env.ORGTOMO_CLAUDE_HOME || path.join(os.homedir(), '.claude');
@@ -49,6 +50,10 @@ export function doctor(root, { orgs = false } = {}) {
   // The org map uses the SQLite that ships inside Node, which needs 22.16.
   const nodeOk = major > 22 || (major === 22 && minor >= 16);
   add('node', nodeOk ? 'ok' : 'fail', `Node.js ${process.versions.node}`, nodeOk ? undefined : 'Install Node.js 22.16 or newer. On an older Node the org map (the typed graph) is not built.');
+
+  // A workspace made in the home folder (0.4.0 allowed it) shares its .orgtomo folder with this machine's own data.
+  const unfit = unfitWorkspace(root);
+  if (unfit) add('workspace', 'fail', unfit, 'docs/SETUP.md, "A workspace in the wrong folder", has the steps to move it.');
 
   const cfg = loadConfig(root);
   const { errors, warnings } = validateConfig(cfg);

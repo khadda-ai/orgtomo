@@ -23,7 +23,7 @@ A team of AI coding agents that takes a Salesforce ticket from "what is being as
 | **What it knows** | A typed map of your org: who reads and writes each field and what runs on a save, with file and line |
 | **What it never does** | Write to production, deploy to a target org, send a message, or approve its own work |
 | **Where it runs** | On your machine, inside your coding agent. No server, no account, no runtime dependency |
-| **How it is tested** | 520 offline tests in 30 files, on Node.js 22 and 24, on every pull request |
+| **How it is tested** | 528 offline tests in 31 files, on Node.js 22 and 24, on every pull request |
 | **Licence** | MIT |
 
 ## Try it in two minutes (no org needed)
@@ -251,7 +251,7 @@ Version 0.4.0. Coming from 0.3: upgrade the workspace once, see [docs/MIGRATION.
 
 | Area | State in 0.4.0 |
 |---|---|
-| Engine, gates, guards, org map, control panel | Covered by the offline suite: 520 tests on Node.js 22 and 24, run on every pull request |
+| Engine, gates, guards, org map, control panel | Covered by the offline suite: 528 tests on Node.js 22 and 24, run on every pull request |
 | Independent review | Four reviewers who had not written the code tried to break 0.4.0 before release. Every finding was repaired or is written down as a limit ([CHANGELOG.md](CHANGELOG.md)) |
 | A real Salesforce org | What 0.4 adds was not run against a real org. The read-only checks of earlier versions are listed with their dates |
 | A real coding-agent session | Not yet. The files for every host are generated and tested offline |

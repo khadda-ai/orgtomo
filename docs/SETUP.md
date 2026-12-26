@@ -35,9 +35,11 @@ mkdir my-company && cd my-company
 orgtomo setup
 ```
 
+`orgtomo setup <folder>` does the same for a folder you name, wherever the terminal is. The wizard names the folder before its first question. It refuses your home folder, and it asks first when the folder already holds other files. See [A workspace in the wrong folder](#a-workspace-in-the-wrong-folder).
+
 The wizard asks for:
 
-- **Orgs**: a short name, the CLI alias, and a role.
+- **Orgs**: a short name, the CLI alias, and a role. The name is what you type in commands and the name of a folder under `source/`: lowercase letters, digits, `-` or `_`, starting with a letter, 64 characters at most (`dev`, `uat`, `qa-2`). The wizard asks again for a name or an alias it cannot use. To change an org you already entered, type its name again.
   - `build`: your dev sandbox. Agents deploy and create test data here.
   - `test`: UAT or QA. You deploy; agents retest.
   - `production`: never written. By default it is not connected: Orgtomo does not contact it at all. It is read only after you allow it with `production.access` in `safety.yaml`: its metadata for the comparison after your deploy (`read-parity`), or also masked records (`masked-read`). See [CONFIGURATION.md](CONFIGURATION.md#production-and-logins-04).
@@ -46,7 +48,7 @@ The wizard asks for:
 - **How you deploy** to each non-build org: `blue-canvas`, `change-set`, `git-cli` or `generic`.
 - **Allowed test e-mail addresses and phone numbers.** Globs work: `you+*@example.com`. Use addresses and numbers made for testing; anything on this list may appear in test records.
 - **Meeting notes** and **people profiles**: both off unless you want them.
-- **Business discovery** (optional): which org Orgtomo should study to learn how the business works. See step 7.
+- **Business discovery** (optional): which sandbox Orgtomo should study to learn how the business works; `-` decides later. See step 7.
 - **Obsidian** (optional): whether to install it. See step 8.
 
 Everything can be changed later in `orgtomo.config/` or in the control panel. Setup ends by printing the next commands to run.
@@ -228,3 +230,40 @@ Your workspace configuration is never overwritten. New settings take their defau
 | The agent lands on a login page | See step 10. `orgtomo browser status` shows how sign-in is set up. |
 | An agent cannot be spawned | It is not its turn. `orgtomo next <KEY>` says whose turn it is. |
 | Orgtomo skills show up in other projects | The plugins are installed user-wide. See step 9. |
+| `orgtomo setup` says "is your home folder" | The terminal was in your home folder. Name the folder: `orgtomo setup <folder>`. See below. |
+| "org name ... must be lowercase letters, digits, - or _" | The wizard of 0.4.0 took a name with a space. Rename the org in `orgtomo.config/orgs.yaml` and wherever `pipeline.yaml` names it, then run `orgtomo setup` in the workspace once more. |
+
+### A workspace in the wrong folder
+
+A workspace owns its folder. Everything below the folder belongs to the workspace, and the folder's `.claude` folder holds the agents and settings of the workspace. So `orgtomo setup` refuses:
+
+- your home folder and any folder above it, however the path is spelled. There the `.claude` of the workspace would be your own `~/.claude`, and its `.orgtomo` would be the folder Orgtomo keeps for this machine;
+- the folder Orgtomo keeps for this machine (`~/.orgtomo`, or the one `ORGTOMO_HOME` names) and anything in it.
+
+Version 0.4.0 did not refuse the home folder. If `orgtomo doctor` reports the check `workspace` with "is your home folder", move the workspace:
+
+1. Make a folder and move the three workspace folders into it. Look into `~/source` and `~/vault` first: if one of them was yours before, 0.4.0 wrote into it. Then move only what Orgtomo made (in `source`, the folders named after your orgs) and leave your own files where they are.
+
+   ```bash
+   mkdir ~/my-company
+   mv ~/orgtomo.config ~/source ~/vault ~/my-company/
+   ```
+
+2. Run setup for that folder. Your answers are kept and nothing is asked. The workspace gets a new, empty store, and the agent files are written into the folder. If setup reports an org name it cannot use, rename it first (see the table above) and run setup again.
+
+   ```bash
+   orgtomo setup ~/my-company
+   ```
+
+3. Take the old entry out of the list of this machine. These two commands need a workspace, so run them in the new folder. `orgtomo project list` shows the old entry with your home folder.
+
+   ```bash
+   cd ~/my-company
+   orgtomo project list
+   orgtomo project forget <project id>
+   ```
+
+4. Look at what the old run left in your home folder, and remove only what Orgtomo made:
+   - `~/.gitignore`, `~/CLAUDE.md`, `~/AGENTS.md` and `~/.mcp.json`, if they were not yours before. Setup writes `.gitignore` and `CLAUDE.md` only where there is none, and it adds its own servers to an `.mcp.json` that is there.
+   - In `~/.claude`, only if the configuration was valid at that time: the agent files that hold the line `Generated by "orgtomo sync"`, the skill folders that are also in `~/my-company/.claude/skills`, and in `settings.json` the `env` values `DO_NOT_TRACK`, `SF_DISABLE_TELEMETRY` and `SF_PLUGIN_SKILLS_FIRST` and the `permissions.deny` rules that are also in `~/my-company/.claude/settings.json`. It also removed the `env` value `SFDX_AUTO_DEPLOY`, if you had set one.
+   - `~/.orgtomo/layout.json` and `~/.orgtomo/v4/`: the store of the old workspace. Tickets started there are in it. These steps do not carry them over.

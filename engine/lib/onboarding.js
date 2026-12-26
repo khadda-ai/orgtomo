@@ -13,7 +13,7 @@
 //   - go on to the next org when one org did not answer as the org it was
 //     said to be.
 import path from 'node:path';
-import { loadConfig, loadDefault, validateConfig, setConfigValue, ROLES, DEPLOY_TOOLS, CONFIG_FILES, isProduction } from './config.js';
+import { loadConfig, loadDefault, validateConfig, setConfigValue, ROLES, DEPLOY_TOOLS, CONFIG_FILES, ORG_NAME, isProduction } from './config.js';
 import { setup } from './setup.js';
 import { sync } from './sync.js';
 import { layout } from './paths.js';
@@ -45,7 +45,6 @@ export const STEPS = [
 
 /** Names of answers that would carry a credential. ("tokens" as a budget limit is a number of tokens, not a token.) */
 const SECRET_KEY = /^(pass(word|wd|phrase)?|.*[_-]?token|secret.*|.*[_-]secret|(sfdx[_-]?)?auth[_-]?url|session([_-]?id)?|private[_-]?key|api[_-]?key|credentials?|login[_-]?(url|link))$/i;
-const ORG_NAME = /^[a-z][a-z0-9_-]*$/;
 const text = (v) => String(v ?? '').trim();
 const empty = (v) => v === undefined || v === null || text(v) === '';
 

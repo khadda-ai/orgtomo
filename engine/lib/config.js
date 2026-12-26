@@ -3,7 +3,7 @@
 // defaults because your orgs are yours alone.
 import path from 'node:path';
 import { parse, parseDocument } from './yaml.js';
-import { exists, readText, writeText, merge, fail, OrgtomoError } from './util.js';
+import { exists, readText, writeText, merge, fail, matchGlob, OrgtomoError } from './util.js';
 import { SPEC_DIR, layout } from './paths.js';
 import { shippedCatalogue, resolveModel, effortsFor } from './models.js';
 import { hostListProblems, MCP_MODES } from './hosts/index.js';
@@ -14,6 +14,12 @@ export const CONFIG_FILES = ['orgs', 'pipeline', 'safety', 'agents', 'features',
 export const MODELS = ['sonnet', 'opus', 'haiku', 'fable', 'inherit'];
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const ROLES = ['build', 'test', 'reference', 'production'];
+/** What an org name may be. It is typed in commands and is the name of a folder under source/. */
+export const ORG_NAME = /^[a-z][a-z0-9_-]{0,63}$/;
+/** Two addresses that have nothing in common. A pattern that takes both takes every address. */
+const UNRELATED_ADDRESSES = ['a@b.co', 'zz.qq+1@x9-y.example.org'];
+/** Does an allowed-address pattern take every address? The data guard matches the same way (guards/data.js). */
+export const allowsEveryAddress = (pattern) => UNRELATED_ADDRESSES.every((address) => matchGlob(String(pattern).toLowerCase(), address));
 export const DEPLOY_TOOLS = ['blue-canvas', 'change-set', 'git-cli', 'generic'];
 export const LOOP_HARD_CAP = 2;
 export const PRODUCTION_ACCESS = ['disconnected', 'read-parity', 'masked-read'];
@@ -86,7 +92,7 @@ export function validateConfig(cfg) {
   const orgs = cfg.orgs.orgs || {};
   if (!Object.keys(orgs).length) errors.push('orgs.yaml: no orgs defined.');
   for (const [name, o] of Object.entries(orgs)) {
-    if (!/^[a-z][a-z0-9_-]*$/.test(name)) errors.push(`orgs.yaml: org name "${name}" must be lowercase letters, digits, - or _.`);
+    if (!ORG_NAME.test(name)) errors.push(name.length > 64 && ORG_NAME.test(name.slice(0, 64)) ? `orgs.yaml: the org name "${name.slice(0, 24)}..." has ${name.length} characters. An org name has 64 at most.` : `orgs.yaml: org name "${name}" must be lowercase letters, digits, - or _.`);
     if (!o.alias) errors.push(`orgs.yaml: ${name} has no sf CLI alias.`);
     if (!ROLES.includes(o.role)) errors.push(`orgs.yaml: ${name}.role must be one of ${ROLES.join(', ')}.`);
     if (o.role === 'production' && (o.data_write === true || o.metadata_write === true)) {
@@ -98,7 +104,7 @@ export function validateConfig(cfg) {
   const byAlias = new Map();
   for (const [name, o] of Object.entries(orgs)) if (o.alias) byAlias.set(o.alias, [...(byAlias.get(o.alias) || []), name]);
   for (const [alias, names] of byAlias) if (names.length > 1) errors.push(`orgs.yaml: the alias "${alias}" is used by ${names.join(' and ')}. Every org needs its own alias.`);
-  for (const [name, o] of Object.entries(orgs)) if (o.alias && orgs[o.alias] && o.alias !== name) errors.push(`orgs.yaml: the alias of ${name} ("${o.alias}") is also the name of another org. Rename one of them.`);
+  for (const [name, o] of Object.entries(orgs)) if (o.alias && Object.hasOwn(orgs, o.alias) && o.alias !== name) errors.push(`orgs.yaml: the alias of ${name} ("${o.alias}") is also the name of another org. Rename one of them.`);
   const p = cfg.pipeline;
   if (!orgs[p.build_org]) errors.push(`pipeline.yaml: build_org "${p.build_org}" is not in orgs.yaml.`);
   else if (orgs[p.build_org].role !== 'build') errors.push(`pipeline.yaml: build_org "${p.build_org}" must have role build.`);
@@ -124,7 +130,7 @@ export function validateConfig(cfg) {
   const s = cfg.safety;
   if (!['blocked', 'allowlist_only'].includes(s.email_mode)) errors.push('safety.yaml: email_mode must be blocked or allowlist_only.');
   if (!(s.allowed_emails || []).length && !(s.allowed_email_domains || []).length) warnings.push('safety.yaml: no allowed e-mail addresses; agents cannot create any record that has an e-mail.');
-  if ((s.allowed_emails || []).some((e) => e === '*' || e === '*@*')) errors.push('safety.yaml: an allow-all e-mail pattern defeats the data guard.');
+  if ((s.allowed_emails || []).some(allowsEveryAddress)) errors.push('safety.yaml: an allow-all e-mail pattern defeats the data guard.');
 
   const a = cfg.agents.agents || {};
   for (const [name, def] of Object.entries(a)) {
